@@ -664,6 +664,7 @@ struct MLInfoTabView: View {
     
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
+            DebugRow(icon:"cpu",title:"TartanIMU",value:engine.debugState.recurrentStatus)
             DebugRow(icon: "cpu", title: l("NR Mode Status", "NR 模式状态"), value: engine.debugState.mlStatus)
             DebugRow(icon: "move.3d", title: l("NR Predicted Vel", "NR 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
             DebugRow(icon: "bolt.badge.clock", title: l("NR Processing FPS", "NR 处理帧率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)

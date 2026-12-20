@@ -179,9 +179,9 @@ struct Navigation {
             appliedFix = fixTime
             correct(gnss,noise:max(0.04,fixSigma*fixSigma),learn:false)
         } else if !usedVisual && gnss == nil { residual = .zero }
-        if !usedVisual && !riding && walking && gnss == nil && steps == nil,
+        if !usedVisual && (walking || (riding && length(velocity)<3.5)) && gnss == nil && steps == nil,
            let learned, length(learned-velocity)<2.5 {
-            let gain = 1-exp(-dt/0.55)
+            let gain = 1-exp(-dt/(riding ? 3 : 0.55))
             velocity.x += (learned.x-velocity.x)*gain
             velocity.y += (learned.y-velocity.y)*gain
             usedLearned = true

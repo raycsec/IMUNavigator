@@ -22,6 +22,7 @@ struct SystemDebugState {
     var correctedAcc: simd_double3 = .zero
     var arkitState: String = "N/A"
     var arkitPos: simd_double3 = .zero
+    var recurrentStatus = "等待运动"
     var mlStatus: String = "Waiting..."
     var mlVelocity: simd_double2 = .zero
     var imuFPS: Double = 0.0
@@ -147,6 +148,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     let arSession = ARSession()
+    private let pipeline = MotionPipeline()
     private let motion = CMMotionManager()
     private let activity = CMMotionActivityManager()
     private let location = CLLocationManager()
@@ -181,6 +183,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var lastSteps = 0.0
     private var remaining = 0.0
     private var stepUntil = 0.0
+    private let streaming = StreamingVelocity()
+    private var bodyWindow = [MLBufferData]()
+    private var recurrentGate = VelocityGate()
+    private var recurrentVelocity: Vector?
+    private var recurrentTime = -Double.infinity
+    private var recurrentBusy = false
+    private var lastPlatform = false
     private var velocityGate = VelocityGate()
     private var learned: Vector?
     private var mlTime = 0.0
@@ -230,9 +239,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         motion.deviceMotionUpdateInterval = 1/50.0
         let available = CMMotionManager.availableAttitudeReferenceFrames()
         let frame: CMAttitudeReferenceFrame = available.contains(.xMagneticNorthZVertical) ? .xMagneticNorthZVertical : .xArbitraryCorrectedZVertical
-        motion.startDeviceMotionUpdates(using:frame,to:.main) { [weak self] data,_ in
-            if let data { self?.sample(data) }
-        }
+        pipeline.start(motion,frame:frame) { [weak self] in self?.drainMotion() }
+    }
+
+    private func drainMotion() {
+        for frame in pipeline.drain() { sample(frame) }
     }
 
     func startRecording() {
@@ -242,6 +253,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let s = AppSettings.shared
         config = nil
         velocityGate = VelocityGate()
+        recurrentGate = VelocityGate()
+        recurrentVelocity = nil
+        recurrentTime = -.infinity
+        bodyWindow = []
+        streaming.reset()
         learned = nil
         RoNINModelWrapper.shared.resetWindow()
         epoch = UUID()
@@ -330,6 +346,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func stopRecording() {
         guard isRecording else { return }
+        drainMotion()
         isRecording = false
         epoch = UUID()
         motion.deviceMotionUpdateInterval = 1/50.0
@@ -356,6 +373,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     @objc private func suspendCamera() {
+        if isRecording && cameraActive { drainMotion() }
         localization.cancel()
         cameraActive = false
         arSession.pause()
@@ -364,6 +382,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     @objc private func background() {
+        drainMotion()
         guard isRecording else { return }
         if !AppSettings.shared.enableBackgroundRecording { stopRecording(); return }
         let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
@@ -481,7 +500,50 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         isCalibrating = true
     }
 
-    private func sample(_ data: CMDeviceMotion) {
+    private func updateSequence(_ data: MotionSample, riding: Bool, walking: Bool, gps: Vector?) {
+        let t = data.timestamp
+        if riding != lastPlatform || t-(bodyWindow.last?.timestamp ?? t)>0.08 {
+            bodyWindow.removeAll(keepingCapacity:true)
+            recurrentVelocity = nil
+            if riding != lastPlatform { recurrentGate = VelocityGate() }
+            lastPlatform = riding
+        }
+        guard (walking || riding) && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
+            recurrentVelocity = nil
+            bodyWindow.removeAll(keepingCapacity:true)
+            return
+        }
+        bodyWindow.append(MLBufferData(timestamp:t,acc:data.bodyForce,gyro:data.gyro))
+        guard let first = bodyWindow.first, t-first.timestamp>=0.995 else { return }
+        let samples = bodyWindow
+        bodyWindow = Array(samples.suffix(1))
+        guard !recurrentBusy else { return }
+        let token = epoch
+        let attitude = data.rotation
+        let reference = riding ? gps : nav.usedVisual && confidence=="Normal" ? nav.visualVelocity : nil
+        let stable = rotationSpeed < 0.9 && t>shakeUntil
+        recurrentBusy = true
+        streaming.infer(samples,vehicle:riding,token:token,background:UIApplication.shared.applicationState != .active) { [weak self] vector,info in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.recurrentBusy = false
+                guard token == self.epoch,self.lastPlatform == riding,self.nav.last-t<0.5 else { return }
+                self.recurrentVelocity = nil
+                if let vector,stable {
+                    let frame = attitude.act(vector)
+                    let xy = SIMD2(-frame.y,frame.x)
+                    if let reference {
+                        self.recurrentGate.observe(xy,teacher:SIMD2(reference.x,reference.y),time:t)
+                    }
+                    self.recurrentVelocity = self.recurrentGate.estimate(xy,time:t)
+                    self.recurrentTime = t
+                }
+                self.debugState.recurrentStatus = (riding ? "车载 " : "行人 ")+info+(self.recurrentGate.ready ? " · 已验证" : " · 旁路")
+            }
+        }
+    }
+
+    private func sample(_ data: MotionSample) {
         let time = data.timestamp
         frames += 1
         if fpsTime == 0 { fpsTime = time }
@@ -494,14 +556,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         let ui = time-lastUI >= 0.097
         guard isRecording || isCalibrating || ui else { return }
-        let a = data.userAcceleration
-        let g = data.rotationRate
-        let accDevice = Vector(a.x,a.y,a.z)
-        let gyroDevice = Vector(g.x,g.y,g.z)
-        let q = data.attitude.quaternion
-        let rotation = simd_quatd(ix:q.x,iy:q.y,iz:q.z,r:q.w)
-        let world = rotation.act(accDevice)
-        let raw = Vector(-world.y,world.x,world.z)*9.80665
+        let accDevice = data.device
+        let gyroDevice = data.gyro
+        let rotation = data.rotation
+        let raw = data.earth
         if ui {
             lastUI = time
             liveEarthAcc = raw
@@ -550,10 +608,17 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let vehicle = transit || (mode?.automotive == true && mode?.confidence != .low)
         let riding = vehicle || time<nav.vehicleUntil || (gps.map { length($0)>3.5 } ?? false)
         let walking = !riding && (mode?.walking == true || mode?.running == true || remaining>0)
-        let observedHeading = data.heading >= 0 ? data.heading : (360-data.attitude.yaw*180 / .pi).truncatingRemainder(dividingBy:360)
-        let gravity = Vector(data.gravity.x,data.gravity.y,data.gravity.z)
+        updateSequence(data,riding:riding,walking:walking,gps:gps)
+        let recurrent = time-recurrentTime < 1.25 && rotationSpeed < 0.9 ? recurrentVelocity : nil
+        let short = time-mlTime < 0.35 ? learned : nil
+        let trusted: Vector?
+        if let recurrent, let short, !riding {
+            trusted = length(recurrent-short)<0.8 ? (recurrent+short)*0.5 : nil
+        } else { trusted = riding ? recurrent : (short ?? recurrent) }
+        let observedHeading = data.heading >= 0 ? data.heading : (360-data.yaw*180 / .pi).truncatingRemainder(dividingBy:360)
+        let gravity = data.gravity
         let heading = headingFilter.update(measured:observedHeading,turn:dot(gravity,gyroDevice),dt:dt,
-                                           magnetic:data.heading >= 0 && data.magneticField.accuracy != .uncalibrated)
+                                           magnetic:data.heading >= 0 && data.magnetic)
         let angle = heading * .pi/180
         let direction = Vector(sin(angle),cos(angle),0)
         let bias = Vector(settings.manualBiasX,settings.manualBiasY,settings.manualBiasZ)
@@ -583,16 +648,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                                learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
                                damping:Vector(settings.dampingX,settings.dampingY,1),
                                fixTime:currentGNSS?.timestamp.timeIntervalSince1970 ?? 0,
-                               fixSigma:currentGNSS?.speedAccuracy ?? 1,fix:satellite,learned:time-mlTime<0.35 ? learned : nil)
+                               fixSigma:currentGNSS?.speedAccuracy ?? 1,fix:satellite,learned:trusted)
         guard elapsed > 0 else { return }
         if nav.stopped { blindV = .zero }
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }
         blind += blindV*elapsed
-        if walking && !riding {
-            let rate = rotation.act(gyroDevice)
-            let globalGyro = Vector(-rate.y,rate.x,rate.z)
-            let specificForce = Vector(0,0,9.80665)-raw
-            RoNINModelWrapper.shared.pushData(timestamp:time,acc:specificForce,gyro:globalGyro)
+        if walking && !riding && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue {
+            RoNINModelWrapper.shared.pushData(timestamp:time,acc:data.specificForce,gyro:data.globalGyro)
             if !predicting && time-mlTime>0.2 {
                 predicting = true
                 learned = nil
@@ -691,7 +753,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         isZUPTActive = nav.stopped
         motionStateStr = riding ? "Transit" : nav.stopped ? "Stationary" : walking ? "Walking" : "Moving"
         activeEngine = nav.usedVisual ? "VIO" : gps != nil ? "GNSS + INS" : source.rawValue
-        sensorStatus = data.magneticField.accuracy == .uncalibrated ? "Mag ?" : "ENU"
+        sensorStatus = !data.magnetic ? "Mag ?" : "ENU"
         navState = nav.stopped ? "ZUPT" : activeEngine
         slamConfidence = confidence
         let depth = depthCoverage.map { "LiDAR 高置信覆盖 " + String(Int($0*100)) + "%" } ?? "视觉惯导 · 无场景深度"

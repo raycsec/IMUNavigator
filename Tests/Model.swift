@@ -18,5 +18,29 @@ import simd
             }
         }
         precondition(passed)
+        let streamURL = try await MLModel.compileModel(at:URL(fileURLWithPath:"IMUNavigator/TartanVelocity.mlmodel"))
+        for vehicle in [false,true] {
+            let stream = StreamingVelocity(url:streamURL)
+            let token = UUID()
+            var last = Vector.zero
+            for j in 0..<4 {
+                var batch = [MLBufferData]()
+                for i in 0..<40 {
+                    let t = Double(j)+Double(i)/40
+                    let gyro = Vector(0.3*sin(t*8),0.25*cos(t*4),0.01)
+                    let force = Vector(2*sin(t*6),1.5*cos(t*5),9.80665+2*cos(t*12))
+                    batch.append(MLBufferData(timestamp:t,acc:force,gyro:gyro))
+                }
+                last = await withCheckedContinuation { continuation in
+                    stream.infer(batch,vehicle:vehicle,token:token,background:true) { v,info in
+                        guard let v else { fatalError(info) }
+                        continuation.resume(returning:v)
+                    }
+                }
+            }
+            let expected = vehicle ? Vector(0.770079,-0.065774,-0.001823) : Vector(-0.166791,0.075053,0.440150)
+            print("Tartan parity",vehicle,last,length(last-expected))
+            precondition(length(last-expected)<0.035)
+        }
     }
 }
