@@ -1,3 +1,4 @@
+import CoreMotion
 import SwiftUI
 import UIKit
 import Charts
@@ -46,6 +47,7 @@ struct SettingsView: View {
 
 struct SettingsFormContent: View, Equatable {
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
+    @AppStorage("accelerometerBackup") var accelerometerBackup = false
     @AppStorage("modelBackend") var modelBackend = "ane"
     @AppStorage("sceneHUD") var sceneHUD = false
 
@@ -96,6 +98,18 @@ struct SettingsFormContent: View, Equatable {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink { DiagnosticsView() } label: {
+                        Label("诊断日志",systemImage:"doc.text.magnifyingglass")
+                    }
+                    if CMSensorRecorder.isAccelerometerRecordingAvailable() {
+                        Toggle("后台加速度备份",isOn:$accelerometerBackup)
+                    }
+                } footer: {
+                    if accelerometerBackup {
+                        Text("进入后台时请求 30 分钟系统加速度记录，停止导航后系统仍可能采集至时限。只读取导航断档的运动强度，不恢复姿态。")
+                    }
+                }
                 Section {
                     Picker("Core ML",selection:$modelBackend) {
                         Text("NPU + CPU").tag("ane")

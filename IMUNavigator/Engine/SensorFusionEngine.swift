@@ -124,6 +124,16 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var shakeUntil = -Double.infinity
     private var rotationSpeed = 0.0
     private var headingFilter = HeadingTracker()
+    private let continuity = Continuity()
+    private var stepGeneration = UUID()
+    private var recoveredDistance = 0.0
+    private var lastReport = -Double.infinity
+    private var burstUntil = 0.0
+    private var lastContext = ""
+    private var backgroundMode = false
+    private var sampleCount = 0
+    private var maxDelta = 0.0
+    private var lastFrameDate: Date?
     private var gap = 0.0
     private var lastGap = -Double.infinity
     var worldOrigin: Vector? {
@@ -266,6 +276,15 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         epoch = UUID()
         let token = epoch
         started = ProcessInfo.processInfo.systemUptime
+        Diagnostics.shared.begin(token)
+        Diagnostics.shared.event("record.start",["build":"400","mode":s.coreNavMode.rawValue,"background":String(s.enableBackgroundRecording),"storage":s.storageFormat.rawValue,"model":UserDefaults.standard.string(forKey:"modelBackend") ?? "ane","hz_request":"200","zupt_g":String(s.zuptThreshold),"zupt_rad_s":String(s.zuptGyroThreshold)],sync:true)
+        lastFrameDate = nil
+        recoveredDistance = 0
+        sampleCount = 0
+        maxDelta = 0
+        lastContext = ""
+        backgroundMode = false
+        burstUntil = started+4
         wallOffset = Date().timeIntervalSince1970-started
         lastSave = -.infinity
         lastUI = 0
@@ -309,11 +328,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         archiveError = nil
         let meta = SessionMetadata(startTime:Date(),recordingMode:s.recordingMode.rawValue,timeInterval:s.recordIntervalTime,spaceInterval:s.recordIntervalSpace,initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
         writer = SessionWriter(meta,format:s.storageFormat)
-        writer?.onError = { [weak self] message in self?.archiveError = message }
+        writer?.onError = { [weak self] message in self?.archiveError = message; Diagnostics.shared.event("storage.error",sync:true) }
         isRecording = true
         location.requestWhenInUseAuthorization()
         location.allowsBackgroundLocationUpdates = s.enableBackgroundRecording
         location.startUpdatingLocation()
+        continuity.begin(token,allowed:s.enableBackgroundRecording)
         bleScanner.startScanning()
         if CMAltimeter.isRelativeAltitudeAvailable() {
             barometer.startRelativeAltitudeUpdates(to:.main) { [weak self] data,_ in
@@ -329,11 +349,21 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 if self?.epoch == token { self?.mode = state }
             }
         }
+        beginSteps(from:Date())
+        switchNavMode(to:s.coreNavMode)
+        startLiveActivity()
+    }
+
+    private func beginSteps(from start: Date) {
+        stepGeneration = UUID()
+        let token = stepGeneration
+        pedometer.stopUpdates()
+        lastSteps = 0
         if CMPedometer.isDistanceAvailable() {
-            pedometer.startUpdates(from:Date()) { [weak self] data,_ in
+            pedometer.startUpdates(from:start) { [weak self] data,_ in
                 guard let distance = data?.distance?.doubleValue else { return }
                 DispatchQueue.main.async {
-                    guard let self, token == self.epoch else { return }
+                    guard let self, token == self.stepGeneration && self.isRecording else { return }
                     let delta = distance-self.lastSteps
                     self.lastSteps = distance
                     if delta > 0 && !self.nav.usedVisual && !self.transit {
@@ -343,13 +373,46 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 }
             }
         }
-        switchNavMode(to:s.coreNavMode)
-        startLiveActivity()
+    }
+
+    private func recordTransition(_ name: String) {
+        burstUntil = ProcessInfo.processInfo.systemUptime+6
+        Diagnostics.shared.event(name,["heading":String(headingFilter.degrees ?? 0),"yaw_offset_rad":String(bridge.angle),"distance":String(nav.distance),"speed":String(length(nav.velocity)),"engine":activeEngine,"tracking":confidence,"samples":String(sampleCount)],sync:true)
+    }
+
+    private func report(_ frame: MotionSample, source: TrackingSource) {
+        let t = frame.timestamp
+        let context = [source.rawValue,confidence,motionStateStr,navState].joined(separator:"/")
+        let changed = context != lastContext
+        if changed { lastContext = context; burstUntil = t+3 }
+        guard changed || t-lastReport>=0.09 else { return }
+        let detail = UserDefaults.standard.object(forKey:"diagnosticDetail") as? Bool ?? true
+        guard changed || t-lastReport >= (detail ? (t<burstUntil ? 0.09 : 0.5) : 5) else { return }
+        lastReport = t
+        func f(_ x: Double) -> String { String(format:"%.4f",x) }
+        var fields = ["state":context,"sensor_s":f(t),"background":String(backgroundMode),"max_dt":f(maxDelta),"imu_hz":f(debugState.imuFPS),"speed":f(length(nav.velocity)),"heading":f(headingFilter.degrees ?? 0),"sigma_v":f(sqrt(nav.variance)),"distance":f(nav.distance),"residual":f(length(nav.residual)),"thermal":String(ProcessInfo.processInfo.thermalState.rawValue)]
+        maxDelta = 0
+        if detail {
+            fields["gyro_rad_s"] = f(rotationSpeed)
+            fields["magnetic"] = String(frame.magnetic)
+            fields["acc_enu"] = [nav.corrected.x,nav.corrected.y,nav.corrected.z].map(f).joined(separator:",")
+            fields["depth_coverage"] = depthCoverage.map(f) ?? "-"
+            fields["yaw_rad"] = f(bridge.angle)
+            fields["gnss_sigma"] = currentGNSS.map { f($0.horizontalAccuracy) } ?? "-"
+            fields["barometer_m"] = currentBaroAlt.map(f) ?? "-"
+            fields["ronin"] = debugState.mlStatus
+            fields["tartan"] = debugState.recurrentStatus
+            fields["selection"] = debugState.selectorStatus
+            fields["acc_residual"] = f(nav.accelerationResidual)
+        }
+        Diagnostics.shared.event(changed ? "state" : "sample",fields)
     }
 
     func stopRecording() {
         guard isRecording else { return }
         drainMotion()
+        recordTransition("record.stop")
+        continuity.finish()
         isRecording = false
         epoch = UUID()
         motion.deviceMotionUpdateInterval = 1/50.0
@@ -363,7 +426,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         totalDistance = nav.distance
         let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
         writer?.flush(nav.distance,finish:true) {
-            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            Diagnostics.shared.barrier { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
         }
         writer = nil
         stopLiveActivity()
@@ -389,11 +452,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard isRecording else { return }
         if !AppSettings.shared.enableBackgroundRecording { stopRecording(); return }
         let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
+        backgroundMode = true
+        continuity.background()
+        recordTransition("background")
         statusText = "Background"
         activeEngine = "INS"
         updateLiveActivity()
         writer?.flush(nav.distance) {
-            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            Diagnostics.shared.barrier { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
         }
         RoNINModelWrapper.shared.switchToBackgroundMode(true)
     }
@@ -401,6 +467,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     @objc private func resume() {
         RoNINModelWrapper.shared.switchToBackgroundMode(false)
         if isRecording {
+            drainMotion()
+            backgroundMode = false
+            recordTransition("foreground")
             switchNavMode(to:AppSettings.shared.coreNavMode)
             updateLiveActivity()
             if localization.belongs(to:epoch) || recoveredName != nil { findCheckpoint() }
@@ -455,6 +524,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 renderPoints = []
                 nav.distance = checkpoint.distance
             }
+            Diagnostics.shared.event("relock",["correction_m":String(length(point-nav.position))])
             nav.relock(point)
             pressure = PressureAid()
             lastPoint = nil
@@ -595,6 +665,25 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard let settings = config else { return }
         bridge.push(time:time,attitude:rotation)
         let dt = time-nav.last
+        let wall = Date(timeIntervalSince1970:time+wallOffset)
+        sampleCount += 1
+        if dt.isFinite { maxDelta = max(maxDelta,dt) }
+        if dt>0.2, let previous = lastFrameDate {
+            let riding = transit || nav.last<nav.vehicleUntil || mode?.automotive == true
+            Diagnostics.shared.event("gap",["duration":String(dt),"vehicle":String(riding),"heading":String(headingFilter.degrees ?? 0)],sync:true)
+            burstUntil = time+6
+            if dt>=1 {
+                beginSteps(from:wall)
+                continuity.recover(from:previous,to:wall,riding:riding) { [weak self] meters in
+                    guard let self,self.isRecording else { return }
+                    self.nav.distance += meters
+                    self.recoveredDistance += meters
+                    self.totalDistance = self.nav.distance
+                    self.updateLiveActivity()
+                }
+            }
+        }
+        lastFrameDate = wall
         if dt > 0.2 {
             if dt.isFinite { gap = dt; lastGap = time; lastSave = -.infinity }
             remaining = 0
@@ -706,7 +795,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             hdgChange = (heading-p.heading+540).truncatingRemainder(dividingBy:360)-180
         }
         let interval = settings.recordingMode == .time ? time-lastSave >= settings.recordIntervalTime : stepDisp >= settings.recordIntervalSpace
-        let save = gap > 0 || lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
+        let save = recoveredDistance > 0 || gap > 0 || lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
         guard save || ui else { return }
         let bearingStart = (atan2(globalPosition.x,globalPosition.y)*180 / .pi+360).truncatingRemainder(dividingBy:360)
         let distStart = length(globalPosition)
@@ -728,6 +817,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             accResidual: nav.accelerationResidual, 
             isZUPTActive: nav.stopped, 
             slamConfidence: confidence, 
+            recoveredDistance: recoveredDistance>0 ? recoveredDistance : nil,
             gapSeconds: gap > 0 ? gap : nil,
             resX: nav.residual.x,
             resY: nav.residual.y,
@@ -741,6 +831,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             bleDevices: time-lastSave > 1 || Int(time) != Int(lastSave.isFinite ? lastSave : 0) ? bleScanner.currentDevices : nil
         )
         if save {
+            recoveredDistance = 0
             gap = 0
             lastSave = time
             writer?.append(point,distance:nav.distance)
@@ -750,6 +841,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard ui else { return }
         if localization.expired(time) {
             switchNavMode(to:settings.coreNavMode)
+            Diagnostics.shared.event("relocalization.timeout")
             localization.message = "未识别原点位，已接续局部轨迹"
         }
         localization.advance(nav.position)
@@ -792,6 +884,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             let radius = renderPoints.reduce(1.0) { max($0,hypot($1.x-point.x,$1.y-point.y)) }
             renderBounds = RenderBounds(center:CGPoint(x:point.x,y:point.y),maxRange:radius*2.1,minZ:renderPoints.map(\.z).min() ?? 0,maxZ:renderPoints.map(\.z).max() ?? 0)
         }
+        report(data,source:source)
         if time-lastLive >= 5 {
             lastLive = time
             memorySizeText = "\(renderPoints.count) pts"

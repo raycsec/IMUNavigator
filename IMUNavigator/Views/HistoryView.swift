@@ -71,6 +71,7 @@ struct SessionDetailView: View {
                 if let pt = selectedPoint {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
+                            if let meters = pt.recoveredDistance { Text(String(format:"计步补记 %.2f 米 · 无方向",meters)).foregroundStyle(.cyan) }
                             if let seconds = pt.gapSeconds { Text(String(format:"传感器断档 %.2f 秒",seconds)).foregroundStyle(.orange) }
                             Text("Point ID: \(pt.id) [\(pt.source.rawValue)]").font(.headline)
                             let t = Date(timeIntervalSince1970: pt.timestamp).formatted(date: .omitted, time: .standard)

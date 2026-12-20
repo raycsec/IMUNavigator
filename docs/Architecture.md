@@ -49,3 +49,9 @@
 Core Motion 使用独立串行 OperationQueue 进行坐标变换与特征计算，约 12 ms 后按序批量移交。主线程是导航状态的唯一写入者，停止和失焦前排空已进入队列的样本。队列最多保留 2048 个样本，持续阻塞会丢弃最早一批并通过时间戳间隙识别。两个 Core ML 模型和存储压缩各有独立串行队列。每个模型至多一个在途请求。热状态达到 serious 时暂停学习模型推理。
 
 TartanIMU 保留 512 个循环状态值，按实际时间插值为 40 点。窗口断续时清空循环状态。人体头用稳定视觉速度校准，车辆头用有效 GNSS 校准，超过限制时回到传统传感器融合。对低速车辆仅允许轻量辅助。步行候选通过各自验证后，在时间差小于 120 ms 的窗口与共同视觉参考配对。保留最近 12 对，至少 8 对后若某一方 MSE 加 0.01 仍小于另一方的 65%，仅选较优一方。两者均超限时停用。没有明确优势且速度分歧超过 0.8 m/s 时拒绝合并。上述措施不能消除无外部速度参考时的可观测性限制。
+
+## 日志与恢复
+
+[后台活动会话](https://developer.apple.com/documentation/corelocation/handling-location-updates-in-the-background) 配合定位更新，仍受系统调度约束。断档前后分别建立计步基线，[历史区间查询](https://developer.apple.com/documentation/coremotion/cmpedometer/querypedometerdata(from:to:withhandler:)) 不与新的实时区间重叠。补记不附带虚构的航向。[系统加速度记录](https://developer.apple.com/documentation/coremotion/cmsensorrecorder/recordaccelerometer(forduration:)) 默认关闭。数据可能延迟，缺失时仅记录不可用事件。
+
+日志按会话分片，约 512 KiB 轮转，先按年龄再按总量清理。导出用系统文件协调器创建快照，分享结束删除临时 ZIP。导航轨迹、世界地图和诊断日志分别管理。

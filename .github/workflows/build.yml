@@ -32,6 +32,8 @@ jobs:
           /tmp/archive
           swiftc -O IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift Tests/Model.swift -o /tmp/model
           /tmp/model
+          swiftc -O IMUNavigator/Engine/Diagnostics.swift Tests/DiagnosticsCheck.swift -o /tmp/diagnostics
+          /tmp/diagnostics
       - name: Device
         run: |
           set -o pipefail
