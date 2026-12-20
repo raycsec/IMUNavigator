@@ -85,7 +85,14 @@ jobs:
           if test -s "$report"; then echo "Unknown symbols $(cat "$report")"; exit 1; fi
           unset SIMCTL_CHILD_RAYSEC_SYMBOLS
           echo "PASS SF Symbols and brand asset"
-          xcrun simctl io "$id" screenshot startup.png
+          swiftc Tools/verify_scene.swift -o /tmp/verify-scene
+          for n in {1..20}; do
+            kill -0 "$pid"
+            xcrun simctl io "$id" screenshot startup.png
+            if /tmp/verify-scene startup.png; then break; fi
+            sleep 2
+          done
+          /tmp/verify-scene startup.png
           dir=$(dirname "$report")
           for scene in 2d settings history activity depth; do
             args=("--preview-$scene")

@@ -189,6 +189,8 @@ struct SpatialScene: UIViewRepresentable {
         private var last: ([Vector],Bool)?
         private let meshQueue = DispatchQueue(label:"com.raysec.orbit.mesh",qos:.userInitiated)
         private var working = false
+        private weak var viewport: SCNView?
+        private var needsFirstFrame = true
         private var attached = false
         private var visible = false
         private var active = false
@@ -225,6 +227,7 @@ struct SpatialScene: UIViewRepresentable {
 
         func mount(_ view: SCNView, inset: Bool) {
             attached = true
+            viewport = view
             let scene = SCNScene()
             view.scene = scene
             let size: CGFloat = inset ? 1.9 : 1
@@ -260,6 +263,8 @@ struct SpatialScene: UIViewRepresentable {
         }
 
         func detach() {
+            viewport?.rendersContinuously = false
+            viewport = nil
             attached = false
             generation &+= 1
             pending = nil
@@ -270,7 +275,13 @@ struct SpatialScene: UIViewRepresentable {
             if visible == value { return }
             visible = value
             generation &+= 1
-            if visible && !working { next() }
+            if visible {
+                viewport?.setNeedsDisplay()
+                if !working { next() }
+            } else {
+                viewport?.rendersContinuously = false
+                needsFirstFrame = true
+            }
         }
 
         func submit(_ path: [Vector], inset: Bool, foreground: Bool) {
@@ -297,12 +308,25 @@ struct SpatialScene: UIViewRepresentable {
                     guard let self,self.attached else { return }
                     if self.generation != token {
                         if self.pending == nil { self.pending = (path,inset) }
-                    } else if let mesh, self.pending == nil {
+                    } else if let mesh {
                         self.install(mesh,indices:indices)
                         self.last = (path,inset)
+                        self.redraw(hasRoute:mesh.hasRoute)
                     }
                     self.next()
                 }
+            }
+        }
+
+        private func redraw(hasRoute: Bool) {
+            guard let viewport, visible, active else { return }
+            viewport.setNeedsDisplay()
+            guard needsFirstFrame, hasRoute else { return }
+            needsFirstFrame = false
+            viewport.rendersContinuously = true
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak viewport] in
+                viewport?.rendersContinuously = false
+                viewport?.setNeedsDisplay()
             }
         }
 
@@ -348,6 +372,7 @@ struct SpatialScene: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             state?.fit(bounds.size)
+            if window != nil { setNeedsDisplay() }
         }
     }
 
