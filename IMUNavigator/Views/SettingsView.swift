@@ -718,7 +718,7 @@ private struct SensorSnapshot: View {
 }
 
 private struct ModelInspector: View {
-    let engine: SensorFusionEngine
+    @ObservedObject var engine: SensorFusionEngine
     @State private var observation = UUID()
 
     private func model(_ name: String, count: Int, prediction: SIMD2<Double>?, status: String, reason: String) -> some View {
@@ -731,10 +731,12 @@ private struct ModelInspector: View {
             HStack {
                 Text(status).foregroundStyle(Color.rayMuted)
                 Spacer()
-                Text(prediction.map { String(format:"%.2f m/s",hypot($0.x,$0.y)) } ?? "—")
+                Text(prediction.map { String(format:"%.3f m/s",hypot($0.x,$0.y)) } ?? "—")
                     .monospacedDigit()
             }.font(.subheadline)
-            if reason != status { Text(reason).font(.caption).foregroundStyle(Color.rayMuted) }
+            if reason != status && (engine.isRecording || reason != L("仅诊断，不参与融合")) {
+                Text(reason).font(.caption).foregroundStyle(Color.rayMuted)
+            }
         }
     }
     @State private var group = 0
@@ -749,11 +751,15 @@ private struct ModelInspector: View {
             TimelineView(.periodic(from:.now,by:0.5)) { _ in
                 let debug = engine.debugState
                 InstrumentCard(title:"模型运行",icon:"chart.bar") {
-                    HStack {
-                        Text(engine.isRecording ? L("导航采用")+" · "+engine.activeEngine : L("仅诊断，不参与融合"))
-                        Spacer()
-                        Text(String(format:"%.1f Hz",debug.mlFPS)).monospacedDigit()
-                    }.font(.subheadline).foregroundStyle(Color.rayMuted)
+                    VStack(alignment:.leading,spacing:9) {
+                        LabeledContent("IMU 实测频率",value:String(format:"%.1f Hz",debug.imuFPS))
+                        LabeledContent("合计推理频率",value:String(format:"%.1f Hz",debug.mlFPS))
+                        if engine.isRecording {
+                            LabeledContent("导航采用",value:engine.activeEngine)
+                        } else {
+                            Text("仅诊断，不参与融合").foregroundStyle(Color.rayMuted)
+                        }
+                    }.font(.subheadline.monospacedDigit())
                     Divider()
                     model("TartanIMU",count:debug.sequenceCount,prediction:debug.sequencePrediction,
                           status:debug.recurrentStatus,reason:debug.sequenceReason)
@@ -767,33 +773,35 @@ private struct ModelInspector: View {
                     }
                 }
             }
-            InstrumentCard(title:"实时曲线",icon:"chart.xyaxis.line") {
-                Picker("观测组",selection:$group) {
-                    Text("惯导与速度").tag(0)
-                    Text("速度残差").tag(1)
-                }.pickerStyle(.segmented)
-                HStack {
-                    ForEach(Signal.allCases.filter { $0.group == group }) { signal in
-                        Button {
-                            if enabled.contains(signal) { enabled.remove(signal) }
-                            else { enabled.insert(signal) }
-                        } label: {
-                            Label(L(signal.rawValue),systemImage:enabled.contains(signal) ? "checkmark.circle.fill" : "circle")
-                                .font(.caption.weight(.medium)).foregroundStyle(enabled.contains(signal) ? Color.rayAccent : .secondary)
-                                .frame(maxWidth:.infinity,minHeight:30)
-                        }.buttonStyle(.glass).controlSize(.small)
+            if engine.isRecording {
+                InstrumentCard(title:"实时曲线",icon:"chart.xyaxis.line") {
+                    Picker("观测组",selection:$group) {
+                        Text("惯导与速度").tag(0)
+                        Text("速度残差").tag(1)
+                    }.pickerStyle(.segmented)
+                    HStack {
+                        ForEach(Signal.allCases.filter { $0.group == group }) { signal in
+                            Button {
+                                if enabled.contains(signal) { enabled.remove(signal) }
+                                else { enabled.insert(signal) }
+                            } label: {
+                                Label(L(signal.rawValue),systemImage:enabled.contains(signal) ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption.weight(.medium)).foregroundStyle(enabled.contains(signal) ? Color.rayAccent : .secondary)
+                                    .frame(maxWidth:.infinity,minHeight:30)
+                            }.buttonStyle(.glass).controlSize(.small)
+                        }
                     }
-                }
-                SignalPlot(engine:engine,signals:Signal.allCases.filter { $0.group == group && enabled.contains($0) },
-                           window:limited ? window : 300,height:CGFloat(height),paused:dragging)
-                Picker("曲线高度",selection:$height) {
-                    Text("紧凑").tag(100)
-                    Text("标准").tag(160)
-                    Text("展开").tag(260)
-                }.pickerStyle(.segmented)
-                Toggle("时间窗口",isOn:$limited).font(.subheadline)
-                if limited {
-                    InspectorSlider(title:"最近",symbol:"clock",value:$window,range:1...300,step:1,digits:0,unit:" s",editingChanged:{ dragging = $0 })
+                    SignalPlot(engine:engine,signals:Signal.allCases.filter { $0.group == group && enabled.contains($0) },
+                               window:limited ? window : 300,height:CGFloat(height),paused:dragging)
+                    Picker("曲线高度",selection:$height) {
+                        Text("紧凑").tag(100)
+                        Text("标准").tag(160)
+                        Text("展开").tag(260)
+                    }.pickerStyle(.segmented)
+                    Toggle("时间窗口",isOn:$limited).font(.subheadline)
+                    if limited {
+                        InspectorSlider(title:"最近",symbol:"clock",value:$window,range:1...300,step:1,digits:0,unit:" s",editingChanged:{ dragging = $0 })
+                    }
                 }
             }
         }

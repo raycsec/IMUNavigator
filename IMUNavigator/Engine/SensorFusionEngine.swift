@@ -213,6 +213,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func resetModelCounters() {
+        frames = 0
+        fpsTime = 0
         initialShort = modelFusion.shortCount
         initialSequence = modelFusion.sequenceCount
         lastPredictions = initialShort+initialSequence
