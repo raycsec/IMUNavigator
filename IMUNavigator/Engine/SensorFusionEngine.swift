@@ -117,12 +117,29 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     
     var debugState = SystemDebugState()
     
-    @Published var transit = false {
-        didSet {
-            if !transit { nav.vehicleUntil = -.infinity }
-            if transit && localization.searching { switchNavMode(to:AppSettings.shared.coreNavMode) }
+    @Published private(set) var transit = false
+    var returnCameraOverride: Bool { usingReturnCamera }
+
+    func setVehicle(_ enabled: Bool) {
+        guard transit != enabled else { return }
+        if isRecording { drainMotion(); closeStepInterval() }
+        transit = enabled
+        if !enabled { nav.vehicleUntil = -.infinity }
+        guard isRecording else { return }
+        if enabled && localization.searching {
+            localization.cancel()
+            retryRequired = returnRequested
+            localization.message = "重定位已暂停"
         }
+        releaseVisual()
+        modelFusion.reset(calibration:false)
+        pressure = PressureAid()
+        if !enabled && returnRequested && cameraActive && !nav.isRiding { findCheckpoint() }
+        Diagnostics.shared.event("mode.vehicle",["enabled":String(enabled)])
+        publish([.stage,.signal,.readings])
+        updateLiveActivity()
     }
+
     @Published var cameraActive = false
     @Published var archiveError: String?
     var depthLabel = L("视觉惯导")
@@ -212,7 +229,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     var positionUnreliable: Bool { nav.coastExhausted || nav.reacquiring }
     var heightUncertain: Bool { pressure.uncertain && config?.recordBarometer == true }
     var relativeEstimate: Bool { nav.outageSeconds>0 }
-    private var usingReturnCamera = false
+    @Published private var usingReturnCamera = false
     private var recoveredName: String?
     private var cachedTrace: [Vector]?
     private var prefixPath = [Vector]() { didSet { cachedTrace = nil } }
@@ -228,7 +245,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     func toggleBacktrack() {
-        guard !transit, !isRecording || !nav.isRiding || localization.returning else { return }
+        guard localization.returning || (!transit && (!isRecording || !nav.isRiding)) else { return }
         if !isRecording {
             startReturnFromCheckpoint()
         } else if !returnRequested && !localization.searching {
@@ -278,6 +295,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func findCheckpoint() {
         guard isRecording, cameraActive || returnRequested, !backgroundMode, awake, !transit, !nav.isRiding,
               !localization.busy, !localization.searching, localization.selectedAvailable else { return }
+        if !cameraActive { usingReturnCamera = true }
         let access = AVCaptureDevice.authorizationStatus(for:.video)
         guard access != .denied && access != .restricted else {
             localization.message = "请允许访问相机"
@@ -302,6 +320,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var pressure = PressureAid()
     private var satellite: SatelliteFix?
     private var currentGNSS: CLLocation?
+    private var barometerID = UUID()
+    private var acceptLocationFrom = Date.distantPast
     private var currentBaroAlt: Double?
     private var mode: CMMotionActivity?
     private var writer: SessionWriter?
@@ -449,7 +469,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard !isRecording, motion.isDeviceMotionAvailable else { return }
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
-        config = nil
+        config = SamplingPolicy()
         modelFusion.setBackground(false)
         modelFusion.reset(calibration:true)
         lastPredictions = modelFusion.shortCount+modelFusion.sequenceCount
@@ -538,22 +558,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         isRecording = true
         configureMotion()
         publish([.stage,.signal,.readings])
-        location.requestWhenInUseAuthorization()
-        location.allowsBackgroundLocationUpdates = s.enableBackgroundRecording
-        location.startUpdatingLocation()
+        acceptLocationFrom = Date()
+        configureLocation()
         continuity.begin(token,allowed:s.enableBackgroundRecording)
         if bleScanner == nil { bleScanner = BluetoothScanner() }
         bleScanner?.startScanning()
-        if CMAltimeter.isRelativeAltitudeAvailable() {
-            barometer.startRelativeAltitudeUpdates(to:.main) { [weak self] data,_ in
-                guard let self, self.epoch == token, let data else { return }
-                let altitude = data.relativeAltitude.doubleValue
-                self.currentBaroAlt = altitude
-                let constrained = self.nav.usedVisual || self.nav.stopped
-                self.pressure.ingest(height:altitude,stamp:data.timestamp,z:self.nav.position.z,constrained:constrained,
-                                     riding:self.transit || self.nav.isRiding)
-            }
-        }
+        configurePressure(s.recordBarometer)
         if CMMotionActivityManager.isActivityAvailable() {
             activity.startActivityUpdates(to:.main) { [weak self] state in
                 if self?.epoch == token { self?.mode = state }
@@ -679,6 +689,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         location.stopUpdatingLocation()
         location.allowsBackgroundLocationUpdates = false
         activity.stopActivityUpdates()
+        barometerID = UUID()
         barometer.stopRelativeAltitudeUpdates()
         pedometer.stopUpdates()
         bleScanner?.stopScanning()
@@ -691,10 +702,88 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         publish([.stage,.signal,.readings])
     }
 
+    private func configureLocation() {
+        let settings = AppSettings.shared
+        let background = settings.enableBackgroundRecording
+        location.allowsBackgroundLocationUpdates = background
+        if settings.recordGNSS || background {
+            location.requestWhenInUseAuthorization()
+            location.startUpdatingLocation()
+        } else { location.stopUpdatingLocation() }
+    }
+
+    private func configurePressure(_ enabled: Bool) {
+        barometerID = UUID()
+        barometer.stopRelativeAltitudeUpdates()
+        pressure = PressureAid()
+        currentBaroAlt = nil
+        guard enabled,CMAltimeter.isRelativeAltitudeAvailable() else { return }
+        let id = barometerID
+        let start = ProcessInfo.processInfo.systemUptime
+        barometer.startRelativeAltitudeUpdates(to:.main) { [weak self] data,_ in
+            guard let self,self.isRecording,self.barometerID == id,let data,data.timestamp>=start else { return }
+            let altitude = data.relativeAltitude.doubleValue
+            self.currentBaroAlt = altitude
+            self.pressure.ingest(height:altitude,stamp:data.timestamp,z:self.nav.position.z,
+                                 constrained:self.nav.usedVisual || self.nav.stopped,
+                                 riding:self.transit || self.nav.isRiding)
+        }
+    }
+
+    func changeModelBackend() {
+        modelFusion.changeBackend()
+        if isRecording { Diagnostics.shared.event("mode.backend") }
+    }
+
+    func changeSensors() {
+        guard isRecording else { return }
+        updatePolicy(at:ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func updatePolicy(at time: Double) {
+        let next = SamplingPolicy()
+        defer { config = next; lastSettings = time }
+        guard let old = config else { return }
+        if old.recordBarometer != next.recordBarometer {
+            configurePressure(next.recordBarometer)
+        }
+        if old.recordGNSS != next.recordGNSS {
+            acceptLocationFrom = Date()
+            currentGNSS = nil
+            ground = nil
+            lastGround = nil
+            satellite = nil
+            boundFixTime = -.infinity
+            timeline = LocalTimeline()
+            nav.positionAid = PositionAid()
+            binding.restore(geoReference)
+            writer?.geoReference = next.recordGNSS ? geoReference : nil
+            configureLocation()
+            modelFusion.reset(calibration:false)
+        }
+        if old.axisCalibration != next.axisCalibration || old.enableDynamicCalibration != next.enableDynamicCalibration {
+            nav.resetCalibration()
+            stillness = Stillness()
+            walkingAlignment = WalkingAlignment()
+            modelFusion.reset(calibration:true)
+        }
+        if old.enableAutoAlignment != next.enableAutoAlignment { walkingAlignment = WalkingAlignment() }
+        if old.enableZUPT != next.enableZUPT || old.zuptThreshold != next.zuptThreshold ||
+            old.zuptGyroThreshold != next.zuptGyroThreshold {
+            stillness = Stillness()
+            nav.quietTime = 0
+        }
+        if old.recordGNSS != next.recordGNSS || old.recordBarometer != next.recordBarometer ||
+            old.recordAcceleration != next.recordAcceleration || old.vehicleMounted != next.vehicleMounted {
+            Diagnostics.shared.event("mode.sensors",["gnss":String(next.recordGNSS),"pressure":String(next.recordBarometer),
+                                                    "motionLog":String(next.recordAcceleration),"mounted":String(next.vehicleMounted)])
+        }
+    }
+
     func setBackgroundEnabled(_ enabled: Bool) {
         AppSettings.shared.enableBackgroundRecording = enabled
         guard isRecording else { return }
-        location.allowsBackgroundLocationUpdates = enabled
+        configureLocation()
         continuity.setBackgroundEnabled(enabled)
         if !enabled && backgroundMode { stopRecording() }
     }
@@ -797,13 +886,26 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     func switchNavMode(to mode: CoreNavMode) {
+        AppSettings.shared.coreNavMode = mode
         guard isRecording else { return }
-        suspendCamera()
-        returnRequested = false
         usingReturnCamera = false
+        if mode == .fusion && cameraActive && !retryRequired { return }
+        drainMotion()
+        if cameraActive || localization.searching { suspendCamera() }
+        else { releaseVisual() }
+        modelFusion.reset(calibration:false)
+        resumePausedSession = false
+        retryRequired = false
+        confidence = "Paused"
         statusText = backgroundMode ? "Background" : "INS"
-        guard mode == .fusion,ARWorldTrackingConfiguration.isSupported else { return }
-        runCamera(reset:true)
+        if returnRequested { localization.message = "重定位已暂停" }
+        if mode == .fusion, awake, !backgroundMode, ARWorldTrackingConfiguration.isSupported {
+            if returnRequested && !transit && !nav.isRiding { restoreCamera() }
+            else { runCamera(reset:true) }
+        }
+        Diagnostics.shared.event("mode.navigation",["mode":mode.rawValue,"return":String(localization.returning)])
+        publish([.stage,.signal,.readings])
+        updateLiveActivity()
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
@@ -936,7 +1038,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard isRecording, let fix = locations.last, fix.horizontalAccuracy >= 0,
+        guard isRecording, AppSettings.shared.recordGNSS, let fix = locations.last,
+              fix.timestamp >= acceptLocationFrom, fix.horizontalAccuracy >= 0,
               fix.horizontalAccuracy < 50, abs(fix.timestamp.timeIntervalSinceNow)<2,
               fix.timestamp > (currentGNSS?.timestamp ?? .distantPast) else { return }
         satellite = SatelliteFix(time:fix.timestamp.timeIntervalSince1970,latitude:fix.coordinate.latitude,
@@ -1003,8 +1106,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         guard isRecording, time >= started, time > nav.last else { return }
         if config == nil || time-lastSettings>0.25 {
-            config = SamplingPolicy()
-            lastSettings = time
+            updatePolicy(at:time)
             hot = ProcessInfo.processInfo.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue
             limited = hot || ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -1047,7 +1149,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             satellite = nil
             ground = nil
         }
-        let sessionYaw = settings.recordGNSS ? (geoReference?.sessionYaw ?? 0) : 0
+        let sessionYaw = geoReference?.sessionYaw ?? 0
         let fix = ground.flatMap { measurement -> GroundObservation? in
             guard measurement.current(at:wall.timeIntervalSince1970) else { return nil }
             let velocity = measurement.velocity.map { FrameContinuity.rotate($0,by:sessionYaw) }
@@ -1124,12 +1226,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                     writer?.geoReference = geoReference
                 }
             }
-        } else if geoReference != nil || boundFixTime.isFinite {
-            boundFixTime = -.infinity
-            geoReference = nil
-            writer?.geoReference = nil
-            binding = WorldBinding()
-            timeline = LocalTimeline()
         }
         if nav.stopped { blindV = .zero }
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }
@@ -1264,7 +1360,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if ended { return .ended }
         if !nav.last.isFinite { return .starting }
         if nav.last-lastGap<3 { return .interrupted }
-        if localization.searching || waitingForEndpoint { return .searching }
+        if !transit && !nav.isRiding && (localization.searching || waitingForEndpoint) { return .searching }
         if nav.reacquiring || nav.coastExhausted { return .uncertain }
         if nav.outageSeconds>0 { return .coasting }
         if transit || nav.isRiding { return .riding }
@@ -1277,7 +1373,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private func activitySnapshot(ended: Bool = false) -> NavigationReadout {
         let phase = activityPhase(ended:ended)
         let ready = phase != .starting && phase != .interrupted && phase != .searching && phase != .uncertain
-        let local = ready ? (nav.isRiding ? nav.vehicleCourse : headingFilter.degrees) : nil
+        let local = ready ? (nav.isRiding || transit ? nav.vehicleCourse : headingFilter.degrees) : nil
         let heading = local.map { NavigationReadout.normalized($0+(geoReference?.sessionYaw ?? 0)*180 / .pi) }
         let delta = ready && !nav.isRiding && !transit ? localization.target.map { $0-nav.position } : nil
         let leg = NavigationReadout.Leg(delta:delta,localHeading:local)
@@ -1324,7 +1420,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 }
 
 private struct SamplingPolicy {
-    let coreNavMode = AppSettings.shared.coreNavMode
     let dampingX = AppSettings.shared.dampingX
     let dampingY = AppSettings.shared.dampingY
     let driftCompX = AppSettings.shared.driftCompX
@@ -1340,6 +1435,9 @@ private struct SamplingPolicy {
     let manualBiasX = AppSettings.shared.manualBiasX
     let manualBiasY = AppSettings.shared.manualBiasY
     let manualBiasZ = AppSettings.shared.manualBiasZ
+    var axisCalibration: SIMD8<Double> {
+        SIMD8(imuYawOffset,imuMirrorX ? 1 : 0,imuMirrorY ? 1 : 0,manualBiasX,manualBiasY,manualBiasZ,driftCompX,driftCompY)
+    }
     let recordAcceleration = AppSettings.shared.recordAcceleration
     let recordBarometer = AppSettings.shared.recordBarometer
     let recordGNSS = AppSettings.shared.recordGNSS
@@ -1378,6 +1476,13 @@ private extension SensorFusionEngine {
         localization.backtrack([Vector(-4,0,0),nav.position])
         localization.advance(nav.position)
         precondition(localization.target==Vector(-4,0,0))
+        let oldPosition = nav.position, oldDistance = nav.distance, oldHeading = headingFilter.degrees
+        let oldWriter = currentArchive
+        for mode in [CoreNavMode.pureIMU,.fusion,.pureIMU,.fusion] {
+            switchNavMode(to:mode)
+            precondition(nav.position==oldPosition && nav.distance==oldDistance && headingFilter.degrees==oldHeading)
+            precondition(isRecording && localization.target==Vector(-4,0,0) && currentArchive==oldWriter)
+        }
         try! Data("ready".utf8).write(to:URL.documentsDirectory.appendingPathComponent("probe.ready"))
     }
 

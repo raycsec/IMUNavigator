@@ -72,4 +72,46 @@ final class SliderUITests: XCTestCase {
         add(screenshot)
         print("PASS slider",start,first,second,reopened,persisted)
     }
+
+    @MainActor
+    func testModeSwitchPreservesRetrace() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments = ["--preview-return","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ identifier:String) {
+            let button = app.buttons.matching(identifier:identifier).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:15),"Missing \(identifier)")
+            XCTAssertTrue(button.wait(for:\.isHittable,toEqual:true,timeout:8),"Unavailable \(identifier)")
+            button.tap()
+        }
+
+        func expect(_ identifier:String,_ value:String) {
+            let state = NSPredicate(format:"identifier == %@ AND value == %@",identifier,value)
+            XCTAssertTrue(app.buttons.matching(state).firstMatch.waitForExistence(timeout:10),
+                          "Expected \(identifier) to be \(value)")
+        }
+
+        expect("navigation.retrace","on")
+        tap("navigation.controls")
+        let background = app.descendants(matching:.any).matching(identifier:"navigation.background").firstMatch
+        XCTAssertTrue(background.waitForExistence(timeout:10),"Missing background recording control")
+        tap("navigation.inertial")
+        expect("navigation.inertial","on")
+        expect("navigation.fusion","off")
+        tap("navigation.fusion")
+        expect("navigation.fusion","on")
+        expect("navigation.inertial","off")
+        tap("navigation.done")
+        XCTAssertTrue(app.buttons["navigation.done"].waitForNonExistence(timeout:8),"Controls remained open")
+        expect("navigation.retrace","on")
+
+        let screenshot = XCTAttachment(screenshot:app.screenshot())
+        screenshot.name = "Retracing after switching to inertial and back to fusion"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        print("PASS navigation mode switch · inertial → fusion · retrace still on")
+    }
 }

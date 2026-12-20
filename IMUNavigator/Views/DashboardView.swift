@@ -35,6 +35,11 @@ private struct NavigationWorkspace: View, Equatable {
     let hasPath: Bool
     @State private var display = Display.initial
     @State private var showDetails = false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var showControls = ProcessInfo.processInfo.arguments.contains("--preview-controls")
+    #else
+    @State private var showControls = false
+    #endif
     @State private var calibrate = false
     @State private var expandDepth = false
     @State private var sensorAlert = false
@@ -93,6 +98,14 @@ private struct NavigationWorkspace: View, Equatable {
             else if engine.waitingForEndpoint { display = .camera }
         }
         .onChange(of:display) { _,_ in expandDepth = false }
+        .onChange(of:mode) { _,next in
+            if next == .pureIMU && display == .camera { display = .orbit }
+            if next == .fusion && display == .orbit { display = .camera }
+        }
+        .sheet(isPresented:$showControls) {
+            NavigationControls(engine:engine)
+                .presentationDetents([.large]).presentationDragIndicator(.visible)
+        }
         .sheet(isPresented:$showDetails) {
             NavigationStack {
                 DebugPanelView(engine:engine,initialTab:hasPath ? 3 : 0)
@@ -111,7 +124,9 @@ private struct NavigationWorkspace: View, Equatable {
 
     private var header: some View {
         HStack(spacing:9) {
-            SignalStatus(engine:engine)
+            Button { showControls = true } label: {
+                SignalStatus(engine:engine)
+            }.buttonStyle(.plain).accessibilityLabel("导航设置").accessibilityIdentifier("navigation.controls")
             Spacer(minLength:0)
             if recording && hasPath && !vehicle {
                 ReturnControl(engine:engine,map:engine.localization)
@@ -187,7 +202,9 @@ private struct SignalStatus: View {
                 Text("\(Int(hz.rounded())) Hz").font(.caption.bold()).monospacedDigit()
                     .foregroundStyle(hz>=30 ? Color.rayAccent : .orange)
             }
-        }.lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,15).frame(height:43).glassEffect()
+            Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(Color.rayAccent)
+        }.lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,12).frame(height:44)
+            .contentShape(Capsule()).glassEffect(.regular.interactive())
     }
 }
 
@@ -231,6 +248,8 @@ private struct ReturnControl: View {
         }.buttonStyle(.glassProminent).tint(map.returning ? Color.rayWarm : Color.rayAction)
             .disabled(map.busy || map.searching || engine.waitingForEndpoint)
             .accessibilityLabel(L(map.returning ? "结束回溯" : "原路返回"))
+            .accessibilityIdentifier("navigation.retrace")
+            .accessibilityValue(Text(verbatim:map.returning ? "on" : "off"))
     }
 }
 
@@ -250,9 +269,9 @@ private struct RouteMenu: View {
     var body: some View {
         Menu {
             Section("导航") {
-                Toggle(isOn:Binding(get:{ engine.transit },set:{ engine.transit = $0 })) {
+                Toggle(isOn:Binding(get:{ engine.transit },set:{ engine.setVehicle($0) })) {
                     Label("乘车模式",systemImage:"car.fill")
-                }.disabled(map.returning || map.searching)
+                }.disabled(map.busy && !map.searching)
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
             }

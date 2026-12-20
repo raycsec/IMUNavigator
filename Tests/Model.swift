@@ -3,14 +3,29 @@ import Foundation
 import simd
 
 private final class PolicyProbe: @unchecked Sendable {
-    var requested = MLComputeUnits.cpuAndNeuralEngine
-    var attempted = [MLComputeUnits]()
+    private let lock = NSLock()
+    private var selection = MLComputeUnits.cpuAndNeuralEngine
+    var requested: MLComputeUnits {
+        get { lock.withLock { selection } }
+        set { lock.withLock { selection = newValue } }
+    }
+    private let firstLoad: DispatchSemaphore?
+    private var loads = [MLComputeUnits]()
+    var attempted: [MLComputeUnits] { lock.withLock { loads } }
     var hot = false
     var rejectCPU = false
 
+    init(firstLoad: DispatchSemaphore? = nil) { self.firstLoad = firstLoad }
+
     var environment: ModelEnvironment {
         ModelEnvironment(policy:{ self.requested }, hot:{ self.hot }, load:{ url,config in
-            self.attempted.append(config.computeUnits)
+            let first = self.lock.withLock {
+                self.loads.append(config.computeUnits)
+                return self.loads.count==1
+            }
+            if first, let gate = self.firstLoad {
+                precondition(gate.wait(timeout:.now()+15) == .success)
+            }
             guard config.computeUnits == .cpuOnly, !self.rejectCPU else { throw CocoaError(.fileReadUnknown) }
             return try MLModel(contentsOf:url,configuration:config)
         })
@@ -67,6 +82,59 @@ private final class PolicyProbe: @unchecked Sendable {
         malformed = reference
         malformed[4] = MLBufferData(timestamp:0.1,acc:Vector(.nan,0,0),gyro:.zero)
         precondition(!MLBufferData.resample(malformed,end:0.975,count:40,into:&sampled))
+    }
+
+    @MainActor
+    private static func backendSwitch(shortURL: URL, sequenceURL: URL) async throws {
+        let gate = DispatchSemaphore(value:0)
+        let short = PolicyProbe(firstLoad:gate), sequence = PolicyProbe(firstLoad:gate)
+        let wrapper = RoNINModelWrapper(url:shortURL,environment:short.environment)
+        let stream = StreamingVelocity(url:sequenceURL,environment:sequence.environment)
+        var time = 0.0
+        let engine = VelocityFusion(short:wrapper,sequence:stream,clock:{ time })
+        let attitude = simd_quatd(angle:0,axis:Vector(0,0,1))
+        let force = Vector(0,0,9.80665)
+        func feed(_ range: ClosedRange<Int>) {
+            for i in range {
+                time = Double(i)/200
+                if i%4==0 { engine.visual(time:time,point:Vector(time,0,0)) }
+                let out = engine.tick(time:time,rotation:attitude,force:force,gyro:.zero,specific:force,
+                                      globalRate:.zero,walking:true,riding:false,fix:nil,visual:true,hot:false,yaw:0)
+                precondition(out == nil)
+            }
+        }
+        feed(0...200)
+        for _ in 0..<200 where short.attempted.isEmpty || sequence.attempted.isEmpty {
+            try await Task.sleep(for:.milliseconds(15))
+        }
+        precondition(short.attempted == [.cpuAndNeuralEngine] && sequence.attempted == [.cpuAndNeuralEngine])
+        short.requested = .cpuOnly
+        sequence.requested = .cpuOnly
+        engine.changeBackend()
+        gate.signal()
+        gate.signal()
+        feed(201...300)
+        let stale = await ronin(wrapper,at:time)
+        precondition(stale == nil && engine.shortCount==0 && engine.sequenceCount==0)
+        precondition(short.attempted.count==1 && sequence.attempted.count==1)
+        feed(301...401)
+        for _ in 0..<200 where engine.shortCount<1 || engine.sequenceCount<1 {
+            try await Task.sleep(for:.milliseconds(30))
+        }
+        precondition(engine.shortCount==1 && engine.sequenceCount==1)
+        precondition(short.attempted == [.cpuAndNeuralEngine,.cpuOnly] && sequence.attempted == short.attempted)
+        feed(402...602)
+        engine.setBackground(true)
+        short.requested = .all
+        sequence.requested = .all
+        engine.changeBackend()
+        for i in 0...200 { wrapper.pushData(timestamp:Double(i)/200,acc:force,gyro:.zero) }
+        let cpuShort = await ronin(wrapper,at:1)
+        let cpuSequence = await run(stream,window(0),token:UUID(),background:false)
+        precondition(cpuShort != nil && cpuSequence != nil)
+        precondition(short.attempted == [.cpuAndNeuralEngine,.cpuOnly,.cpuOnly] && sequence.attempted == short.attempted)
+        precondition(engine.shortCount==1 && engine.sequenceCount==1)
+        print("PASS in-flight backend changes, both windows cleared, no stale CPU retry, background CPU")
     }
 
     @MainActor
@@ -153,8 +221,12 @@ private final class PolicyProbe: @unchecked Sendable {
             _ = await run(stream,window(1,at:9),token:token,vehicle:!vehicle)
             guard let switched = await run(stream,window(0,at:10),token:token,vehicle:vehicle) else { fatalError() }
             precondition(length(first-switched)<0.0001)
-            guard let newSession = await run(stream,window(0),token:UUID(),vehicle:vehicle) else { fatalError() }
+            let next = UUID()
+            guard let newSession = await run(stream,window(0),token:next,vehicle:vehicle) else { fatalError() }
             precondition(length(first-newSession)<0.0001)
+            stream.reset()
+            guard let cold = await run(stream,window(0,at:1),token:next,vehicle:vehicle) else { fatalError() }
+            precondition(length(first-cold)<0.0001)
         }
 
         let policy = PolicyProbe()
@@ -171,6 +243,7 @@ private final class PolicyProbe: @unchecked Sendable {
         policy.rejectCPU = false
         let resumed = await run(stream,window(2),token:token,background:false)
         precondition(resumed != nil && policy.attempted == [.cpuAndNeuralEngine,.cpuOnly,.all,.cpuOnly])
+        try await backendSwitch(shortURL:compiled,sequenceURL:streamURL)
         try await integration(shortURL:compiled,sequenceURL:streamURL)
         print("PASS model fallback, temperature, session and platform reset")
     }

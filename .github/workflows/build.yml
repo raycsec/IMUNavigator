@@ -99,10 +99,11 @@ jobs:
           done
           /tmp/verify-scene startup.png
           dir=$(dirname "$report")
-          for scene in 2d settings history activity depth return settings-en history-en return-en activity-en; do
+          for scene in 2d settings history activity depth return controls settings-en history-en return-en controls-en activity-en; do
             kind=${scene%-en}
             args=("--preview-$kind")
             if [[ "$kind" == 2d || "$kind" == depth || "$kind" == return ]]; then args+=(--preview-route); fi
+            if [[ "$kind" == controls ]]; then args+=(--preview-route --preview-return); fi
             if [[ "$scene" == *-en ]]; then
               args+=(-AppleLanguages '(en)' -AppleLocale en_US)
               export SIMCTL_CHILD_RAYSEC_LANGUAGE=en
@@ -143,8 +144,10 @@ jobs:
             settings-en.png
             history-en.png
             return-en.png
+            controls.png
+            controls-en.png
             activity-en.png
-      - name: Slider interaction under sensor load
+      - name: Live mode switch and slider under sensor load
         timeout-minutes: 8
         run: bash Tools/ui_test.sh "$SIMULATOR_ID"
       - name: Verify and package unsigned IPA

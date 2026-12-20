@@ -406,3 +406,7 @@
 "高 %.1f m" = "Max %.1f m";
 "高差 %+.1f m" = "Elevation %+.1f m";
 "高度" = "Altitude";
+"导航设置" = "Navigation Settings";
+"重定位已暂停" = "Relocalization paused";
+"GNSS 辅助与记录" = "GNSS Navigation & Recording";
+"气压辅助与记录" = "Barometer & Recording";

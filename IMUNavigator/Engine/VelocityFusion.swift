@@ -38,7 +38,14 @@ final class VelocityFusion {
         sequenceModel = sequence
     }
 
-    func reset(calibration: Bool) {
+    func changeBackend() {
+        reset(calibration:false,reloadModels:true)
+        if !shortGate.ready { shortGate = VelocityGate() }
+        if !sequenceGate.ready { sequenceGate = VelocityGate() }
+        selector = WalkingSelector()
+    }
+
+    func reset(calibration: Bool, reloadModels: Bool = false) {
         generation = UUID()
         shortBusy = false
         sequenceBusy = false
@@ -52,7 +59,8 @@ final class VelocityFusion {
         windowRotation = nil
         history.reset()
         shortStart = nil
-        shortModel.resetWindow()
+        shortModel.resetWindow(reloadModel:reloadModels)
+        sequenceModel.reset(reloadModel:reloadModels)
         choice = "旁路"
         shortStatus = L("等待步行窗口")
         sequenceStatus = L("等待惯导窗口")

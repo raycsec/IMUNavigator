@@ -171,6 +171,15 @@ struct Navigation {
     var usedVisual = false
     var corrected = Vector.zero
 
+    mutating func resetCalibration() {
+        previous = nil
+        quietTime = 0
+        residualBias = .zero
+        bias = BiasLearner()
+        covariance = 0
+        biasVariance = 0.0025
+    }
+
     mutating func relock(_ point: Vector) {
         guard length(point).isFinite else { return }
         disconnect()

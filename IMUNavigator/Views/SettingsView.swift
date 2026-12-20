@@ -102,6 +102,81 @@ private struct ScalarInput: View {
     }
 }
 
+struct NavigationControls: View {
+    @ObservedObject var engine: SensorFusionEngine
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
+    @AppStorage("enableBackgroundRecording") private var background = true
+    @AppStorage("enableZUPT") private var zupt = true
+    @AppStorage("enableAutoAlignment") private var alignment = true
+    @AppStorage("vehicleMounted") private var mounted = false
+    @AppStorage("liveNavigationEnabled") private var live = true
+
+    private func option(_ choice: CoreNavMode, title: String, icon: String, id: String) -> some View {
+        let selected = (engine.returnCameraOverride ? CoreNavMode.fusion : mode) == choice
+        return Button {
+            if !selected || (choice == .fusion && !engine.cameraActive) {
+                mode = choice
+                engine.switchNavMode(to:choice)
+            }
+        } label: {
+            Label(L(title),systemImage:icon)
+                .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.74)
+                .frame(maxWidth:.infinity,minHeight:46)
+                .foregroundStyle(selected ? Color.rayInk : Color.white)
+                .background(selected ? Color.rayAction : Color.rayInset,in:Capsule())
+                .glassEffect(.regular.tint(selected ? Color.rayAction : Color.rayInset).interactive())
+                .overlay { Capsule().strokeBorder(Color.rayStroke.opacity(selected ? 0 : 0.55),lineWidth:1) }
+                .contentShape(Capsule())
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier(id)
+            .accessibilityValue(Text(verbatim:selected ? "on" : "off"))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("导航模式") {
+                    HStack(spacing:10) {
+                        option(.fusion,title:"视觉融合",icon:"camera",id:"navigation.fusion")
+                        option(.pureIMU,title:"无相机导航",icon:"location",id:"navigation.inertial")
+                    }.listRowInsets(EdgeInsets(top:0,leading:0,bottom:0,trailing:0))
+                }.listRowBackground(Color.clear)
+                Section {
+                    Toggle(isOn:Binding(get:{ background },set:{ next in
+                        background = next
+                        engine.setBackgroundEnabled(next)
+                    })) { Label("后台记录",systemImage:"clock") }.accessibilityIdentifier("navigation.background")
+                    Toggle(isOn:Binding(get:{ engine.transit },set:{ engine.setVehicle($0) })) {
+                        Label("乘车模式",systemImage:"car.fill")
+                    }.accessibilityIdentifier("navigation.vehicle")
+                    Toggle(isOn:$mounted) { Label("手机固定于车载支架",systemImage:"car") }
+                    Toggle(isOn:$alignment) { Label("航向校正",systemImage:"location.north.line") }
+                    Toggle(isOn:$zupt) { Label("零速修正 · ZUPT",systemImage:"pause.circle") }
+                    Toggle(isOn:$live) { Label("实时活动与灵动岛",systemImage:"rectangle") }
+                        .onChange(of:live) { _,enabled in engine.setActivityEnabled(enabled) }
+                }.listRowBackground(Color.rayCard)
+                Section {
+                    NavigationLink { FilterSettings() } label: { Label("融合与校正",systemImage:"slider.horizontal.3") }
+                    NavigationLink { RecordingSettings(engine:engine) } label: { Label("采样与存储",systemImage:"archivebox") }
+                    NavigationLink { DisplaySettings(engine:engine) } label: { Label("显示与实时活动",systemImage:"rectangle") }
+                    NavigationLink { HardwareSettings(engine:engine) } label: { Label("性能与渲染",systemImage:"bolt") }
+                }.listRowBackground(Color.rayCard)
+            }.inspectorStyle()
+                .onChange(of:alignment) { _,_ in engine.changeSensors() }
+                .onChange(of:mounted) { _,_ in engine.changeSensors() }
+                .onChange(of:zupt) { _,_ in engine.changeSensors() }
+                .navigationTitle("导航设置").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("完成") { dismiss() }.accessibilityIdentifier("navigation.done")
+                    }
+                }
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var engine: SensorFusionEngine
     var body: some View {
@@ -128,7 +203,7 @@ private struct SettingsFormContent: View, Equatable {
                     navigation
                     shortcuts
                     VStack(spacing:0) {
-                        NavigationLink { RecordingSettings() } label: {
+                        NavigationLink { RecordingSettings(engine:engine) } label: {
                             preference("采样与存储","archivebox")
                         }
                         Divider().padding(.leading,46)
@@ -140,7 +215,7 @@ private struct SettingsFormContent: View, Equatable {
                             preference("显示与实时活动","rectangle")
                         }
                         Divider().padding(.leading,46)
-                        NavigationLink { HardwareSettings() } label: {
+                        NavigationLink { HardwareSettings(engine:engine) } label: {
                             preference("性能与渲染","bolt")
                         }
                     }
@@ -174,11 +249,13 @@ private struct SettingsFormContent: View, Equatable {
                     Label("记录中",systemImage:"record.circle").foregroundStyle(Color.rayAccent).font(.caption)
                 }
             }
-            Picker("导航模式",selection:$mode) {
+            Picker("导航模式",selection:Binding(get:{ engine.returnCameraOverride ? CoreNavMode.fusion : mode },set:{ next in
+                mode = next
+                engine.switchNavMode(to:next)
+            })) {
                 Text("视觉融合").tag(CoreNavMode.fusion)
                 Text("无相机导航").tag(CoreNavMode.pureIMU)
             }.pickerStyle(.segmented)
-                .onChange(of:mode) { _,next in engine.switchNavMode(to:next) }
             Toggle(isOn:$background) {
                 Label("后台记录",systemImage:"clock").font(.subheadline.weight(.medium))
             }.onChange(of:background) { _,enabled in engine.setBackgroundEnabled(enabled) }
@@ -298,6 +375,7 @@ private struct FilterSettings: View {
 }
 
 private struct RecordingSettings: View {
+    let engine: SensorFusionEngine
     @AppStorage("recordingMode") private var mode: RecordingMode = .time
     @AppStorage("recordIntervalTime") private var time = 0.0
     @AppStorage("recordIntervalSpace") private var distance = 0.0
@@ -336,9 +414,15 @@ private struct RecordingSettings: View {
                 }.listRowBackground(Color.rayCard)
             }
             Section("传感器记录") {
-                Toggle(isOn:$gnss) { Label("GNSS 位置",systemImage:"location") }
-                Toggle(isOn:$pressure) { Label("气压高度",systemImage:"arrow.up.and.down") }
-                Toggle(isOn:$motion) { Label("三轴加速度与角速度",systemImage:"waveform.path") }
+                Toggle(isOn:Binding(get:{ gnss },set:{ gnss = $0; engine.changeSensors() })) {
+                    Label("GNSS 辅助与记录",systemImage:"location")
+                }
+                Toggle(isOn:Binding(get:{ pressure },set:{ pressure = $0; engine.changeSensors() })) {
+                    Label("气压辅助与记录",systemImage:"arrow.up.and.down")
+                }
+                Toggle(isOn:Binding(get:{ motion },set:{ motion = $0; engine.changeSensors() })) {
+                    Label("三轴加速度与角速度",systemImage:"waveform.path")
+                }
             }.listRowBackground(Color.rayCard)
         }.inspectorStyle().scrollDismissesKeyboard(.interactively)
             .navigationTitle("采样与存储").navigationBarTitleDisplayMode(.inline)
@@ -379,6 +463,7 @@ private struct DisplaySettings: View {
 }
 
 private struct HardwareSettings: View {
+    let engine: SensorFusionEngine
     @AppStorage("MetalForceHudEnabled") private var hud = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     @AppStorage("modelBackend") private var backend = "ane"
     @AppStorage("sceneHUD") private var sceneHUD = false
@@ -391,7 +476,7 @@ private struct HardwareSettings: View {
                     Text("自动").tag("auto")
                     Text("CPU").tag("cpu")
                 } label: { Label("Core ML",systemImage:"bolt") }
-                .onChange(of:backend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
+                .onChange(of:backend) { _,_ in engine.changeModelBackend() }
             }.listRowBackground(Color.rayCard)
             Section {
                 Toggle(isOn:$hud) { Label("Metal Performance HUD",systemImage:"speedometer") }

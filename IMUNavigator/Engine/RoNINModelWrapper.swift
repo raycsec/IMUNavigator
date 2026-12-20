@@ -67,8 +67,9 @@ nonisolated final class VelocityRunner {
     private var policy: MLComputeUnits?
     private var cpuFallback = false
     private var retryAfter = -Double.infinity
-    private let backgroundLock = NSLock()
+    private let control = NSLock()
     private var inBackground = false
+    private var revision: UInt64 = 0
 
     init(url: URL?, shape: [Int], outputCount: Int, environment: ModelEnvironment) {
         self.url = url
@@ -78,8 +79,15 @@ nonisolated final class VelocityRunner {
     }
 
     func switchToBackgroundMode(_ active: Bool) {
-        backgroundLock.withLock { inBackground = active }
+        control.withLock {
+            if inBackground != active { revision &+= 1 }
+            inBackground = active
+        }
     }
+
+    var ticket: UInt64 { control.withLock { revision } }
+
+    func invalidate() { control.withLock { revision &+= 1 } }
 
     func reset() {
         model = nil
@@ -89,12 +97,14 @@ nonisolated final class VelocityRunner {
         retryAfter = -.infinity
     }
 
-    private func predict(_ values: [Float], units: MLComputeUnits) throws -> MLMultiArray {
+    private func predict(_ values: [Float], units: MLComputeUnits, ticket: UInt64) throws -> MLMultiArray {
+        guard ticket == self.ticket else { throw CancellationError() }
         if model == nil {
             let config = MLModelConfiguration()
             config.computeUnits = units
             guard let url else { throw CocoaError(.fileNoSuchFile) }
             let net = try environment.load(url,config)
+            guard ticket == self.ticket else { throw CancellationError() }
             let description = net.modelDescription
             guard description.inputDescriptionsByName.count==1, description.outputDescriptionsByName.count==1,
                   let entry = description.inputDescriptionsByName.first,
@@ -115,28 +125,34 @@ nonisolated final class VelocityRunner {
         } else {
             for i in values.indices { tensor[i] = NSNumber(value:values[i]) }
         }
-        if units != .cpuOnly && backgroundLock.withLock({ inBackground }) { throw CancellationError() }
         let provider = try MLDictionaryFeatureProvider(dictionary:[input:tensor])
+        guard control.withLock({ ticket == revision && (!inBackground || units == .cpuOnly) }) else {
+            throw CancellationError()
+        }
         let prediction = try model.prediction(from:provider)
+        guard ticket == self.ticket else { throw CancellationError() }
         guard let y = prediction.featureValue(for:output)?.multiArrayValue,y.count==outputCount else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return y
     }
 
-    func run(_ values: [Float], background: Bool, started: TimeInterval) -> (MLMultiArray?, String) {
-        let requested: MLComputeUnits = background || backgroundLock.withLock({ inBackground }) ? .cpuOnly : environment.policy()
+    func run(_ values: [Float], background: Bool, started: TimeInterval, ticket: UInt64) -> (MLMultiArray?, String) {
+        let state = control.withLock { (revision,inBackground) }
+        guard ticket == state.0 else { return (nil,L("过期窗口")) }
+        let requested: MLComputeUnits = background || state.1 ? .cpuOnly : environment.policy()
         if requested != policy { reset(); policy = requested }
         guard !environment.hot() else { return (nil,L("温控暂停")) }
         guard started>=retryAfter else { return (nil,L("等待重试")) }
         var units = cpuFallback ? MLComputeUnits.cpuOnly : requested
         while true {
             do {
-                let result = try predict(values,units:units)
+                let result = try predict(values,units:units,ticket:ticket)
                 let ms = (ProcessInfo.processInfo.systemUptime-started)*1000
                 let name = cpuFallback ? L("CPU 回退") : units == .cpuOnly ? "CPU" : units == .all ? "Auto" : "ANE + CPU"
                 return (result,name+String(format:" · %.2f ms",ms))
             } catch {
+                guard ticket == self.ticket, !(error is CancellationError) else { return (nil,L("过期窗口")) }
                 model = nil
                 tensor = nil
                 if units == .cpuOnly {
@@ -163,8 +179,15 @@ nonisolated final class RoNINModelWrapper: @unchecked Sendable {
     }
 
     func switchToBackgroundMode(_ active: Bool) { runner.switchToBackgroundMode(active) }
-    func resetPolicy() { queue.async { self.runner.reset() } }
-    func resetWindow() { queue.async { self.buffer.removeAll(keepingCapacity:true) } }
+    func resetPolicy() { resetWindow(reloadModel:true) }
+
+    func resetWindow(reloadModel: Bool = false) {
+        runner.invalidate()
+        queue.async {
+            self.buffer.removeAll(keepingCapacity:true)
+            if reloadModel { self.runner.reset() }
+        }
+    }
 
     func pushData(timestamp: Double, acc: simd_double3, gyro: simd_double3) {
         queue.async {
@@ -180,12 +203,14 @@ nonisolated final class RoNINModelWrapper: @unchecked Sendable {
     }
 
     func predictVelocity(currentTime: Double, completion: @escaping (simd_double2?,String) -> Void) {
+        let ticket = runner.ticket
         queue.async {
             let start = ProcessInfo.processInfo.systemUptime
+            guard self.runner.ticket == ticket else { completion(nil,L("过期窗口")); return }
             guard MLBufferData.resample(self.buffer,end:currentTime,count:200,into:&self.features) else {
                 completion(nil,L("等待连续窗口")); return
             }
-            let (output,status) = self.runner.run(self.features,background:false,started:start)
+            let (output,status) = self.runner.run(self.features,background:false,started:start,ticket:ticket)
             guard let y = output else { completion(nil,status); return }
             let v = simd_double2(y[0].doubleValue,y[1].doubleValue)
             guard length(v).isFinite,length(v)<12 else { completion(nil,L("异常速度")); return }
