@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
   ios:
@@ -42,8 +42,8 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           xcrun simctl list devices booted
           xcrun simctl install "$id" build/Debug-iphonesimulator/IMUNavigator.app
-          pid=$(xcrun simctl launch "$id" com.raysec.IMUNavigator | awk '{print $NF}')
-          sleep 6
+          pid=$(xcrun simctl launch "$id" com.raysec.IMUNavigator --preview-route | awk '{print $NF}')
+          sleep 10
           kill -0 "$pid"
           xcrun simctl io "$id" screenshot startup.png
       - uses: actions/upload-artifact@v4

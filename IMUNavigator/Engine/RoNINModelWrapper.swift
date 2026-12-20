@@ -63,6 +63,7 @@ class RoNINModelWrapper {
     
     func pushData(timestamp: TimeInterval, acc: simd_double3, gyro: simd_double3) {
         mlQueue.async {
+            if let last = self.buffer.last, timestamp-last.timestamp > 0.08 { self.buffer.removeAll(keepingCapacity:true) }
             self.buffer.append(MLBufferData(timestamp: timestamp, acc: acc, gyro: gyro))
             if self.buffer.count > 300 { self.buffer.removeFirst(self.buffer.count - 300) }
         }
@@ -77,7 +78,7 @@ class RoNINModelWrapper {
             let startTime = currentTime - targetDuration
             
             let validData = self.buffer.filter { $0.timestamp >= startTime && $0.timestamp <= currentTime }
-            guard validData.count > 50 else {
+            guard validData.count > 50, let oldest = validData.first, oldest.timestamp-startTime < 0.035 else {
                 completion(nil, "Data shortage (\(validData.count)/200)"); return
             }
             

@@ -107,16 +107,16 @@ struct SettingsFormContent: View, Equatable {
                         }
                     }
                     
-                    Button(l("Static Bias Calibration", "静态偏置校准")) { showCalibration = true }.foregroundColor(.blue)
+                    Button(l("Static Bias Calibration", "静态偏置校准")) { showCalibration = true }.disabled(engine.isRecording).foregroundColor(.blue)
                     Button(l("Spatial Alignment Lab", "空间对齐实验室")) { showAlignment = true }.foregroundColor(.orange)
                     
                     NavigationLink(destination: DebugPanelView().environmentObject(engine)) {
                         HStack { Image(systemName: "terminal"); Text(l("System Debug Console", "系统调试控制台")) }
                     }.foregroundColor(.purple)
                     
-                    HStack { Text(l("Bias X", "偏置 X")); Spacer(); TextField("X", text: $biasXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasXStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.manualBiasX = d } } }
-                    HStack { Text(l("Bias Y", "偏置 Y")); Spacer(); TextField("Y", text: $biasYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasYStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.manualBiasY = d } } }
-                    HStack { Text(l("Bias Z", "偏置 Z")); Spacer(); TextField("Z", text: $biasZStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasZStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.manualBiasZ = d } } }
+                    HStack { Text(l("Bias X", "偏置 X")); Spacer(); TextField("X", text: $biasXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasX = d } } }
+                    HStack { Text(l("Bias Y", "偏置 Y")); Spacer(); TextField("Y", text: $biasYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasY = d } } }
+                    HStack { Text(l("Bias Z", "偏置 Z")); Spacer(); TextField("Z", text: $biasZStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasZStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasZ = d } } }
                     
                     Toggle(l("Enable SLAM Position Correction", "启用 SLAM 位置修正"), isOn: $enableSLAM)
                         .onChange(of: enableSLAM) { _, newValue in AppSettings.shared.enableSLAMCorrection = newValue }
@@ -139,12 +139,12 @@ struct SettingsFormContent: View, Equatable {
                     HStack {
                         Label(l("X residual bias (m/s²)", "X 残余零偏 (m/s²)"), systemImage: "move.3d")
                         Spacer()
-                        TextField("X", text: $driftXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftXStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.driftCompX = d } }
+                        TextField("X", text: $driftXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompX = d } }
                     }
                     HStack {
                         Label(l("Y residual bias (m/s²)", "Y 残余零偏 (m/s²)"), systemImage: "move.3d")
                         Spacer()
-                        TextField("Y", text: $driftYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftYStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.driftCompY = d } }
+                        TextField("Y", text: $driftYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompY = d } }
                     }
                 }
                 
@@ -160,9 +160,9 @@ struct SettingsFormContent: View, Equatable {
                     }
                     
                     if recordingModeIndex == 0 {
-                        HStack { Label(l("Time Interval (s)", "时间间隔 (秒)"), systemImage: "clock"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $timeStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: timeStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.recordIntervalTime = d } } }
+                        HStack { Label(l("Time Interval (s)", "时间间隔 (秒)"), systemImage: "clock"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $timeStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: timeStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.recordIntervalTime = d } } }
                     } else {
-                        HStack { Label(l("Space Interval (m)", "距离间隔 (米)"), systemImage: "ruler"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $spaceStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: spaceStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.recordIntervalSpace = d } } }
+                        HStack { Label(l("Space Interval (m)", "距离间隔 (米)"), systemImage: "ruler"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $spaceStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: spaceStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.recordIntervalSpace = d } } }
                     }
                 }
                 
@@ -217,8 +217,8 @@ struct SettingsFormContent: View, Equatable {
                     Toggle(l("Enable ZUPT", "启用 ZUPT (零速修正)"), isOn: $enableZUPT)
                         .onChange(of: enableZUPT) { _, newValue in AppSettings.shared.enableZUPT = newValue }
                     
-                    HStack { Label(l("Accel Threshold", "加速度阈值"), systemImage: "speedometer"); Spacer(); TextField("Accel", text: $zuptAccStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptAccStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.zuptThreshold = d } } }
-                    HStack { Label(l("Gyro Threshold", "陀螺仪阈值"), systemImage: "gyroscope"); Spacer(); TextField("Gyro", text: $zuptGyroStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptGyroStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.zuptGyroThreshold = d } } }
+                    HStack { Label(l("Accel Threshold (g)", "加速度阈值 (g)"), systemImage: "speedometer"); Spacer(); TextField("Accel", text: $zuptAccStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptAccStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptThreshold = d } } }
+                    HStack { Label(l("Gyro Threshold (rad/s)", "陀螺仪阈值 (rad/s)"), systemImage: "gyroscope"); Spacer(); TextField("Gyro", text: $zuptGyroStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptGyroStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptGyroThreshold = d } } }
                 }
                 
                 Section(header: Text(l("UI Toggles & Extra Logging", "UI 选项与额外日志"))) {
@@ -882,7 +882,7 @@ struct MLInfoTabView: View {
                 }
             }
             
-            Text(l("Model Expects: [1, 6, 200] Float32/Double Array\n100Hz Hardware -> 200Hz Lerp Resampling", "模型期望: [1, 6, 200] Float32/Double 数组\n100Hz 硬件采集 -> 200Hz 线性插值重采样"))
+            Text(l("Model Expects: [1, 6, 200] Float32/Double Array\nTimestamp-based resampling to 200 samples", "模型期望: [1, 6, 200] Float32/Double 数组\n按时间戳插值为 200 点，仅旁路评估"))
                 .font(.caption)
                 .foregroundColor(.gray)
                 .padding(.top)

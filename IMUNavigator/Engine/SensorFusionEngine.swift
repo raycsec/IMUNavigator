@@ -108,7 +108,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     
     @Published var debugState = SystemDebugState()
     
-    @Published var transit = false
+    @Published var transit = false {
+        didSet {
+            if !transit { nav.vehicleUntil = -.infinity }
+            if transit && localization.searching { switchNavMode(to:AppSettings.shared.coreNavMode) }
+        }
+    }
     @Published var cameraActive = false
     @Published var archiveError: String?
     let localization = Relocalization()
@@ -136,10 +141,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private lazy var bleScanner = BluetoothScanner()
     private var liveActivity: Activity<INSActivityAttributes>?
     private var nav = Navigation()
+    private var bridge = HeadingBridge()
+    private var stillness = Stillness()
     private var currentGNSS: CLLocation?
     private var currentBaroAlt: Double?
     private var mode: CMMotionActivity?
     private var writer: SessionWriter?
+    private var config: SamplingPolicy?
     private var epoch = UUID()
     private var started = 0.0
     private var lastSave = -Double.infinity
@@ -151,6 +159,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var count = 0
     private var completion: (() -> Void)?
     private var calibrationStart = 0.0
+    var currentArchive: URL? { writer?.url }
     private var fpsTime = 0.0
     private var frames = 0
     private var lastSteps = 0.0
@@ -182,11 +191,22 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         center.addObserver(self, selector:#selector(background), name:UIApplication.didEnterBackgroundNotification, object:nil)
         center.addObserver(self, selector:#selector(resume), name:UIApplication.didBecomeActiveNotification, object:nil)
         startMotion()
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--preview-route") {
+            statusText = "模拟轨迹"
+            for i in 0...300 {
+                let a = Double(i) * 0.025
+                let point = Vector(5*cos(a),5*sin(a),0.6*a)
+                if let last = prefixPath.last { totalDistance += length(point-last) }
+                prefixPath.append(point)
+            }
+        }
+        #endif
     }
 
     private func startMotion() {
         guard motion.isDeviceMotionAvailable else { statusText = "IMU unavailable"; return }
-        motion.deviceMotionUpdateInterval = 1/200.0
+        motion.deviceMotionUpdateInterval = 1/50.0
         let available = CMMotionManager.availableAttitudeReferenceFrames()
         let frame: CMAttitudeReferenceFrame = available.contains(.xMagneticNorthZVertical) ? .xMagneticNorthZVertical : .xArbitraryCorrectedZVertical
         motion.startDeviceMotionUpdates(using:frame,to:.main) { [weak self] data,_ in
@@ -196,8 +216,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func startRecording() {
         guard !isRecording, motion.isDeviceMotionAvailable else { return }
+        motion.deviceMotionUpdateInterval = 1/200.0
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
+        config = nil
         epoch = UUID()
         let token = epoch
         started = ProcessInfo.processInfo.systemUptime
@@ -206,6 +228,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastUI = 0
         lastLive = 0
         nav = Navigation()
+        bridge = HeadingBridge()
+        stillness = Stillness()
         currentPoint = nil
         lastPoint = nil
         pointCounter = 1
@@ -275,6 +299,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard isRecording else { return }
         isRecording = false
         epoch = UUID()
+        motion.deviceMotionUpdateInterval = 1/50.0
         UIApplication.shared.isIdleTimerDisabled = false
         suspendCamera()
         location.stopUpdatingLocation()
@@ -373,6 +398,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
         default: confidence = "Unavailable"; nav.disconnect(); return
         }
+        if confidence == "Normal" && !transit && nav.last >= nav.vehicleUntil {
+            let c = frame.camera.transform.columns
+            func enu(_ v: SIMD4<Float>) -> Vector { Vector(Double(v.x),-Double(v.z),Double(v.y)) }
+            bridge.fit(time:frame.timestamp,x:enu(c.0),y:enu(c.1),z:enu(c.2))
+        }
         let t = frame.camera.transform.columns.3
         arPosition = Vector(Double(t.x),-Double(t.z),Double(t.y))
         nav.observe(arPosition,time:frame.timestamp,rejectJumps:settings.enableSLAMCorrection)
@@ -383,6 +413,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
               fix.horizontalAccuracy < 50 else { return }
         currentGNSS = fix
     }
+
+    func cancelCalibration() { isCalibrating = false; completion = nil }
 
     func triggerManualCalibration(completion: @escaping () -> Void) {
         self.completion = completion
@@ -431,6 +463,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 settings.manualBiasX = b.x
                 settings.manualBiasY = b.y
                 settings.manualBiasZ = b.z
+                settings.hasDoneRuntimeCalibration = true
                 isCalibrating = false
                 completion?()
                 completion = nil
@@ -438,7 +471,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             return
         }
         guard isRecording, time >= started, time > nav.last else { return }
-        let settings = AppSettings.shared
+        if ui || config == nil { config = SamplingPolicy() }
+        guard let settings = config else { return }
+        bridge.push(time:time,attitude:rotation)
         let dt = time-nav.last
         if dt > 0.2 { remaining = 0; blindV = .zero }
         if let fix = currentGNSS, abs(fix.timestamp.timeIntervalSinceNow)>2 { currentGNSS = nil }
@@ -475,8 +510,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             step = mapped(direction,yaw+(settings.enableAutoAlignment ? headingCorrection : 0))*d
         }
         let gravity = Vector(data.gravity.x,data.gravity.y,data.gravity.z)
-        let quiet = length(accDevice)<settings.zuptThreshold && length(gyroDevice)<settings.zuptGyroThreshold
-        let elapsed = nav.tick(time:time,acceleration:mapped(base,yaw),gravity:gravity,quiet:quiet,
+        let quiet = stillness.test(base,gyro:gyroDevice,dt:dt,accLimit:settings.zuptThreshold,gyroLimit:settings.zuptGyroThreshold)
+        let elapsed = nav.tick(time:time,acceleration:mapped(base,yaw+(settings.enableAutoAlignment ? bridge.angle : 0)),gravity:gravity,quiet:quiet,
                                vehicle:vehicle,walking:walking,gnss:gps,steps:step,
                                altitude:settings.recordBarometer ? currentBaroAlt : nil,
                                learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
@@ -584,7 +619,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         debugState.arkitPos = arPosition
         debugState.correctedAcc = nav.corrected
         debugState.baroAlt = currentBaroAlt ?? 0
-        autoAlignValueDisplay = headingCorrection*180 / .pi
+        autoAlignValueDisplay = bridge.angle*180 / .pi
         if nav.usedVisual { windowAR.append((time,arPosition)); pureARPoints.append(point) }
         else { pureBlindPoints.append(point) }
         windowBlind.append((time,blind))
@@ -594,8 +629,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if pureBlindPoints.count>200 { pureBlindPoints.removeFirst() }
         chartPoints.append(point)
         if chartPoints.count>180 { chartPoints.removeFirst() }
-        if let p = renderPoints.last, length(globalPosition-Vector(p.x,p.y,p.z)) < 0.045 { }
-        else {
+        let previous = renderPoints.last.map { Vector($0.x,$0.y,$0.z) }
+        if previous.map({ length(globalPosition-$0) >= 0.045 }) ?? true {
             renderPoints.append(point)
             if renderPoints.count >= 1536 {
                 renderPoints = stride(from:0,to:renderPoints.count,by:2).map { renderPoints[$0] } + [point]
@@ -612,4 +647,29 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private func startLiveActivity() { guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }; do { liveActivity = try Activity.request(attributes: INSActivityAttributes(sessionName: "INS"), content: ActivityContent(state: INSActivityAttributes.ContentState(distance: 0, speed: 0, statusText: "Starting", activeEngine: activeEngine, motionState: motionStateStr, isZUPT: false), staleDate: nil), pushType: nil) } catch {} }
     private func updateLiveActivity() { guard let act = liveActivity else { return }; Task { await act.update(ActivityContent(state: INSActivityAttributes.ContentState(distance: totalDistance, speed: currentSpeed, statusText: statusText, activeEngine: activeEngine, motionState: motionStateStr, isZUPT: isZUPTActive), staleDate: nil)) } }
     private func stopLiveActivity() { guard let act = liveActivity else { return }; Task { await act.end(ActivityContent(state: INSActivityAttributes.ContentState(distance: totalDistance, speed: 0, statusText: "Completed", activeEngine: "Stopped", motionState: "Stopped", isZUPT: true), staleDate: nil), dismissalPolicy: .default) } }
+}
+
+private struct SamplingPolicy {
+    let coreNavMode = AppSettings.shared.coreNavMode
+    let dampingX = AppSettings.shared.dampingX
+    let dampingY = AppSettings.shared.dampingY
+    let driftCompX = AppSettings.shared.driftCompX
+    let driftCompY = AppSettings.shared.driftCompY
+    let enableAutoAlignment = AppSettings.shared.enableAutoAlignment
+    let enableDynamicCalibration = AppSettings.shared.enableDynamicCalibration
+    let enableZUPT = AppSettings.shared.enableZUPT
+    let imuMirrorX = AppSettings.shared.imuMirrorX
+    let imuMirrorY = AppSettings.shared.imuMirrorY
+    let imuYawOffset = AppSettings.shared.imuYawOffset
+    let manualBiasX = AppSettings.shared.manualBiasX
+    let manualBiasY = AppSettings.shared.manualBiasY
+    let manualBiasZ = AppSettings.shared.manualBiasZ
+    let recordAcceleration = AppSettings.shared.recordAcceleration
+    let recordBarometer = AppSettings.shared.recordBarometer
+    let recordGNSS = AppSettings.shared.recordGNSS
+    let recordIntervalSpace = AppSettings.shared.recordIntervalSpace
+    let recordIntervalTime = AppSettings.shared.recordIntervalTime
+    let recordingMode = AppSettings.shared.recordingMode
+    let zuptGyroThreshold = AppSettings.shared.zuptGyroThreshold
+    let zuptThreshold = AppSettings.shared.zuptThreshold
 }

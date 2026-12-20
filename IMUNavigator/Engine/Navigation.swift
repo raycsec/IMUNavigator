@@ -209,3 +209,44 @@ struct LockGate {
         return count >= 10 && time-start >= 0.4
     }
 }
+
+struct HeadingBridge {
+    var angle = 0.0
+    private var samples = [(Double,simd_quatd)]()
+    private var last = -Double.infinity
+
+    mutating func push(time: Double, attitude: simd_quatd) {
+        samples.append((time,attitude))
+        if samples.count > 48 { samples.removeFirst(16) }
+    }
+
+    mutating func fit(time: Double, x: Vector, y: Vector, z: Vector) {
+        guard time>last, let sample = samples.min(by:{ abs($0.0-time)<abs($1.0-time) }),
+              abs(sample.0-time)<0.035 else { return }
+        let basis = simd_double3x3(sample.1)
+        var dotSum = 0.0
+        var crossSum = 0.0
+        for (i,observed) in [x,y,z].enumerated() {
+            let column = basis[i]
+            dotSum += column.x*observed.y-column.y*observed.x
+            crossSum -= column.y*observed.y+column.x*observed.x
+        }
+        guard hypot(dotSum,crossSum)>1.8 else { return }
+        let phase = atan2(crossSum,dotSum)-angle
+        let diff = atan2(sin(phase),cos(phase))
+        let dt = min(0.05,time-last)
+        angle += diff*(last.isFinite ? 1-exp(-dt/0.65) : 1)
+        angle = atan2(sin(angle),cos(angle))
+        last = time
+    }
+}
+
+struct Stillness {
+    private var energy = 0.0
+    mutating func test(_ acceleration: Vector, gyro: Vector, dt: Double, accLimit: Double, gyroLimit: Double) -> Bool {
+        let alpha = 1-exp(-min(0.2,dt)/0.14)
+        energy += (length_squared(acceleration)-energy)*alpha
+        return length(acceleration) < accLimit*9.80665 && length(gyro) < gyroLimit &&
+               energy < pow(min(0.17,accLimit*9.80665),2)
+    }
+}

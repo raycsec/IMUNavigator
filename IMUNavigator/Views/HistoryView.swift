@@ -3,6 +3,7 @@ import SQLite3
 import Charts
 
 struct HistoryView: View {
+    @EnvironmentObject var engine: SensorFusionEngine
     @State private var files: [URL] = []
     var body: some View {
         NavigationStack {
@@ -20,7 +21,7 @@ struct HistoryView: View {
     }
     func loadFiles() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        if let urls = try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.fileSizeKey]) { self.files = urls.filter { $0.pathExtension == "json" || $0.pathExtension == "sqlite" }.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) }
+        if let urls = try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.fileSizeKey]) { self.files = urls.filter { ($0.pathExtension == "json" || $0.pathExtension == "sqlite") && $0 != engine.currentArchive }.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) }
     }
     func deleteFiles(at offsets: IndexSet) { for index in offsets { try? FileManager.default.removeItem(at: files[index]) }; loadFiles() }
     func fileSize(url: URL) -> String { guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path), let size = attrs[.size] as? Int64 else { return "Unknown" }; return String(format: "%.2f MB", Double(size) / 1024.0 / 1024.0) }
@@ -28,6 +29,7 @@ struct HistoryView: View {
 
 struct SessionDetailView: View {
     @State var currentURL: URL; let onDeleted: () -> Void
+    @State private var spatial = true
     @State private var session: TrackingSession?
     @State private var renderPoints: [TrackingPoint] = []; @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
@@ -39,11 +41,20 @@ struct SessionDetailView: View {
     
     var body: some View {
         VStack {
-            if isLoading { ProgressView("Loading Large Session...") }
+            if isLoading { ProgressView("正在读取轨迹…") }
             else if let data = session {
-                HStack { Text("Total Dist: \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) preview pts").foregroundColor(.gray) }.padding(.horizontal)
+                HStack { Text("里程 \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) 个预览点").foregroundColor(.gray) }.padding().glassEffect(.regular,in:.rect(cornerRadius:22)).padding(.horizontal)
+                Picker("轨迹",selection:$spatial) {
+                    Text("3D").tag(true)
+                    Text("2D · 选点").tag(false)
+                }.pickerStyle(.segmented).padding(.horizontal)
+                if spatial {
+                    SpatialScene(path:renderPoints.map { Vector($0.x,$0.y,$0.z) },hud:false)
+                        .frame(minHeight:200,maxHeight:.infinity).glassEffect(.clear,in:.rect(cornerRadius:24)).padding(.horizontal)
+                } else {
                 TrajectoryCanvas(points: renderPoints, bounds: renderBounds, onPointSelected: { pt in selectedPoint = pt }).frame(minHeight: 200, maxHeight: .infinity).background(Color.black.opacity(0.05)).cornerRadius(12).padding(.horizontal)
                 
+                }
                 VStack(alignment: .leading) {
                     let firstTime = chartPoints.first?.timestamp ?? 0
                     if AppSettings.shared.showAltitudeChart {
@@ -72,8 +83,8 @@ struct SessionDetailView: View {
                             if let acc = pt.acceleration { Text(String(format: "Accel XYZ: (%.2f, %.2f, %.2f)", acc.x, acc.y, acc.z)) } else { Text("Accel: N/A") }
                         }.font(.system(.footnote, design: .monospaced)).padding().frame(maxWidth: .infinity, alignment: .leading).background(Color(UIColor.secondarySystemBackground)).cornerRadius(12).padding(.horizontal)
                     }.frame(height: 140)
-                } else { Spacer(); Text("Tap any point to view details").font(.caption).foregroundColor(.gray).padding(); Spacer() }
-            } else { Text("Failed to load").foregroundColor(.red) }
+                } else { Spacer(); Text("切换到二维视图可点选采样记录").font(.caption).foregroundColor(.gray).padding(); Spacer() }
+            } else { Text("无法读取记录").foregroundColor(.red) }
         }
         .navigationTitle(currentURL.deletingPathExtension().lastPathComponent).navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -90,19 +101,20 @@ struct SessionDetailView: View {
     
     func loadSessionDataAsync() {
         isLoading = true
+        let url = currentURL
         DispatchQueue.global(qos: .userInitiated).async {
             var loadedSession: TrackingSession? = nil
-            if self.currentURL.pathExtension == "json" {
-                if let raw = try? Data(contentsOf: self.currentURL), let decoded = try? JSONDecoder().decode(TrackingSession.self, from: raw) { loadedSession = decoded }
-            } else if self.currentURL.pathExtension == "sqlite" {
-                var db: OpaquePointer?; if sqlite3_open_v2(self.currentURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+            if url.pathExtension == "json" {
+                if let raw = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(TrackingSession.self, from: raw) { loadedSession = decoded }
+            } else if url.pathExtension == "sqlite" {
+                var db: OpaquePointer?; if sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
                     loadedSession = SessionWriter.read(db)
                     var stmt: OpaquePointer?; if loadedSession == nil && sqlite3_prepare_v2(db, "SELECT metadata, points, distance FROM session LIMIT 1;", -1, &stmt, nil) == SQLITE_OK {
-                        if sqlite3_step(stmt) == SQLITE_ROW {
-                            let metaString = String(cString: sqlite3_column_text(stmt, 0))
+                        if sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt,0), let bytes = sqlite3_column_blob(stmt,1) {
+                            let metaString = String(cString:text)
                             let meta = (try? JSONDecoder().decode(SessionMetadata.self, from: Data(metaString.utf8))) ?? SessionMetadata(startTime: Date(), recordingMode: "Unknown", timeInterval: 0, spaceInterval: 0, initialLatitude: nil, initialLongitude: nil, initialBarometerAlt: nil)
-                            let ptsLen = sqlite3_column_bytes(stmt, 1); let ptsPtr = sqlite3_column_blob(stmt, 1)
-                            let ptsData = Data(bytes: ptsPtr!, count: Int(ptsLen))
+                            let ptsLen = sqlite3_column_bytes(stmt, 1)
+                            let ptsData = Data(bytes: bytes, count: Int(ptsLen))
                             let pts = (try? JSONDecoder().decode([TrackingPoint].self, from: ptsData)) ?? []
                             let dist = sqlite3_column_double(stmt, 2)
                             loadedSession = TrackingSession(id: UUID(), metadata: meta, endTime: nil, points: pts, totalDistance: dist)
@@ -114,13 +126,16 @@ struct SessionDetailView: View {
             guard let session = loadedSession else { DispatchQueue.main.async { self.isLoading = false }; return }
             
             var rPts: [TrackingPoint] = []; var last: TrackingPoint? = nil
-            for p in session.points {
+            let skip = max(1,(session.points.count+4095)/4096)
+            for index in stride(from:0,to:session.points.count,by:skip) {
+                let p = session.points[index]
                 if let l = last {
-                    let d = hypot(p.x - l.x, p.y - l.y); let a = abs(p.heading - l.heading)
+                    let d = hypot(hypot(p.x - l.x, p.y - l.y),p.z-l.z); let a = abs(p.heading - l.heading)
                     if d > 0.2 || a > 5.0 { rPts.append(p); last = p }
                 } else { rPts.append(p); last = p }
             }
             
+            if let p = session.points.last, p.id != last?.id { rPts.append(p) }
             let xs = rPts.map { $0.x }; let ys = rPts.map { $0.y }; let zs = rPts.map { $0.z }
             let minX = xs.min() ?? 0; let maxX = xs.max() ?? 0
             let minY = ys.min() ?? 0; let maxY = ys.max() ?? 0

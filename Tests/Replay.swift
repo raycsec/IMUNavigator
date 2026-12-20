@@ -22,6 +22,15 @@ import simd
             precondition(n.visualPosition == p)
             print("PASS", hz, n.distance)
         }
+        var bridge = HeadingBridge()
+        bridge.push(time:1,attitude:simd_quatd(angle:0,axis:Vector(0,0,1)))
+        bridge.fit(time:1,x:Vector(1,0,0),y:Vector(0,1,0),z:Vector(0,0,1))
+        precondition(abs(bridge.angle+Double.pi/2)<1e-6)
+        bridge.fit(time:2,x:Vector(0,1,0),y:Vector(-1,0,0),z:Vector(0,0,1))
+        precondition(abs(bridge.angle+Double.pi/2)<1e-6)
+        var still = Stillness()
+        for _ in 0..<200 { _ = still.test(Vector(0.28,0,0),gyro:.zero,dt:0.005,accLimit:0.05,gyroLimit:0.1) }
+        precondition(!still.test(Vector(0.28,0,0),gyro:.zero,dt:0.005,accLimit:0.05,gyroLimit:0.1))
         var train = Navigation()
         for i in 0...1000 {
             _ = train.tick(time:Double(i)/100,acceleration:.zero,gravity:.zero,quiet:true,
@@ -46,6 +55,14 @@ import simd
         nav.distance = 35
         nav.relock(Vector(50,30,0))
         precondition(nav.distance == 35 && nav.position.x == 50)
+        var prolonged = Navigation()
+        for i in 0...1440000 {
+            _ = prolonged.tick(time:Double(i)/200,acceleration:Vector(0.02,0.01,0),gravity:Vector(0,0,-1),
+                               quiet:true,vehicle:false,walking:false,gnss:nil,steps:nil,
+                               altitude:nil,learn:true,zupt:true,damping:Vector(repeating:0.5))
+        }
+        precondition(prolonged.stopped && prolonged.distance<0.01 && length(prolonged.corrected)<0.001)
+        print("PASS two hours simulated at 200 Hz",prolonged.distance)
         var b = BiasLearner()
         for _ in 0..<3000 { _ = b.estimate(gravity:.zero,target:Vector(0.1,0,0),dt:0.01) }
         precondition(abs(b.estimate(gravity:.zero,target:nil,dt:0.01).x-0.1)<0.001)

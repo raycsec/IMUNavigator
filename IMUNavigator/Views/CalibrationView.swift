@@ -7,14 +7,14 @@ struct CalibrationView: View {
     
     var body: some View {
         VStack(spacing: 20) {
-            Text("Static Bias Calibration").font(.title2).bold().padding(.top)
-            Text("Place the device flat & completely stationary. It takes 5 seconds to sample 500 frames.").font(.subheadline).foregroundColor(.gray).multilineTextAlignment(.center).padding(.horizontal)
+            Text("静态零偏校准").font(.title2).bold().padding(.top)
+            Text("将手机平放并保持静止 5 秒。检测到移动会重新计时。").font(.subheadline).foregroundColor(.gray).multilineTextAlignment(.center).padding(.horizontal)
             
             VStack(spacing: 15) {
                 CalibrationBar(axis: "X (East)", value: engine.liveEarthAcc.x)
                 CalibrationBar(axis: "Y (North)", value: engine.liveEarthAcc.y)
                 CalibrationBar(axis: "Z (Up)", value: engine.liveEarthAcc.z)
-            }.padding().background(Color(UIColor.secondarySystemBackground)).cornerRadius(12).padding()
+            }.padding().glassEffect(.regular,in:.rect(cornerRadius:24)).padding()
             
             if engine.isCalibrating {
                 ProgressView(value: engine.calibrationProgress).progressViewStyle(LinearProgressViewStyle(tint: .blue)).padding()
@@ -26,11 +26,11 @@ struct CalibrationView: View {
                         onCalibrationDone?()
                     }
                 }) { 
-                    Text("Start 5s Calibration").bold().frame(maxWidth: .infinity).padding().background(Color.blue).foregroundColor(.white).cornerRadius(12) 
-                }.padding(.horizontal)
+                    Text("开始校准").bold().frame(maxWidth: .infinity).padding(8)
+                }.buttonStyle(.glassProminent).padding(.horizontal)
             }
             Spacer()
-        }
+        }.onDisappear { engine.cancelCalibration() }
     }
 }
 
