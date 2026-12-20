@@ -359,14 +359,16 @@ struct VelocityGate {
     private var validation = [Double]()
     private var lastTeacher = -Double.infinity
     private var blocked = false
-    var ready: Bool { validation.count==12 && validation.reduce(0,+)/12 < 0.16 && !blocked }
+    var rmse: Double? { validation.count==12 ? sqrt(validation.reduce(0,+)/12) : nil }
+    var ready: Bool { (rmse ?? .infinity)<0.4 && !blocked }
 
     private func transform(_ input: SIMD2<Double>) -> SIMD2<Double> {
         SIMD2(input.x*scale.x-input.y*scale.y,input.x*scale.y+input.y*scale.x)
     }
 
     mutating func observe(_ input: SIMD2<Double>, teacher: SIMD2<Double>, time: Double) {
-        guard length(input)>0.2, length(input)<4, length(teacher)>0.4, length(teacher)<4 else { return }
+        guard length(teacher)>0.4, length(teacher)<4 else { return }
+        guard length(input)>0.2, length(input)<4 else { blocked = true; return }
         if time-lastTeacher>90 { self = VelocityGate() }
         lastTeacher = time
         let error = teacher-transform(input)
@@ -387,5 +389,47 @@ struct VelocityGate {
         let v = transform(input)
         guard length(v)>0.15,length(v)<3.5 else { return nil }
         return Vector(v.x,v.y,0)
+    }
+}
+
+struct WalkingSelector {
+    enum Choice: String { case tartan = "TartanIMU", ronin = "RoNIN", both = "融合", none = "旁路" }
+    private var scores = [SIMD2<Double>]()
+    private var last = -Double.infinity
+    private(set) var choice = Choice.none
+
+    mutating func compare(time: Double, reference: Vector, recurrent: Vector, short: Vector) {
+        guard time-last>0.8 else { return }
+        if time-last>5 { scores.removeAll() }
+        last = time
+        let a = hypot(reference.x-recurrent.x,reference.y-recurrent.y)
+        let b = hypot(reference.x-short.x,reference.y-short.y)
+        scores.append(SIMD2(a*a,b*b))
+        if scores.count>12 { scores.removeFirst() }
+    }
+
+    mutating func decide(time: Double, recurrent: Vector?, short: Vector?) -> Vector? {
+        choice = .none
+        if time-last>45 { scores.removeAll() }
+        if scores.count>=8 {
+            let mse = scores.reduce(.zero,+)/Double(scores.count)
+            if min(mse.x,mse.y)>0.16 { return nil }
+            if mse.x+0.01 < 0.65*mse.y {
+                if recurrent != nil { choice = .tartan }
+                return recurrent
+            }
+            if mse.y+0.01 < 0.65*mse.x {
+                if short != nil { choice = .ronin }
+                return short
+            }
+        }
+        if let recurrent, let short {
+            guard length(recurrent-short)<0.8 else { return nil }
+            choice = .both
+            return (recurrent+short)*0.5
+        }
+        if recurrent != nil { choice = .tartan }
+        if short != nil { choice = .ronin }
+        return recurrent ?? short
     }
 }

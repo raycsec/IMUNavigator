@@ -22,6 +22,7 @@ struct SystemDebugState {
     var correctedAcc: simd_double3 = .zero
     var arkitState: String = "N/A"
     var arkitPos: simd_double3 = .zero
+    var selectorStatus = "旁路"
     var recurrentStatus = "等待运动"
     var mlStatus: String = "Waiting..."
     var mlVelocity: simd_double2 = .zero
@@ -185,6 +186,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var stepUntil = 0.0
     private let streaming = StreamingVelocity()
     private var bodyWindow = [MLBufferData]()
+    private var selector = WalkingSelector()
     private var recurrentGate = VelocityGate()
     private var recurrentVelocity: Vector?
     private var recurrentTime = -Double.infinity
@@ -252,6 +254,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
         config = nil
+        selector = WalkingSelector()
         velocityGate = VelocityGate()
         recurrentGate = VelocityGate()
         recurrentVelocity = nil
@@ -502,6 +505,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     private func updateSequence(_ data: MotionSample, riding: Bool, walking: Bool, gps: Vector?) {
         let t = data.timestamp
+        if riding != lastPlatform { selector = WalkingSelector(); learned = nil }
         if riding != lastPlatform || t-(bodyWindow.last?.timestamp ?? t)>0.08 {
             bodyWindow.removeAll(keepingCapacity:true)
             recurrentVelocity = nil
@@ -611,10 +615,17 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         updateSequence(data,riding:riding,walking:walking,gps:gps)
         let recurrent = time-recurrentTime < 1.25 && rotationSpeed < 0.9 ? recurrentVelocity : nil
         let short = time-mlTime < 0.35 ? learned : nil
-        let trusted: Vector?
-        if let recurrent, let short, !riding {
-            trusted = length(recurrent-short)<0.8 ? (recurrent+short)*0.5 : nil
-        } else { trusted = riding ? recurrent : (short ?? recurrent) }
+        if !riding, let recurrent, let short, abs(recurrentTime-mlTime)<0.12,
+           time-recurrentTime<0.25, nav.usedVisual, confidence=="Normal", rotationSpeed<0.9 {
+            selector.compare(time:time,reference:nav.visualVelocity,recurrent:recurrent,short:short)
+        }
+        let trusted = riding ? recurrent : selector.decide(time:time,recurrent:recurrent,short:short)
+        if ui {
+            let a = recurrentGate.rmse.map { String(format:"%.2f",$0) } ?? "—"
+            let b = velocityGate.rmse.map { String(format:"%.2f",$0) } ?? "—"
+            let label = riding ? (recurrent == nil ? "旁路" : "TartanIMU") : selector.choice.rawValue
+            debugState.selectorStatus = label+" · "+a+" / "+b+" m/s"
+        }
         let observedHeading = data.heading >= 0 ? data.heading : (360-data.yaw*180 / .pi).truncatingRemainder(dividingBy:360)
         let gravity = data.gravity
         let heading = headingFilter.update(measured:observedHeading,turn:dot(gravity,gyroDevice),dt:dt,
@@ -653,7 +664,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if nav.stopped { blindV = .zero }
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }
         blind += blindV*elapsed
-        if walking && !riding && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue {
+        if walking && !riding && (nav.usedVisual || velocityGate.ready) && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue {
             RoNINModelWrapper.shared.pushData(timestamp:time,acc:data.specificForce,gyro:data.globalGyro)
             if !predicting && time-mlTime>0.2 {
                 predicting = true
