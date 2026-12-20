@@ -179,7 +179,6 @@ nonisolated final class RoNINModelWrapper: @unchecked Sendable {
     }
 
     func switchToBackgroundMode(_ active: Bool) { runner.switchToBackgroundMode(active) }
-    func resetPolicy() { resetWindow(reloadModel:true) }
 
     func resetWindow(reloadModel: Bool = false) {
         runner.invalidate()

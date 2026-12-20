@@ -67,7 +67,7 @@ private struct NavigationWorkspace: View, Equatable {
             if visible {
                 if vertical == .compact {
                     HStack(spacing:16) {
-                        if !showDetails && !calibrate { stage } else { Spacer() }
+                        if !showDetails && !calibrate && !showControls { stage } else { Spacer() }
                         VStack(spacing:8) {
                             header
                             readings
@@ -80,7 +80,7 @@ private struct NavigationWorkspace: View, Equatable {
                     VStack(spacing:12) {
                         header
                         readings
-                        if !showDetails && !calibrate { stage } else { Spacer() }
+                        if !showDetails && !calibrate && !showControls { stage } else { Spacer() }
                         guidance
                         actions
                     }.padding(.horizontal,16).padding(.top,6).padding(.bottom,12)
@@ -88,7 +88,7 @@ private struct NavigationWorkspace: View, Equatable {
             }
         }
         .foregroundStyle(.white).tint(Color.rayAccent)
-        .onChange(of:visible && !showDetails && !calibrate,initial:true) { _,active in
+        .onChange(of:visible && !showDetails && !calibrate && !showControls,initial:true) { _,active in
             engine.displayDashboard(active)
         }
         .onDisappear { engine.displayDashboard(false) }

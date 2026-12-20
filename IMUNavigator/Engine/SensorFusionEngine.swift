@@ -295,12 +295,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func findCheckpoint() {
         guard isRecording, cameraActive || returnRequested, !backgroundMode, awake, !transit, !nav.isRiding,
               !localization.busy, !localization.searching, localization.selectedAvailable else { return }
-        if !cameraActive { usingReturnCamera = true }
         let access = AVCaptureDevice.authorizationStatus(for:.video)
         guard access != .denied && access != .restricted else {
             localization.message = "请允许访问相机"
             return
         }
+        if !cameraActive { usingReturnCamera = true }
         retryRequired = false
         restoreCamera()
     }
@@ -703,6 +703,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func configureLocation() {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--verify-handoff") { return }
+        #endif
         let settings = AppSettings.shared
         let background = settings.enableBackgroundRecording
         location.allowsBackgroundLocationUpdates = background
@@ -1483,6 +1486,21 @@ private extension SensorFusionEngine {
             precondition(nav.position==oldPosition && nav.distance==oldDistance && headingFilter.degrees==oldHeading)
             precondition(isRecording && localization.target==Vector(-4,0,0) && currentArchive==oldWriter)
         }
+        let settings = AppSettings.shared
+        let original = (settings.recordGNSS,settings.recordBarometer,settings.enableZUPT)
+        for on in [false,true] {
+            settings.recordGNSS = on
+            settings.recordBarometer = on
+            settings.enableZUPT = on
+            changeSensors()
+            precondition(config?.recordGNSS == on && config?.recordBarometer == on && config?.enableZUPT == on)
+            precondition(ground == nil && currentGNSS == nil && currentBaroAlt == nil)
+            precondition(nav.position==oldPosition && nav.distance==oldDistance && headingFilter.degrees==oldHeading)
+        }
+        settings.recordGNSS = original.0
+        settings.recordBarometer = original.1
+        settings.enableZUPT = original.2
+        changeSensors()
         try! Data("ready".utf8).write(to:URL.documentsDirectory.appendingPathComponent("probe.ready"))
     }
 

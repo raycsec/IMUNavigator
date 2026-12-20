@@ -23,8 +23,8 @@ private final class PolicyProbe: @unchecked Sendable {
                 self.loads.append(config.computeUnits)
                 return self.loads.count==1
             }
-            if first, let gate = self.firstLoad {
-                precondition(gate.wait(timeout:.now()+15) == .success)
+            if first, let gate = self.firstLoad, gate.wait(timeout:.now()+15) != .success {
+                fatalError("Backend switch failed to release the model queue")
             }
             guard config.computeUnits == .cpuOnly, !self.rejectCPU else { throw CocoaError(.fileReadUnknown) }
             return try MLModel(contentsOf:url,configuration:config)
@@ -134,7 +134,13 @@ private final class PolicyProbe: @unchecked Sendable {
         precondition(cpuShort != nil && cpuSequence != nil)
         precondition(short.attempted == [.cpuAndNeuralEngine,.cpuOnly,.cpuOnly] && sequence.attempted == short.attempted)
         precondition(engine.shortCount==1 && engine.sequenceCount==1)
-        print("PASS in-flight backend changes, both windows cleared, no stale CPU retry, background CPU")
+        engine.setBackground(false)
+        for i in 0...200 { wrapper.pushData(timestamp:Double(i)/200,acc:force,gyro:.zero) }
+        let autoShort = await ronin(wrapper,at:1)
+        let autoSequence = await run(stream,window(0),token:UUID(),background:false)
+        precondition(autoShort != nil && autoSequence != nil)
+        precondition(Array(short.attempted.suffix(2)) == [.all,.cpuOnly] && sequence.attempted == short.attempted)
+        print("PASS in-flight backend changes, window reset, background CPU, restored foreground policy")
     }
 
     @MainActor

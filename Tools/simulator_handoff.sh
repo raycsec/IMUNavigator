@@ -32,5 +32,5 @@ assert all(a['timestamp'] < b['timestamp'] for a,b in zip(points,points[1:]))
 assert any(p['source']=='VIO' for p in points) and points[-1]['source']=='Pure_IMU'
 gaps=[p['gapSeconds'] for p in points if 'gapSeconds' in p]
 assert len(gaps)==1 and gaps[0]>1
-print('PASS simulator foreground/background foreground, single process, retrace preserved, ordered archive',len(points),gaps,run['totalDistance'])
+print('PASS simulator foreground/background foreground, single process, retrace preserved, source and sensor switches, ordered archive',len(points),gaps,run['totalDistance'])
 PY
