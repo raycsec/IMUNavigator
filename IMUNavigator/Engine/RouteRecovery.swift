@@ -8,11 +8,39 @@ struct RouteRecovery {
 
     static func bounded(_ source: [Vector], end: Vector, limit: Int = 3072) -> [Vector] {
         guard limit>=2, !source.isEmpty else { return [end] }
-        let count = min(limit-1,source.count)
-        var points = (0..<count).map { source[$0*(source.count-1)/max(1,count-1)] }
+        var points = reduce(source,limit:limit-1) { $0 }
         if let last = points.last, length(end-last)<0.03 { points[points.count-1] = end }
         else { points.append(end) }
         return points
+    }
+
+    static func reduce<T>(_ source: [T], limit: Int, vector: (T) -> Vector) -> [T] {
+        guard limit>1 else { return Array(source.prefix(max(0,limit))) }
+        guard source.count>limit else { return source }
+        let slots = limit-2
+        var result = [source[0]]
+        result.reserveCapacity(limit)
+        func edge(_ i: Int) -> Int { 1+i*(source.count-2)/max(1,slots) }
+        var previous = vector(source[0])
+        for slot in 0..<slots {
+            let lower = edge(slot), upper = edge(slot+1)
+            let end = min(source.count,edge(slot+2))
+            var mean = Vector.zero
+            for i in upper..<end { mean += vector(source[i]) }
+            mean /= Double(end-upper)
+            let span = mean-previous
+            var pick = lower
+            var best = -Double.infinity
+            for i in lower..<upper {
+                let d = vector(source[i])-previous
+                let weight = length_squared(cross(span,d))+1e-10*length_squared(d)
+                if weight>best { best = weight; pick = i }
+            }
+            previous = vector(source[pick])
+            result.append(source[pick])
+        }
+        result.append(source[source.count-1])
+        return result
     }
 
     mutating func begin(_ positions: [Vector]) {

@@ -91,7 +91,7 @@ private struct NavigationWorkspace: View, Equatable {
         .onChange(of:display) { _,_ in expandDepth = false }
         .sheet(isPresented:$showDetails) {
             NavigationStack {
-                DebugPanelView(engine:engine)
+                DebugPanelView(engine:engine,initialTab:hasPath ? 3 : 0)
                     .toolbar {
                         ToolbarItem(placement:.confirmationAction) { Button("完成") { showDetails = false } }
                     }

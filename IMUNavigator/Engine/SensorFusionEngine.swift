@@ -410,7 +410,18 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         archiveError = nil
         let meta = SessionMetadata(startTime:Date(),recordingMode:s.recordingMode.rawValue,timeInterval:s.recordIntervalTime,spaceInterval:s.recordIntervalSpace,initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
         writer = SessionWriter(meta,format:s.storageFormat)
-        writer?.onError = { [weak self] message in self?.archiveError = message; Diagnostics.shared.event("storage.error",sync:true) }
+        writer?.onError = { [weak self] message in
+            guard let self else { return }
+            Diagnostics.shared.event("storage.error",["record":token.uuidString],sync:true)
+            if self.epoch==token && self.isRecording {
+                self.archiveError = "写入失败，记录已停止。"+message
+                self.stopRecording()
+            } else if !self.isRecording {
+                self.archiveError = "上次记录未能完整保存。"+message
+            } else {
+                AppLogger.shared.log("上次记录写入失败。"+message,level:.error)
+            }
+        }
         isRecording = true
         location.requestWhenInUseAuthorization()
         location.allowsBackgroundLocationUpdates = s.enableBackgroundRecording
@@ -461,6 +472,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
     }
 
+    private func closeStepInterval() {
+        guard remaining>0 else { return }
+        nav.distance += remaining
+        recoveredDistance += remaining
+        Diagnostics.shared.event("steps.settled",["meters":String(remaining)])
+        remaining = 0
+    }
+
     private func recordTransition(_ name: String) {
         burstUntil = ProcessInfo.processInfo.systemUptime+6
         Diagnostics.shared.event(name,["heading":String(headingFilter.degrees ?? 0),"yaw_offset_rad":String(bridge.angle),"distance":String(nav.distance),"speed":String(nav.reportedSpeed),"engine":activeEngine,"tracking":confidence,"samples":String(sampleCount)],sync:true)
@@ -499,6 +518,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func stopRecording() {
         guard isRecording else { return }
         drainMotion()
+        closeStepInterval()
         recordTransition("record.stop")
         localization.backtrack([])
         returnRequested = false
@@ -721,6 +741,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                     return
                 }
             }
+            closeStepInterval()
             let delta = bridge.pinMatchedMap(savedYaw:checkpoint.frameYaw ?? 0)
             headingFilter = HeadingTracker()
             headingCorrection = 0
@@ -869,7 +890,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastFrameDate = wall
         if dt > 0.2 {
             if dt.isFinite { gap = dt; lastGap = time; lastSave = -.infinity }
-            remaining = 0
+            closeStepInterval()
             blindV = .zero
             modelFusion.reset(calibration:dt.isFinite)
             pressure = PressureAid()
@@ -928,7 +949,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         var step: Vector?
         let constrained = riding || (nav.visualReady && abs(time-nav.visualTime)<0.12)
         stepLedger.setEnabled(!constrained,at:wall)
-        if constrained { remaining = 0 }
+        if constrained { closeStepInterval() }
         if walking && remaining > 0 && dt <= 0.2 {
             let d = min(remaining,min(5*dt,remaining*dt/max(dt,stepUntil-time+dt)))
             remaining -= d
@@ -1063,10 +1084,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         chartPoints.append(point)
         if chartPoints.count>180 { chartPoints.removeFirst() }
         let previous = renderPoints.last.map { Vector($0.x,$0.y,$0.z) }
-        if previous.map({ length(globalPosition-$0) >= 0.045 }) ?? true {
+        if point.gapSeconds != nil || (previous.map({ length(globalPosition-$0) >= 0.045 }) ?? true) {
             renderPoints.append(point)
             if renderPoints.count >= 1536 {
-                renderPoints = stride(from:0,to:renderPoints.count,by:2).map { renderPoints[$0] } + [point]
+                renderPoints = RouteRecovery.reduce(renderPoints,limit:1024) { Vector($0.x,$0.y,$0.z) }
             }
             renderBounds.minZ = min(renderBounds.minZ,point.z)
             renderBounds.maxZ = max(renderBounds.maxZ,point.z)

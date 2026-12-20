@@ -8,6 +8,11 @@ import simd
         let end = Vector(500,0,0)
         let compact = RouteRecovery.bounded(path,end:end)
         precondition(compact.count<=3072 && compact.first==path.first && compact.last==end)
+        var bend = path
+        bend[2111].z = 8
+        let simplified = RouteRecovery.reduce(bend,limit:120) { $0 }
+        precondition(simplified.count==120 && simplified.contains(bend[2111]))
+        precondition(simplified.first==path.first && simplified.last==path.last)
         route.begin(compact)
         for i in (0...500).reversed() { route.advance(to:Vector(Double(i),0,0)) }
         precondition(route.target == nil)

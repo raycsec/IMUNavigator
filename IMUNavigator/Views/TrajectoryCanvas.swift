@@ -103,7 +103,7 @@ struct TrajectoryCanvas: View {
                 }.frame(minHeight:30)
             }.buttonStyle(.glass).accessibilityLabel("切换航向跟随与北向上")
             Spacer()
-            Text("\(Int(bearing.rounded())%360)°").monospacedDigit().foregroundStyle(.secondary)
+            Text("\(Int(NavigationReadout.normalized(bearing+northAngle*180 / .pi).rounded())%360)°").monospacedDigit().foregroundStyle(.secondary)
             Button { reset() } label: {
                 Image(systemName:"viewfinder").frame(width:25,height:30)
             }.buttonStyle(.glass).accessibilityLabel("显示完整轨迹")

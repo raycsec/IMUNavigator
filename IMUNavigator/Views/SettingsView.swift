@@ -526,13 +526,18 @@ struct DebugPanelView: View {
     var body: some View {
         VStack(spacing:8) {
             Picker("诊断内容",selection:$tab) {
+                Text("导航").tag(3)
                 Text("传感器").tag(0)
                 Text("模型与曲线").tag(1)
                 Text("事件").tag(2)
             }.pickerStyle(.segmented).padding(.horizontal)
             ScrollView {
                 LazyVStack(spacing:16) {
-                    if tab == 0 {
+                    if tab == 3 {
+                        TimelineView(.periodic(from:.now,by:0.5)) { _ in
+                            NavigationInspector(engine:engine,point:engine.currentPoint,samples:engine.chartPoints)
+                        }
+                    } else if tab == 0 {
                         TimelineView(.periodic(from:.now,by:0.25)) { _ in
                             SensorSnapshot(debug:engine.debugState)
                         }
@@ -567,6 +572,38 @@ struct InstrumentCard<Content: View>: View {
         }
         .padding(16).frame(maxWidth:.infinity,alignment:.leading)
         .background(.thinMaterial,in:.rect(cornerRadius:22))
+    }
+}
+
+private struct NavigationInspector: View {
+    let engine: SensorFusionEngine
+    let point: TrackingPoint?
+    let samples: [TrackingPoint]
+    @AppStorage("recordGNSS") private var gnss = true
+
+    var body: some View {
+        if let p = point {
+            let angle = NavigationReadout.normalized(p.heading+(engine.geoReference?.sessionYaw ?? 0)*180 / .pi)
+            VStack(spacing:16) {
+                InstrumentCard(title:"定位解算",icon:"scope") {
+                    LabeledContent("融合来源",value:engine.isRecording ? engine.navState : p.source.rawValue)
+                    LabeledContent("当前位置 · m",value:String(format:"%.2f, %.2f, %.2f",p.x,p.y,p.z))
+                    LabeledContent("距起点",value:NavigationReadout.range(p.distanceFromStart))
+                    LabeledContent("航向",value:String(format:"%.1f°",angle))
+                    LabeledContent("零速修正",value:p.isZUPTActive ? "静止" : "未触发")
+                    if gnss {
+                        let quality = p.gnssAccuracy.map { String(format:"±%.1f m",$0) } ?? "暂无定位"
+                        LabeledContent("GNSS 水平精度",value:quality)
+                        LabeledContent("地理参照",value:engine.geoReference.map { $0.aligned ? "位置和方向已绑定" : "仅位置已绑定" } ?? "尚未绑定")
+                    }
+                    if engine.cameraActive { LabeledContent("场景深度",value:engine.depthLabel) }
+                }.font(.subheadline.monospacedDigit())
+                if !samples.isEmpty { NavigationCharts(points:samples) }
+            }
+        } else {
+            ContentUnavailableView("等待开始记录",systemImage:"location.north.line",
+                                   description:Text("开始后可查看位置、方向与误差曲线。"))
+        }
     }
 }
 

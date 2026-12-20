@@ -206,6 +206,7 @@ struct SessionDetailView: View {
     @AppStorage("sceneHUD") private var hud = false
     @AppStorage("showAltitudeChart") private var altitude = true
     @AppStorage("showErrorChart") private var errorChart = true
+    @AppStorage("showResidualChart") private var residual = true
     @State private var session: TrackingSession?
     @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
@@ -281,7 +282,8 @@ struct SessionDetailView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented:$showCharts) {
-            HistoryCharts(points:chartPoints).presentationDetents([.medium,.large])
+            ScrollView { NavigationCharts(points:chartPoints).padding().padding(.top,8) }
+                .background(InspectorBackground()).presentationDetents([.medium,.large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -309,7 +311,7 @@ struct SessionDetailView: View {
                         Text("\(data.points.count) 个预览点").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if altitude || errorChart {
+                    if altitude || errorChart || residual {
                         Button { showCharts = true } label: {
                             Label("曲线",systemImage:"chart.xyaxis.line")
                         }.buttonStyle(.glass)
@@ -513,35 +515,52 @@ private struct HistoryPointInspector: View {
     }
 }
 
-private struct HistoryCharts: View {
+struct NavigationCharts: View {
     let points: [TrackingPoint]
     @AppStorage("showAltitudeChart") private var altitude = true
     @AppStorage("showErrorChart") private var errorChart = true
+    @AppStorage("showResidualChart") private var residual = true
     @AppStorage("errorChartMode") private var mode: ErrorChartMode = .cumulative
 
     var body: some View {
         let first = points.first?.timestamp ?? 0
-        ScrollView {
-            VStack(spacing:16) {
-                if altitude {
-                    InstrumentCard(title:"相对高度 · m",icon:"mountain.2") {
+        VStack(spacing:16) {
+            if altitude {
+                InstrumentCard(title:"相对高度 · m",icon:"mountain.2") {
+                    Chart(points) { point in
+                        LineMark(x:.value("秒",point.timestamp-first),y:.value("高度",point.z))
+                            .foregroundStyle(.mint)
+                    }.chartXAxisLabel("秒").frame(height:140)
+                }
+            }
+            if errorChart {
+                InstrumentCard(title:mode == .cumulative ? "累计位置不确定度 · m" : "近一秒位置不确定度 · m",
+                               icon:"chart.line.uptrend.xyaxis") {
+                    Chart(points) { point in
+                        let value = mode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
+                        AreaMark(x:.value("秒",point.timestamp-first),y:.value("误差估计",value))
+                            .foregroundStyle(.orange.opacity(0.35))
+                    }.chartXAxisLabel("秒").frame(height:140)
+                }
+            }
+            if residual {
+                InstrumentCard(title:"速度残差 · m/s",icon:"waveform.path.ecg") {
+                    Chart(points) { point in
+                        LineMark(x:.value("秒",point.timestamp-first),y:.value("速度残差",point.residual))
+                            .foregroundStyle(.cyan)
+                    }.chartXAxisLabel("秒").frame(height:112)
+                }
+                if points.contains(where:{ $0.accResidual != nil }) {
+                    InstrumentCard(title:"加速度残差 · m/s²",icon:"waveform") {
                         Chart(points) { point in
-                            LineMark(x:.value("秒",point.timestamp-first),y:.value("高度",point.z))
-                                .foregroundStyle(.mint)
-                        }.chartXAxisLabel("秒").frame(height:140)
+                            if let a = point.accResidual {
+                                LineMark(x:.value("秒",point.timestamp-first),y:.value("加速度残差",a))
+                                    .foregroundStyle(.orange)
+                            }
+                        }.chartXAxisLabel("秒").frame(height:112)
                     }
                 }
-                if errorChart {
-                    InstrumentCard(title:mode == .cumulative ? "累计位置不确定度 · m" : "近一秒位置不确定度 · m",
-                                   icon:"chart.line.uptrend.xyaxis") {
-                        Chart(points) { point in
-                            let value = mode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
-                            AreaMark(x:.value("秒",point.timestamp-first),y:.value("误差估计",value))
-                                .foregroundStyle(.orange.opacity(0.35))
-                        }.chartXAxisLabel("秒").frame(height:140)
-                    }
-                }
-            }.padding().padding(.top,8)
-        }.background(InspectorBackground())
+            }
+        }
     }
 }
