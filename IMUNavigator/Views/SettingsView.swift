@@ -129,8 +129,7 @@ struct NavigationControls: View {
                 .overlay { Capsule().strokeBorder(Color.rayStroke.opacity(selected ? 0 : 0.55),lineWidth:1) }
                 .contentShape(Capsule())
         }.buttonStyle(.plain)
-            .accessibilityIdentifier(id)
-            .accessibilityValue(Text(verbatim:selected ? "on" : "off"))
+            .accessibilityIdentifier(id+(selected ? ".selected" : ".option"))
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

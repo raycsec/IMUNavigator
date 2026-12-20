@@ -248,8 +248,7 @@ private struct ReturnControl: View {
         }.buttonStyle(.glassProminent).tint(map.returning ? Color.rayWarm : Color.rayAction)
             .disabled(map.busy || map.searching || engine.waitingForEndpoint)
             .accessibilityLabel(L(map.returning ? "结束回溯" : "原路返回"))
-            .accessibilityIdentifier("navigation.retrace")
-            .accessibilityValue(Text(verbatim:map.returning ? "on" : "off"))
+            .accessibilityIdentifier(map.returning ? "navigation.retrace.active" : "navigation.retrace.start")
     }
 }
 
@@ -474,6 +473,7 @@ private struct RouteGuidance: View {
                 VStack(alignment:.leading,spacing:3) {
                     Text(leg?.instruction ?? L("回溯"))
                     Text(LF("剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("navigation.remaining")
                 }
                 Spacer()
                 Text((engine.heightUncertain ? "≈" : "")+LF("高差 %+.1f m",d.z))

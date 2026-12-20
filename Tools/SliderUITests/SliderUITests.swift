@@ -81,32 +81,41 @@ final class SliderUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
 
-        func tap(_ identifier:String) {
-            let button = app.buttons.matching(identifier:identifier).firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout:15),"Missing \(identifier)")
-            XCTAssertTrue(button.wait(for:\.isHittable,toEqual:true,timeout:8),"Unavailable \(identifier)")
-            button.tap()
+        func button(_ id: String, _ label: String) -> XCUIElement {
+            let query = NSPredicate(format:"identifier == %@ OR label == %@",id,label)
+            let target = app.buttons.matching(query).firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout:12),"Missing \(id)\n\(app.debugDescription)")
+            return target
         }
 
-        func expect(_ identifier:String,_ value:String) {
-            let state = NSPredicate(format:"identifier == %@ AND value == %@",identifier,value)
-            XCTAssertTrue(app.buttons.matching(state).firstMatch.waitForExistence(timeout:10),
-                          "Expected \(identifier) to be \(value)")
+        func checked(_ id: String, _ label: String, selected: Bool) {
+            let state = id+(selected ? ".selected" : ".option")
+            let match = button(state,label)
+            XCTAssertTrue(match.identifier == state || match.isSelected == selected,
+                          "Expected \(state)\n\(app.debugDescription)")
         }
 
-        expect("navigation.retrace","on")
-        tap("navigation.controls")
-        let background = app.descendants(matching:.any).matching(identifier:"navigation.background").firstMatch
-        XCTAssertTrue(background.waitForExistence(timeout:10),"Missing background recording control")
-        tap("navigation.inertial")
-        expect("navigation.inertial","on")
-        expect("navigation.fusion","off")
-        tap("navigation.fusion")
-        expect("navigation.fusion","on")
-        expect("navigation.inertial","off")
-        tap("navigation.done")
-        XCTAssertTrue(app.buttons["navigation.done"].waitForNonExistence(timeout:8),"Controls remained open")
-        expect("navigation.retrace","on")
+        let remaining = app.staticTexts.matching(NSPredicate(format:"identifier == %@ OR label ENDSWITH %@ OR label BEGINSWITH %@","navigation.remaining"," m left","剩余 ")).firstMatch
+        XCTAssertTrue(remaining.waitForExistence(timeout:15),"Missing return leg\n\(app.debugDescription)")
+        let leg = remaining.label
+        XCTAssertFalse(leg.isEmpty)
+        _ = button("navigation.retrace.active","Stop Retracing")
+        button("navigation.controls","Navigation Settings").tap()
+        let background = app.descendants(matching:.any).matching(
+            NSPredicate(format:"identifier == %@ OR label == %@","navigation.background","Background Recording")).firstMatch
+        XCTAssertTrue(background.waitForExistence(timeout:10),"Missing background recording control\n\(app.debugDescription)")
+        button("navigation.inertial.option","No Camera").tap()
+        checked("navigation.inertial","No Camera",selected:true)
+        checked("navigation.fusion","Visual Fusion",selected:false)
+        button("navigation.fusion.option","Visual Fusion").tap()
+        checked("navigation.fusion","Visual Fusion",selected:true)
+        checked("navigation.inertial","No Camera",selected:false)
+        let done = button("navigation.done","Done")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout:8),"Controls remained open")
+        _ = button("navigation.retrace.active","Stop Retracing")
+        XCTAssertTrue(remaining.waitForExistence(timeout:10))
+        XCTAssertEqual(remaining.label,leg,"Return leg changed during source switch")
 
         let screenshot = XCTAttachment(screenshot:app.screenshot())
         screenshot.name = "Retracing after switching to inertial and back to fusion"
