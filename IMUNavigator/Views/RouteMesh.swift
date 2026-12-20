@@ -52,7 +52,7 @@ nonisolated struct RouteMesh: Sendable {
         }
         let center = (low+high)*0.5
         let radius = valid.reduce(1.2) { max($0,length($1-center)) }
-        let scale = (inset ? 0.91 : 0.59)/radius
+        let scale = (inset ? 0.82 : 0.85)/radius
         var points = [Position]()
         for p in reduce(valid,limit:inset ? 768 : 2304) {
             let raw = (p-center)*scale
@@ -68,7 +68,7 @@ nonisolated struct RouteMesh: Sendable {
                              faces:Data(),guides:Data(),hasRoute:false)
         }
         let sides = inset ? 6 : 9
-        let tube: Float = inset ? 0.016 : 0.008
+        let tube: Float = inset ? 0.016 : 0.011
         let rings = (0..<sides).map { i -> SIMD2<Float> in
             let angle = Float(i)*2*Float.pi/Float(sides)
             return SIMD2<Float>(cos(angle),sin(angle))

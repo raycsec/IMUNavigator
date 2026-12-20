@@ -163,7 +163,7 @@ struct SpatialScene: UIViewRepresentable {
             foot.position.y = -0.085
             for node in [grid,guides,tube,start,finish,halo,foot,camera] { scene.rootNode.addChildNode(node) }
             camera.camera = SCNCamera()
-            camera.camera?.fieldOfView = 56
+            camera.camera?.fieldOfView = 42
             camera.camera?.automaticallyAdjustsZRange = true
             camera.position = SCNVector3(1.6,1.44,2.12)
             camera.look(at:SCNVector3Zero)
@@ -172,6 +172,15 @@ struct SpatialScene: UIViewRepresentable {
             view.defaultCameraController.target = SCNVector3Zero
             view.defaultCameraController.interactionMode = .orbitTurntable
             view.accessibilityLabel = "三维轨迹，橙色起点，白色当前位置"
+        }
+
+        func fit(_ size: CGSize) {
+            guard size.width>0, size.height>0, let lens = camera.camera else { return }
+            let axis: SCNCameraProjectionDirection = size.height>size.width ? .horizontal : .vertical
+            if lens.projectionDirection != axis {
+                lens.projectionDirection = axis
+                lens.fieldOfView = 42
+            }
         }
 
         func detach() {
@@ -238,10 +247,19 @@ struct SpatialScene: UIViewRepresentable {
         }
     }
 
+    private final class RouteSceneView: SCNView {
+        weak var state: State?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            state?.fit(bounds.size)
+        }
+    }
+
     func makeCoordinator() -> State { State() }
 
     func makeUIView(context: Context) -> SCNView {
-        let view = SCNView(frame:.zero,options:nil)
+        let view = RouteSceneView(frame:.zero,options:nil)
+        view.state = context.coordinator
         view.backgroundColor = .clear
         view.isOpaque = false
         view.antialiasingMode = inset ? .none : .multisampling4X

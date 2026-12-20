@@ -288,6 +288,11 @@ private struct NavigationStage: View {
                                              northAngle:engine.geoReference?.sessionYaw ?? 0)
                         } else {
                             SpatialScene(path:engine.trace,hud:hud)
+                                .overlay(alignment:.top) {
+                                    if let p = engine.currentPoint, !cameraMode && !hud && geo.size.height>190 {
+                                        OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0)
+                                    }
+                                }
                         }
                     } else {
                         StartGuide(engine:engine,display:display)
@@ -317,6 +322,26 @@ private struct NavigationStage: View {
                 }
             }
         }
+    }
+}
+
+private struct OrbitLegend: View {
+    let point: TrackingPoint
+    let north: Double
+
+    var body: some View {
+        let heading = NavigationReadout.normalized(point.heading+north*180 / .pi)
+        HStack(spacing:7) {
+            Image(systemName:"flag.fill").foregroundStyle(.orange)
+            Text("距起点")
+            Text(NavigationReadout.range(point.distanceFromStart)).foregroundStyle(.white)
+            Spacer(minLength:8)
+            Image(systemName:"location.north.fill").rotationEffect(.degrees(heading)).foregroundStyle(.mint)
+            Text("航向")
+            Text("\(Int(heading.rounded())%360)°").foregroundStyle(.white)
+        }.lineLimit(1).minimumScaleFactor(0.75).font(.caption.weight(.medium))
+            .monospacedDigit().foregroundStyle(.white.opacity(0.7))
+            .padding(.vertical,14).padding(.horizontal,16).allowsHitTesting(false)
     }
 }
 

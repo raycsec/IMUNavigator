@@ -96,9 +96,12 @@ nonisolated struct ActivityCadence {
             guard dt>=1 else { return false }
             let mode = next.phase != last.phase || next.background != last.background ||
                 (next.leg == nil) != (last.leg == nil)
-            let a = (next.leg?.turn ?? next.heading ?? 0)-(last.leg?.turn ?? last.heading ?? 0)
-            let turn = abs(NavigationReadout.normalized(a+180)-180)
-            let move = abs((next.leg?.distance ?? next.distance)-(last.leg?.distance ?? last.distance))
+            let current: Double = next.leg?.turn ?? next.heading ?? 0.0
+            let previous: Double = last.leg?.turn ?? last.heading ?? 0.0
+            let turn = abs(NavigationReadout.normalized(current-previous+180.0)-180.0)
+            let from: Double = last.leg?.distance ?? last.distance
+            let to: Double = next.leg?.distance ?? next.distance
+            let move = abs(to-from)
             guard mode || turn>=15 || move>=(next.transit ? 12 : 2) || abs(next.speed-last.speed)>=1 else { return false }
         }
         time = now

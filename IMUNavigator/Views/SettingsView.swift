@@ -147,24 +147,20 @@ private struct SettingsFormContent: View, Equatable {
                     }
                     .padding(.horizontal,16).buttonStyle(.plain)
                     .background(.thinMaterial,in:.rect(cornerRadius:22))
-                    NavigationLink {
-                        Form { AboutSettings() }.inspectorStyle()
-                            .navigationTitle("关于与支持").navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        HStack(spacing:12) {
-                            Image("RaysecBrand").resizable().scaledToFit().frame(width:36,height:36)
-                                .clipShape(.rect(cornerRadius:9)).accessibilityHidden(true)
-                            Text("关于与支持").font(.subheadline.weight(.medium))
-                            Spacer()
-                            Text("IMUNavigator").font(.caption).foregroundStyle(.secondary)
-                            chevron
-                        }.padding(.horizontal,16).padding(.vertical,12)
-                            .background(.thinMaterial,in:.rect(cornerRadius:22))
-                    }.buttonStyle(.plain)
                 }.padding(.horizontal,16).padding(.vertical,12)
             }
             .background(InspectorBackground()).tint(.mint)
             .navigationTitle("设置")
+            .toolbar {
+                ToolbarItem(placement:.topBarTrailing) {
+                    NavigationLink {
+                        Form { AboutSettings() }.inspectorStyle()
+                            .navigationTitle("关于与支持").navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Label("关于与支持",systemImage:"info.circle")
+                    }.accessibilityLabel("关于与支持")
+                }
+            }
             .sheet(isPresented:$calibration) { CalibrationView().environmentObject(engine) }
             .sheet(isPresented:$alignment) { SpatialCalibrationLabView().environmentObject(engine) }
         }
@@ -242,7 +238,7 @@ private struct SettingsFormContent: View, Equatable {
                 .accessibilityHidden(true)
             VStack(alignment:.leading,spacing:4) {
                 Text(title).font(.body.weight(.medium))
-                Text(caption).font(.caption).foregroundStyle(.secondary)
+                Text(caption).font(.caption).foregroundStyle(.white.opacity(0.67))
             }
             Spacer()
             chevron
