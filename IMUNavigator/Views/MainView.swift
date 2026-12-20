@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct MainView: View {
-    @Environment(\.scenePhase) private var phase
     @State private var selection = 0
 
     init() {
@@ -14,7 +13,7 @@ struct MainView: View {
     var body: some View {
         TabView(selection:$selection) {
             Tab("导航",systemImage:"location.fill",value:0) {
-                DashboardView(isVisible:selection == 0 && phase == .active)
+                DashboardView(isVisible:selection == 0)
             }
             Tab("轨迹",systemImage:"map.fill",value:1) {
                 HistoryView(onNavigate:{ selection = 0 })

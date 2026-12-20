@@ -425,6 +425,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 nav.distance = totalDistance
                 toggleBacktrack()
                 precondition(localization.returning && localization.distanceLeft>40)
+                presentation.update([.signal,.stage,.readings],path:true,map:false)
+                recordModeProbe("initial")
             }
         }
         #endif
@@ -906,6 +908,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             if returnRequested && !transit && !nav.isRiding { restoreCamera() }
             else { runCamera(reset:true) }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        recordModeProbe(mode == .fusion ? "fusion" : "inertial")
+        #endif
         Diagnostics.shared.event("mode.navigation",["mode":mode.rawValue,"return":String(localization.returning)])
         publish([.stage,.signal,.readings])
         updateLiveActivity()
@@ -1459,6 +1464,22 @@ private extension SensorFusionEngine {
                             device:.zero,gyro:.zero,gravity:Vector(0,0,-1),
                             earth:.zero,globalGyro:.zero,specificForce:Vector(0,0,9.80665),
                             bodyForce:Vector(0,0,9.80665)))
+    }
+
+    func recordModeProbe(_ state: String) {
+        guard ProcessInfo.processInfo.arguments.contains("--test-controls") else { return }
+        let point = nav.position
+        let target = localization.target
+        let row: [String:Any] = [
+            "mode":state, "epoch":epoch.uuidString, "active":isRecording, "returning":localization.returning,
+            "distance":nav.distance, "remaining":localization.distanceLeft, "position":[point.x,point.y,point.z],
+            "target":target.map { [$0.x,$0.y,$0.z] } ?? []
+        ]
+        let file = URL.documentsDirectory.appendingPathComponent("mode-probe")
+        var data = state == "initial" ? Data() : (try! Data(contentsOf:file))
+        data.append(try! JSONSerialization.data(withJSONObject:row))
+        data.append(10)
+        try! data.write(to:file,options:.atomic)
     }
 
     func startLifecycleProbe() {

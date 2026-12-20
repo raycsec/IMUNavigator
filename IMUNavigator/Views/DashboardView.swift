@@ -47,6 +47,8 @@ private struct NavigationWorkspace: View, Equatable {
     @AppStorage("recordGNSS") private var gps = true
     @AppStorage("showDepthInset") private var showDepth = true
     @Environment(\.verticalSizeClass) private var vertical
+    @Environment(\.scenePhase) private var phase
+    private var displayActive: Bool { visible && phase == .active && !showDetails && !calibrate && !showControls }
     private var showMap: Bool { canMap && gps }
     private var previewDepth: Bool {
         #if DEBUG && targetEnvironment(simulator)
@@ -67,7 +69,7 @@ private struct NavigationWorkspace: View, Equatable {
             if visible {
                 if vertical == .compact {
                     HStack(spacing:16) {
-                        if !showDetails && !calibrate && !showControls { stage } else { Spacer() }
+                        if displayActive { stage } else { Spacer() }
                         VStack(spacing:8) {
                             header
                             readings
@@ -80,15 +82,16 @@ private struct NavigationWorkspace: View, Equatable {
                     VStack(spacing:12) {
                         header
                         readings
-                        if !showDetails && !calibrate && !showControls { stage } else { Spacer() }
+                        if displayActive { stage } else { Spacer() }
                         guidance
                         actions
                     }.padding(.horizontal,16).padding(.top,6).padding(.bottom,12)
                 }
             }
         }
+        .accessibilityElement(children:.contain)
         .foregroundStyle(.white).tint(Color.rayAccent)
-        .onChange(of:visible && !showDetails && !calibrate && !showControls,initial:true) { _,active in
+        .onChange(of:displayActive,initial:true) { _,active in
             engine.displayDashboard(active)
         }
         .onDisappear { engine.displayDashboard(false) }
@@ -479,6 +482,7 @@ private struct RouteGuidance: View {
                 Text((engine.heightUncertain ? "≈" : "")+LF("高差 %+.1f m",d.z))
             }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
                 .background(Color.rayCard,in:.rect(cornerRadius:20))
+                .accessibilityElement(children:.contain)
         } else if !engine.isRecording && map.endpointAvailable && !engine.renderPoints.isEmpty {
             Button { engine.startReturnFromCheckpoint() } label: {
                 Label("从终点回溯",systemImage:"arrow.uturn.left").foregroundStyle(Color.rayInk)

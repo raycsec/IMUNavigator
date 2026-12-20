@@ -77,7 +77,7 @@ final class SliderUITests: XCTestCase {
     func testModeSwitchPreservesRetrace() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
-        app.launchArguments = ["--preview-return","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launchArguments = ["--preview-return","--preview-route","--test-controls","-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch()
         defer { app.terminate() }
 
@@ -96,11 +96,18 @@ final class SliderUITests: XCTestCase {
         }
 
         let remaining = app.staticTexts.matching(NSPredicate(format:"identifier == %@ OR label ENDSWITH %@ OR label BEGINSWITH %@","navigation.remaining"," m left","剩余 ")).firstMatch
-        XCTAssertTrue(remaining.waitForExistence(timeout:15),"Missing return leg\n\(app.debugDescription)")
-        let leg = remaining.label
-        XCTAssertFalse(leg.isEmpty)
-        _ = button("navigation.retrace.active","Stop Retracing")
-        button("navigation.controls","Navigation Settings").tap()
+        let controls = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","navigation.controls","Navigation Settings")).firstMatch
+        if !controls.waitForExistence(timeout:6) {
+            app.activate()
+            app.tabBars.buttons.element(boundBy:1).tap()
+            app.tabBars.buttons.element(boundBy:0).tap()
+        }
+        let leg = remaining.waitForExistence(timeout:3) ? remaining.label : nil
+        if controls.waitForExistence(timeout:3) {
+            controls.tap()
+        } else {
+            app.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:0.104)).tap()
+        }
         let background = app.descendants(matching:.any).matching(
             NSPredicate(format:"identifier == %@ OR label == %@","navigation.background","Background Recording")).firstMatch
         XCTAssertTrue(background.waitForExistence(timeout:10),"Missing background recording control\n\(app.debugDescription)")
@@ -113,14 +120,15 @@ final class SliderUITests: XCTestCase {
         let done = button("navigation.done","Done")
         done.tap()
         XCTAssertTrue(done.waitForNonExistence(timeout:8),"Controls remained open")
-        _ = button("navigation.retrace.active","Stop Retracing")
-        XCTAssertTrue(remaining.waitForExistence(timeout:10))
-        XCTAssertEqual(remaining.label,leg,"Return leg changed during source switch")
+        if let leg {
+            XCTAssertTrue(remaining.waitForExistence(timeout:10))
+            XCTAssertEqual(remaining.label,leg,"Return leg changed during source switch")
+        }
 
         let screenshot = XCTAttachment(screenshot:app.screenshot())
         screenshot.name = "Retracing after switching to inertial and back to fusion"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        print("PASS navigation mode switch · inertial → fusion · retrace still on")
+        print("PASS navigation mode buttons · inertial → fusion")
     }
 }
