@@ -21,7 +21,7 @@ struct Cockpit: View {
         ZStack {
             LinearGradient(colors:[Color(red:0.03,green:0.09,blue:0.17),Color(red:0.04,green:0.23,blue:0.26),.black],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
             if engine.cameraActive && display == 0 {
-                CameraFeed(session:engine.arSession).ignoresSafeArea()
+                CameraFeed(session:engine.arSession,engine:engine).ignoresSafeArea()
                 LinearGradient(colors:[.black.opacity(0.4),.clear,.black.opacity(0.6)],startPoint:.top,endPoint:.bottom).ignoresSafeArea().allowsHitTesting(false)
             } else if display == 2 {
                 TrajectoryCanvas(points:engine.renderPoints,bounds:engine.renderBounds)
@@ -106,11 +106,12 @@ struct Cockpit: View {
                 }
             } else {
                 HStack {
-                    Text(engine.transit ? "乘车中 · 禁用零速与车厢视觉约束" : map.message)
+                    Text(engine.motionStateStr == "Transit" ? "乘车中 · 暂停车厢视觉约束" : map.message)
                     Spacer()
                     Text(engine.slamConfidence).foregroundStyle(.secondary)
                 }
-                if !engine.transit && !map.searching {
+                if engine.motionStateStr != "Transit" && !map.searching {
+                    Text(engine.depthLabel).font(.caption2).foregroundStyle(.secondary)
                     ProgressView(value:map.progress).tint(.mint)
                 }
             }

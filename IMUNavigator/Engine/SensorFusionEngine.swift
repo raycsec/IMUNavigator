@@ -116,6 +116,19 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
     @Published var cameraActive = false
     @Published var archiveError: String?
+    @Published var depthLabel = "视觉惯导"
+    private var depthCoverage: Double?
+    private var depthTime = -Double.infinity
+    private var shakeUntil = -Double.infinity
+    private var rotationSpeed = 0.0
+    private var headingFilter = HeadingTracker()
+    private var gap = 0.0
+    private var lastGap = -Double.infinity
+    var worldOrigin: Vector? {
+        guard cameraActive, nav.usedVisual, confidence == "Normal", !transit, !localization.searching else { return nil }
+        return nav.visualPosition-arPosition
+    }
+    var visualTimestamp: Double { nav.visualTime }
     let localization = Relocalization()
     private var recoveredName: String?
     private var prefixPath = [Vector]()
@@ -190,6 +203,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         center.addObserver(self, selector:#selector(suspendCamera), name:UIApplication.willResignActiveNotification, object:nil)
         center.addObserver(self, selector:#selector(background), name:UIApplication.didEnterBackgroundNotification, object:nil)
         center.addObserver(self, selector:#selector(resume), name:UIApplication.didBecomeActiveNotification, object:nil)
+        for orphan in Activity<INSActivityAttributes>.activities {
+            Task { await orphan.end(nil,dismissalPolicy:.immediate) }
+        }
         startMotion()
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--preview-route") {
@@ -228,6 +244,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastUI = 0
         lastLive = 0
         nav = Navigation()
+        headingFilter = HeadingTracker()
+        gap = 0
+        lastGap = -.infinity
         bridge = HeadingBridge()
         stillness = Stillness()
         currentPoint = nil
@@ -333,8 +352,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     @objc private func background() {
         guard isRecording else { return }
         if !AppSettings.shared.enableBackgroundRecording { stopRecording(); return }
-        writer?.flush(nav.distance)
+        let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
         statusText = "Background"
+        activeEngine = "INS"
+        updateLiveActivity()
+        writer?.flush(nav.distance) {
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+        }
         RoNINModelWrapper.shared.switchToBackgroundMode(true)
     }
 
@@ -342,6 +366,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         RoNINModelWrapper.shared.switchToBackgroundMode(false)
         if isRecording {
             switchNavMode(to:AppSettings.shared.coreNavMode)
+            updateLiveActivity()
             if localization.belongs(to:epoch) || recoveredName != nil { findCheckpoint() }
         }
     }
@@ -352,8 +377,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         statusText = "INS"
         guard mode == .fusion, UIApplication.shared.applicationState == .active,
               ARWorldTrackingConfiguration.isSupported else { return }
-        let config = ARWorldTrackingConfiguration()
-        config.worldAlignment = .gravityAndHeading
+        let config = SceneDepth.configuration()
         cameraActive = true
         confidence = "Initializing"
         arSession.run(config,options:[.resetTracking,.removeExistingAnchors])
@@ -371,6 +395,20 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard cameraActive, isRecording else { return }
         let settings = AppSettings.shared
+        if transit || nav.last<nav.vehicleUntil {
+            nav.disconnect()
+            confidence = "乘车"
+            return
+        }
+        if frame.timestamp < shakeUntil {
+            nav.disconnect()
+            confidence = "晃动"
+            return
+        }
+        if frame.timestamp-depthTime>0.2 {
+            depthCoverage = SceneDepth.coverage(frame)
+            depthTime = frame.timestamp
+        }
         if localization.searching {
             let t = frame.camera.transform.columns.3
             let camera = Vector(Double(t.x),-Double(t.z),Double(t.y))
@@ -386,7 +424,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             lastSave = -.infinity
             remaining = 0
         }
-        localization.scan(frame)
+        if rotationSpeed<1.6 { localization.scan(frame) }
         switch frame.camera.trackingState {
         case .normal: confidence = "Normal"
         case .limited(let reason):
@@ -405,6 +443,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         let t = frame.camera.transform.columns.3
         arPosition = Vector(Double(t.x),-Double(t.z),Double(t.y))
+        let quality = depthCoverage.map { 0.055-0.035*$0 } ?? 0.032
+        nav.visualNoise = quality*(confidence == "Normal" ? 1 : 6)*(1+rotationSpeed*rotationSpeed)
         nav.observe(arPosition,time:frame.timestamp,rejectJumps:settings.enableSLAMCorrection)
     }
 
@@ -475,7 +515,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard let settings = config else { return }
         bridge.push(time:time,attitude:rotation)
         let dt = time-nav.last
-        if dt > 0.2 { remaining = 0; blindV = .zero }
+        if dt > 0.2 {
+            if dt.isFinite { gap = dt; lastGap = time; lastSave = -.infinity }
+            remaining = 0
+            blindV = .zero
+        }
+        rotationSpeed = length(gyroDevice)
+        if rotationSpeed > 2.8 || length(raw)>12 { shakeUntil = time+0.35 }
         if let fix = currentGNSS, abs(fix.timestamp.timeIntervalSinceNow)>2 { currentGNSS = nil }
         var gps: Vector?
         if let fix = currentGNSS, fix.speed >= 0, fix.speedAccuracy >= 0, fix.speedAccuracy < 1.5,
@@ -486,7 +532,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let vehicle = transit || (mode?.automotive == true && mode?.confidence != .low)
         let riding = vehicle || time<nav.vehicleUntil || (gps.map { length($0)>3.5 } ?? false)
         let walking = !riding && (mode?.walking == true || mode?.running == true || remaining>0)
-        let heading = data.heading >= 0 ? data.heading : (360-data.attitude.yaw*180 / .pi).truncatingRemainder(dividingBy:360)
+        let observedHeading = data.heading >= 0 ? data.heading : (360-data.attitude.yaw*180 / .pi).truncatingRemainder(dividingBy:360)
+        let gravity = Vector(data.gravity.x,data.gravity.y,data.gravity.z)
+        let heading = headingFilter.update(measured:observedHeading,turn:dot(gravity,gyroDevice),dt:dt,
+                                           magnetic:data.heading >= 0 && data.magneticField.accuracy != .uncalibrated)
         let angle = heading * .pi/180
         let direction = Vector(sin(angle),cos(angle),0)
         let bias = Vector(settings.manualBiasX,settings.manualBiasY,settings.manualBiasZ)
@@ -509,7 +558,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             remaining -= d
             step = mapped(direction,yaw+(settings.enableAutoAlignment ? headingCorrection : 0))*d
         }
-        let gravity = Vector(data.gravity.x,data.gravity.y,data.gravity.z)
         let quiet = stillness.test(base,gyro:gyroDevice,dt:dt,accLimit:settings.zuptThreshold,gyroLimit:settings.zuptGyroThreshold)
         let elapsed = nav.tick(time:time,acceleration:mapped(base,yaw+(settings.enableAutoAlignment ? bridge.angle : 0)),gravity:gravity,quiet:quiet,
                                vehicle:vehicle,walking:walking,gnss:gps,steps:step,
@@ -556,7 +604,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             hdgChange = (heading-p.heading+540).truncatingRemainder(dividingBy:360)-180
         }
         let interval = settings.recordingMode == .time ? time-lastSave >= settings.recordIntervalTime : stepDisp >= settings.recordIntervalSpace
-        let save = lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
+        let save = gap > 0 || lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
         guard save || ui else { return }
         let bearingStart = (atan2(globalPosition.x,globalPosition.y)*180 / .pi+360).truncatingRemainder(dividingBy:360)
         let distStart = length(globalPosition)
@@ -578,6 +626,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             accResidual: nav.accelerationResidual, 
             isZUPTActive: nav.stopped, 
             slamConfidence: confidence, 
+            gapSeconds: gap > 0 ? gap : nil,
             resX: nav.residual.x,
             resY: nav.residual.y,
             latitude: settings.recordGNSS ? currentGNSS?.coordinate.latitude : nil, 
@@ -590,6 +639,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             bleDevices: time-lastSave > 1 || Int(time) != Int(lastSave.isFinite ? lastSave : 0) ? bleScanner.currentDevices : nil
         )
         if save {
+            gap = 0
             lastSave = time
             writer?.append(point,distance:nav.distance)
             lastPoint = point
@@ -615,6 +665,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         sensorStatus = data.magneticField.accuracy == .uncalibrated ? "Mag ?" : "ENU"
         navState = nav.stopped ? "ZUPT" : activeEngine
         slamConfidence = confidence
+        let depth = depthCoverage.map { "LiDAR 高置信覆盖 " + String(Int($0*100)) + "%" } ?? "视觉惯导 · 无场景深度"
+        depthLabel = time-lastGap < 8 ? "发现采样断档 · 已保留原方向" : depth
         debugState.arkitState = confidence
         debugState.arkitPos = arPosition
         debugState.correctedAcc = nav.corrected
@@ -638,15 +690,51 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             let radius = renderPoints.reduce(1.0) { max($0,hypot($1.x-point.x,$1.y-point.y)) }
             renderBounds = RenderBounds(center:CGPoint(x:point.x,y:point.y),maxRange:radius*2.1,minZ:renderPoints.map(\.z).min() ?? 0,maxZ:renderPoints.map(\.z).max() ?? 0)
         }
-        if time-lastLive >= 2 {
+        if time-lastLive >= 5 {
             lastLive = time
             memorySizeText = "\(renderPoints.count) pts"
             updateLiveActivity()
         }
     }
-    private func startLiveActivity() { guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }; do { liveActivity = try Activity.request(attributes: INSActivityAttributes(sessionName: "INS"), content: ActivityContent(state: INSActivityAttributes.ContentState(distance: 0, speed: 0, statusText: "Starting", activeEngine: activeEngine, motionState: motionStateStr, isZUPT: false), staleDate: nil), pushType: nil) } catch {} }
-    private func updateLiveActivity() { guard let act = liveActivity else { return }; Task { await act.update(ActivityContent(state: INSActivityAttributes.ContentState(distance: totalDistance, speed: currentSpeed, statusText: statusText, activeEngine: activeEngine, motionState: motionStateStr, isZUPT: isZUPTActive), staleDate: nil)) } }
-    private func stopLiveActivity() { guard let act = liveActivity else { return }; Task { await act.end(ActivityContent(state: INSActivityAttributes.ContentState(distance: totalDistance, speed: 0, statusText: "Completed", activeEngine: "Stopped", motionState: "Stopped", isZUPT: true), staleDate: nil), dismissalPolicy: .default) } }
+    private var activityStart = Date()
+    private var activityUpdate: Task<Void,Never>?
+
+    private func content(ended: Bool = false) -> ActivityContent<INSActivityAttributes.ContentState> {
+        let state = INSActivityAttributes.ContentState(
+            distance:nav.distance,speed:ended ? 0 : length(nav.velocity),
+            statusText:ended ? "Completed" : statusText,
+            activeEngine:ended ? "INS" : activeEngine,motionState:motionStateStr,
+            isZUPT:ended || nav.stopped,heading:headingFilter.degrees ?? 0,
+            started:activityStart,gap:!ended && nav.last-lastGap<8)
+        return ActivityContent(state:state,staleDate:ended ? nil : Date().addingTimeInterval(25))
+    }
+
+    private func startLiveActivity() {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        activityStart = Date()
+        activeEngine = "INS"
+        motionStateStr = "Initializing"
+        do {
+            liveActivity = try Activity.request(attributes:INSActivityAttributes(sessionName:"Raysec"),content:content(),pushType:nil)
+        } catch { AppLogger.shared.log(error.localizedDescription,level:.warning) }
+    }
+
+    private func updateLiveActivity() {
+        guard let activity = liveActivity else { return }
+        let snapshot = content()
+        activityUpdate?.cancel()
+        activityUpdate = Task {
+            guard !Task.isCancelled else { return }
+            await activity.update(snapshot)
+        }
+    }
+
+    private func stopLiveActivity() {
+        activityUpdate?.cancel()
+        guard let activity = liveActivity else { return }
+        let snapshot = content(ended:true)
+        Task { await activity.end(snapshot,dismissalPolicy:.immediate) }
+    }
 }
 
 private struct SamplingPolicy {

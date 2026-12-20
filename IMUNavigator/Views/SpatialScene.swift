@@ -8,18 +8,27 @@ import ImageIO
 
 struct CameraFeed: UIViewRepresentable {
     let session: ARSession
+    let engine: SensorFusionEngine
     func makeCoordinator() -> Renderer { Renderer(session) }
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame:.zero,device:context.coordinator.device)
         view.framebufferOnly = false
         view.preferredFramesPerSecond = 30
+        context.coordinator.trail.attach(to:view)
         view.delegate = context.coordinator
         return view
     }
-    func updateUIView(_ view: MTKView,context:Context) {}
+    func updateUIView(_ view: MTKView,context:Context) {
+        let trail = context.coordinator.trail
+        trail.origin = engine.worldOrigin
+        trail.lastTime = engine.visualTimestamp
+        trail.points = engine.trace
+        trail.destination = engine.localization.target
+    }
     static func dismantleUIView(_ view: MTKView,coordinator:Renderer) { view.isPaused = true; view.delegate = nil }
 
     final class Renderer: NSObject, MTKViewDelegate {
+        let trail = WorldTrail()
         let device = MTLCreateSystemDefaultDevice()
         lazy var queue = device?.makeCommandQueue()
         lazy var ci = device.map { CIContext(mtlDevice:$0,options:[.cacheIntermediates:false]) }
@@ -30,7 +39,9 @@ struct CameraFeed: UIViewRepresentable {
             guard let frame = session.currentFrame, let drawable = view.currentDrawable,
                   let command = queue?.makeCommandBuffer(), let ci else { return }
             let orientation: CGImagePropertyOrientation
-            switch view.window?.windowScene?.effectiveGeometry.interfaceOrientation {
+            let screen = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
+            trail.render(frame,view:view,orientation:screen)
+            switch screen {
             case .landscapeLeft: orientation = .down
             case .landscapeRight: orientation = .up
             case .portraitUpsideDown: orientation = .left

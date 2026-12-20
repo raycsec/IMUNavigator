@@ -50,6 +50,7 @@ struct Navigation {
     var visualPosition = Vector.zero
     var residual = Vector.zero
     var accelerationResidual = 0.0
+    var visualNoise = 0.025
     var usedVisual = false
     var corrected = Vector.zero
 
@@ -165,14 +166,14 @@ struct Navigation {
         velocity.z *= exp(-dt*1.8)
         if usedVisual && visualTime > appliedVisual {
             appliedVisual = visualTime
-            correct(visualVelocity,noise:0.025,learn:learn)
+            correct(visualVelocity,noise:visualNoise,learn:learn)
         } else if !usedVisual, let gnss, fixTime > appliedFix {
             appliedFix = fixTime
             correct(gnss,noise:max(0.04,fixSigma*fixSigma),learn:false)
         } else if !usedVisual && gnss == nil { residual = .zero }
         var delta = (old+velocity)*(0.5*dt)
         if usedVisual {
-            delta += (visualPosition-position-delta)*(1-exp(-dt*8))
+            delta += (visualPosition-position-delta)*(1-exp(-dt*min(9,0.2/visualNoise)))
         } else if walking && !riding, let steps {
             pdrActive = true
             delta.x = steps.x
@@ -248,5 +249,21 @@ struct Stillness {
         energy += (length_squared(acceleration)-energy)*alpha
         return length(acceleration) < accLimit*9.80665 && length(gyro) < gyroLimit &&
                energy < pow(min(0.17,accLimit*9.80665),2)
+    }
+}
+
+struct HeadingTracker {
+    private(set) var degrees: Double?
+    mutating func update(measured: Double, turn: Double, dt: Double, magnetic: Bool) -> Double {
+        let value = (measured+360).truncatingRemainder(dividingBy:360)
+        guard let last = degrees else { degrees = value; return value }
+        guard dt>0,dt<0.2 else { return last }
+        let predicted = last+turn*dt*180 / .pi
+        let diff = (value-predicted+540).truncatingRemainder(dividingBy:360)-180
+        let gain = magnetic ? 1-exp(-dt/0.55) : 0
+        let correction = max(-dt*12,min(dt*12,diff*gain))
+        let next = (predicted+correction+360).truncatingRemainder(dividingBy:360)
+        degrees = next
+        return next
     }
 }

@@ -43,6 +43,7 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
     let isZUPTActive: Bool
     let slamConfidence: String
     
+    var gapSeconds: Double?
     var resX: Double?
     var resY: Double?
     

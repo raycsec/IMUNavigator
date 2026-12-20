@@ -22,6 +22,10 @@ import simd
             precondition(n.visualPosition == p)
             print("PASS", hz, n.distance)
         }
+        var heading = HeadingTracker()
+        _ = heading.update(measured:359,turn:0,dt:0,magnetic:true)
+        let angle = heading.update(measured:1,turn:0.4,dt:0.1,magnetic:true)
+        precondition(angle<2 && heading.update(measured:180,turn:0,dt:3,magnetic:true)==angle)
         var bridge = HeadingBridge()
         bridge.push(time:1,attitude:simd_quatd(angle:0,axis:Vector(0,0,1)))
         bridge.fit(time:1,x:Vector(1,0,0),y:Vector(0,1,0),z:Vector(0,0,1))

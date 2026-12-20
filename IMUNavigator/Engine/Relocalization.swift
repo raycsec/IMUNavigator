@@ -114,8 +114,7 @@ final class Relocalization: ObservableObject {
                     guard self.request == id else { return }
                     self.saved = record
                     self.deadline = ProcessInfo.processInfo.systemUptime+18
-                    let config = ARWorldTrackingConfiguration()
-                    config.worldAlignment = .gravityAndHeading
+                    let config = SceneDepth.configuration()
                     config.initialWorldMap = map
                     self.busy = false
                     session.run(config,options:[.resetTracking,.removeExistingAnchors])
