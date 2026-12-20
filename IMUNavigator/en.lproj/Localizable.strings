@@ -410,3 +410,7 @@
 "重定位已暂停" = "Relocalization paused";
 "GNSS 辅助与记录" = "GNSS Navigation & Recording";
 "气压辅助与记录" = "Barometer & Recording";
+"步行" = "Walking";
+"跑步" = "Running";
+"骑行" = "Cycling";
+"出行方式" = "Travel Mode";

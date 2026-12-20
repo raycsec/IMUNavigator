@@ -286,7 +286,7 @@ struct Navigation {
                        groundSpeed: Double? = nil, footActivity: Bool = false, manualVehicle: Bool = false,
                        forceGap: Bool = false, sessionYaw: Double = 0,
                        vehicleGyro: Vector? = nil, vehicleMounted: Bool = false,
-                       pressureMotion: Bool = false) -> Double {
+                       pressureMotion: Bool = false, resolvedVehicle: Bool? = nil) -> Double {
         guard time.isFinite, time > last || (forceGap && time == last), length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
@@ -308,7 +308,7 @@ struct Navigation {
         let measured = groundSpeed ?? gnss.map { hypot($0.x,$0.y) }
         var speed = measured.flatMap { $0>=0 && $0<130 && fixTime.isFinite && fixTime>=appliedFix ? $0 : nil }
         let course = gnss.flatMap { $0.x.isFinite && $0.y.isFinite && hypot($0.x,$0.y)<130 ? Vector($0.x,$0.y,0) : nil }
-        let returning = isRiding && track.needsValidation(at:time) && (!footActivity || manualVehicle)
+        let returning = isRiding && track.needsValidation(at:time) && (resolvedVehicle ?? (!footActivity || manualVehicle))
         if returning, let value = speed {
             if fixTime<=appliedFix || !track.validate(time:time,stamp:fixTime,speed:value,course:course) {
                 speed = nil
@@ -317,7 +317,7 @@ struct Navigation {
         let newFix = speed != nil && fixTime>appliedFix
         let lowSpeed = (speed ?? .infinity)<=0.25 && fixSigma<=0.7
         if returning && newFix { track.accepted(time:time,scalar:nil) }
-        let riding = self.riding(at:time,vehicle:vehicle,manualVehicle:manualVehicle,
+        let riding = resolvedVehicle ?? self.riding(at:time,vehicle:vehicle,manualVehicle:manualVehicle,
                                  footActivity:footActivity,groundSpeed:speed,fixTime:fixTime,fixSigma:fixSigma)
         if !riding || manualVehicle || lowSpeed { vehicleUntil = -.infinity }
         else if newFix && (speed ?? 0)>3.5 { vehicleUntil = .infinity }

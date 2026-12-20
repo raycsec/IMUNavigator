@@ -117,25 +117,36 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     
     var debugState = SystemDebugState()
     
-    @Published private(set) var transit = false
+    @Published private(set) var travelMode: TravelMode = .automatic
+    @Published private(set) var detectedTravel: TravelState = .pending
+    private var classifier = TravelClassifier()
+    private var footfalls = StepEvidence()
+    private var restoreAfterRide = false
+    var transit: Bool { travelMode == .vehicle }
     var returnCameraOverride: Bool { usingReturnCamera }
 
-    func setVehicle(_ enabled: Bool) {
-        guard transit != enabled else { return }
-        if isRecording { drainMotion(); closeStepInterval() }
-        transit = enabled
-        if !enabled { nav.vehicleUntil = -.infinity }
+    func setTravelMode(_ value: TravelMode) {
+        guard value != travelMode else { return }
+        if isRecording { drainMotion() }
+        travelMode = value
         guard isRecording else { return }
-        if enabled && localization.searching {
+        Diagnostics.shared.event("mode.travel",["selection":value.rawValue])
+        publish([.stage,.signal,.readings])
+        updateLiveActivity()
+    }
+
+    private func changedTravel(_ riding: Bool) {
+        if riding && localization.searching {
+            restoreAfterRide = returnRequested
             localization.cancel()
-            retryRequired = returnRequested
             localization.message = "重定位已暂停"
         }
         releaseVisual()
-        modelFusion.reset(calibration:false)
-        pressure = PressureAid()
-        if !enabled && returnRequested && cameraActive && !nav.isRiding { findCheckpoint() }
-        Diagnostics.shared.event("mode.vehicle",["enabled":String(enabled)])
+        if !riding && restoreAfterRide {
+            restoreAfterRide = false
+            if returnRequested && cameraActive && awake && !backgroundMode { findCheckpoint() }
+        }
+        Diagnostics.shared.event("travel.transition",["vehicle":String(riding),"selection":travelMode.rawValue])
         publish([.stage,.signal,.readings])
         updateLiveActivity()
     }
@@ -518,6 +529,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         satellite = nil
         currentBaroAlt = nil
         mode = nil
+        classifier.reset()
+        detectedTravel = .pending
+        restoreAfterRide = false
         remaining = 0
         stepUntil = 0
         blind = .zero
@@ -568,7 +582,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         configurePressure(s.recordBarometer)
         if CMMotionActivityManager.isActivityAvailable() {
             activity.startActivityUpdates(to:.main) { [weak self] state in
-                if self?.epoch == token { self?.mode = state }
+                guard let self,self.epoch==token,let state,
+                      state.startDate >= (self.mode?.startDate ?? .distantPast) else { return }
+                self.mode = state
             }
         }
         beginSteps(from:Date())
@@ -585,11 +601,16 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let token = stepGeneration
         pedometer.stopUpdates()
         stepLedger.begin(at:start)
-        if CMPedometer.isDistanceAvailable() {
+        footfalls = StepEvidence()
+        footfalls.observe(total:0,at:start.timeIntervalSince1970)
+        if CMPedometer.isStepCountingAvailable() || CMPedometer.isDistanceAvailable() {
             pedometer.startUpdates(from:start) { [weak self] data,_ in
-                guard let distance = data?.distance?.doubleValue, let end = data?.endDate else { return }
+                guard let data else { return }
+                let end = data.endDate, count = data.numberOfSteps.intValue, distance = data.distance?.doubleValue
                 DispatchQueue.main.async {
                     guard let self, token == self.stepGeneration && self.isRecording else { return }
+                    self.footfalls.observe(total:count,at:end.timeIntervalSince1970)
+                    guard let distance else { return }
                     let delta = self.stepLedger.consume(total:distance,until:end)
                     if delta>0 && !self.nav.isRiding && !self.transit {
                         self.remaining += delta
@@ -638,6 +659,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             fields["yaw_residual"] = bridge.yawResidual.map(f) ?? "-"
             fields["walk_alignment"] = f(walkingAlignment.angle)
             fields["walk_confidence"] = f(walkingAlignment.confidence)
+            fields["travel_selection"] = travelMode.rawValue
+            fields["travel_detected"] = String(describing:detectedTravel)
             fields["coast_seconds"] = f(nav.outageSeconds)
             fields["vehicle_sigma_m"] = f(nav.vehicleUncertainty)
             fields["coast_exhausted"] = String(nav.coastExhausted)
@@ -663,6 +686,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         returnRequested = false
         usingReturnCamera = false
         isRecording = false
+        travelMode = .automatic
+        detectedTravel = .pending
         epoch = UUID()
         let stoppedEpoch = epoch
         let finalDistance = nav.distance
@@ -753,6 +778,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             configurePressure(next.recordBarometer)
         }
         if old.recordGNSS != next.recordGNSS {
+            classifier.forgetLocation()
             acceptLocationFrom = Date()
             currentGNSS = nil
             ground = nil
@@ -1126,7 +1152,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         sampleCount += 1
         if dt.isFinite { maxDelta = max(maxDelta,dt) }
         if dt>0.2, let previous = lastFrameDate {
-            let riding = transit || nav.isRiding || mode?.automotive == true
+            let riding = transit || nav.isRiding || (travelMode == .automatic && mode?.automotive == true && mode?.confidence != .low)
             Diagnostics.shared.event("gap",["duration":String(dt),"vehicle":String(riding),"heading":String(headingFilter.degrees ?? 0)],sync:true)
             burstUntil = time+6
             if dt>=1 {
@@ -1163,14 +1189,28 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             let velocity = measurement.velocity.map { FrameContinuity.rotate($0,by:sessionYaw) }
             return GroundObservation(time:measurement.time,speed:measurement.speed,velocity:velocity,sigma:measurement.sigma)
         }
-        let gps = fix?.velocity
-        let vehicle = mode?.automotive == true && mode?.confidence != .low
-        let foot = (mode?.walking == true || mode?.running == true) && mode?.confidence != .low
-        let riding = nav.riding(at:time,vehicle:vehicle,manualVehicle:transit,footActivity:foot,groundSpeed:fix?.speed,fixTime:fix?.time,fixSigma:fix?.sigma ?? 1)
-        let walking = !riding && (foot || remaining>0)
+        let activity = mode.flatMap { $0.confidence != .low && $0.startDate<=wall ? $0 : nil }
+        let pedestrian = activity?.walking == true || activity?.running == true
+        let cycling = activity?.cycling == true
+        let evidence = footfalls.walking(at:wall.timeIntervalSince1970)
+        let automatic = classifier.update(time:time,automotive:activity?.automotive == true,
+            pedestrian:pedestrian,stationary:activity?.stationary == true,cycling:cycling,
+            speed:fix?.speed,stamp:fix?.time,sigma:currentGNSS?.speedAccuracy ?? fix?.sigma ?? 2,steps:evidence)
+        let riding = travelMode == .automatic ? automatic : transit
+        let foot = !riding && (pedestrian || (evidence && !cycling))
+        let walking = !riding && !cycling && (foot || remaining>0)
+        let previousRide = nav.isRiding
+        let groundFix = !riding && !cycling && (fix?.speed ?? 0)>(activity?.running == true ? 10 : 5) ? nil : fix
+        let gps = groundFix?.velocity
+        if ui {
+            let detected: TravelState = automatic ? .riding : cycling ? .cycling :
+                activity?.running == true ? .running : pedestrian || evidence ? .walking :
+                activity?.stationary == true || nav.stopped ? .stationary : .pending
+            if detected != detectedTravel { detectedTravel = detected }
+        }
         let visual = nav.visualReady && abs(time-nav.visualTime)<0.12 && confidence=="Normal" && !riding
         let alignedYaw = bridge.angle
-        let teacher = (nav.isRiding && (nav.outageSeconds>3.5 || nav.reacquiring)) ? nil : fix
+        let teacher = (nav.isRiding && (nav.outageSeconds>3.5 || nav.reacquiring)) ? nil : groundFix
         let trusted = modelFusion.tick(time:time,rotation:rotation,force:data.bodyForce,gyro:gyroDevice,
             specific:data.specificForce,globalRate:data.globalGyro,walking:walking,riding:riding,fix:teacher,
             visual:visual,hot:hot,yaw:alignedYaw)
@@ -1212,16 +1252,17 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         let quiet = stillness.test(base,gyro:gyroDevice,dt:dt,accLimit:settings.zuptThreshold,gyroLimit:settings.zuptGyroThreshold)
         let elapsed = nav.tick(time:time,acceleration:mapped(base,yaw+alignedYaw),gravity:gravity,quiet:quiet,
-                               vehicle:vehicle,walking:walking,gnss:gps,steps:step,
+                               vehicle:riding,walking:walking,gnss:gps,steps:step,
                                altitude:settings.recordBarometer ? pressure.value(at:time) : nil,
                                learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
                                damping:Vector(settings.dampingX,settings.dampingY,1),
-                               fixTime:fix?.time ?? 0,fixSigma:fix?.sigma ?? 1,
+                               fixTime:groundFix?.time ?? 0,fixSigma:groundFix?.sigma ?? 1,
                                fix:satellite.flatMap { $0.time<=wall.timeIntervalSince1970 ? $0 : nil },learned:trusted,
-                               groundSpeed:fix?.speed,footActivity:foot,manualVehicle:transit,forceGap:shift>0.2,sessionYaw:sessionYaw,
+                               groundSpeed:groundFix?.speed,footActivity:foot,manualVehicle:transit,forceGap:shift>0.2,sessionYaw:sessionYaw,
                                vehicleGyro:gyroDevice,vehicleMounted:settings.vehicleMounted,
-                               pressureMotion:settings.recordBarometer && pressure.sustained)
+                               pressureMotion:settings.recordBarometer && pressure.sustained,resolvedVehicle:riding)
         guard elapsed > 0 else { return }
+        if previousRide != nav.isRiding { changedTravel(nav.isRiding) }
         if settings.recordGNSS {
             let stamp = wall.timeIntervalSince1970
             timeline.sample(nav.position,at:stamp)
@@ -1320,7 +1361,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         cumulativeError = errorEstimate
         isZUPTActive = nav.stopped
         motionStateStr = riding ? "Transit" : nav.stopped ? "Stationary" : walking ? "Walking" : "Moving"
-        activeEngine = nav.usedLearned ? L(modelFusion.choice) : nav.usedVisual ? "VIO" : step != nil ? "PDR" : fix != nil ? "GNSS + INS" : source.rawValue
+        activeEngine = nav.usedLearned ? L(modelFusion.choice) : nav.usedVisual ? "VIO" : step != nil ? "PDR" : groundFix != nil ? "GNSS + INS" : source.rawValue
         sensorStatus = !data.magnetic ? "Mag ?" : "ENU"
         navState = nav.stopped ? "ZUPT" : activeEngine
         slamConfidence = confidence

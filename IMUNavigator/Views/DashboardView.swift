@@ -189,6 +189,14 @@ private struct SignalStatus: View {
             if engine.transit || engine.motionStateStr == "Transit" { return "乘车" }
             if engine.localization.returning && !engine.positionUnreliable { return "原路回溯" }
             if engine.isZUPTActive { return "静止" }
+            if engine.travelMode == .automatic {
+                switch engine.detectedTravel {
+                case .running: return "跑步"
+                case .cycling: return "骑行"
+                case .walking: return "步行"
+                default: break
+                }
+            }
             return engine.cameraActive ? "融合导航" : "惯性导航"
         }
         if engine.statusText == "模拟轨迹" { return "模拟轨迹" }
@@ -273,9 +281,7 @@ private struct RouteMenu: View {
     var body: some View {
         Menu {
             Section("导航") {
-                Toggle(isOn:Binding(get:{ engine.transit },set:{ engine.setVehicle($0) })) {
-                    Label("乘车模式",systemImage:"car.fill")
-                }.disabled(map.busy && !map.searching)
+                TravelPicker(engine:engine)
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
             }

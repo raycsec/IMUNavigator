@@ -31,6 +31,8 @@ jobs:
           python3 Tools/check_locales.py
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/TunnelCheck.swift -o /tmp/tunnels
           /tmp/tunnels
+          swiftc -Onone -g IMUNavigator/Engine/TravelClassifier.swift Tests/TravelCheck.swift -o /tmp/travel
+          /tmp/travel
           swiftc -Onone -g IMUNavigator/Engine/LocalCalibration.swift Tests/LocalCalibrationCheck.swift -o /tmp/calibration
           /tmp/calibration
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Handoff.swift -o /tmp/handoff

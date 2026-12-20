@@ -102,6 +102,32 @@ private struct ScalarInput: View {
     }
 }
 
+struct TravelPicker: View {
+    @ObservedObject var engine: SensorFusionEngine
+
+    private var automatic: String {
+        let detail: String
+        switch engine.detectedTravel {
+        case .pending: return L("自动")
+        case .stationary: detail = L("静止")
+        case .walking: detail = L("步行")
+        case .running: detail = L("跑步")
+        case .cycling: detail = L("骑行")
+        case .riding: detail = L("乘车")
+        }
+        return L("自动")+" · "+detail
+    }
+
+    var body: some View {
+        Picker(selection:Binding(get:{ engine.travelMode },set:{ engine.setTravelMode($0) })) {
+            Text(automatic).tag(TravelMode.automatic)
+            Text("步行").tag(TravelMode.pedestrian)
+            Text("乘车").tag(TravelMode.vehicle)
+        } label: { Label("出行方式",systemImage:"figure.walk") }
+        .accessibilityIdentifier("navigation.travel")
+    }
+}
+
 struct NavigationControls: View {
     @ObservedObject var engine: SensorFusionEngine
     @Environment(\.dismiss) private var dismiss
@@ -144,10 +170,10 @@ struct NavigationControls: View {
                         background = next
                         engine.setBackgroundEnabled(next)
                     })) { Label("后台记录",systemImage:"clock") }.accessibilityIdentifier("navigation.background")
-                    Toggle(isOn:Binding(get:{ engine.transit },set:{ engine.setVehicle($0) })) {
-                        Label("乘车模式",systemImage:"car.fill")
-                    }.accessibilityIdentifier("navigation.vehicle")
-                    Toggle(isOn:$mounted) { Label("手机固定于车载支架",systemImage:"car") }
+                    TravelPicker(engine:engine)
+                    if engine.transit || (engine.travelMode == .automatic && engine.detectedTravel == .riding) {
+                        Toggle(isOn:$mounted) { Label("手机固定于车载支架",systemImage:"car") }
+                    }
                     Toggle(isOn:$alignment) { Label("航向校正",systemImage:"location.north.line") }
                     Toggle(isOn:$zupt) { Label("零速修正 · ZUPT",systemImage:"pause.circle") }
                     Toggle(isOn:$live) { Label("实时活动与灵动岛",systemImage:"rectangle") }
