@@ -101,7 +101,7 @@ struct SettingsFormContent: View, Equatable {
                 } header: {
                     Text("GPU")
                 } footer: {
-                    Text("首次开启系统 HUD 后请重新启动应用。相机和三维视图共享主显示层，二维画布不显示 HUD。")
+                    Text("显示相机或三维视图的 GPU 性能指标。")
                 }
                 Section(header: Text(l("Core Routing Engine", "核心路由引擎"))) {
                     VStack(alignment: .leading, spacing: 5) {

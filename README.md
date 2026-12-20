@@ -11,7 +11,7 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 - **接续**　回到同一地点开始融合记录，选择重扫并接续。成功后恢复保存时的坐标、累计距离与回溯预览，后续数据写入新记录。同一记录回前台优先尝试已保存的本次地图。识别超时保留惯导坐标，不宣称闭环。
 - **回溯**　选择沿轨迹回溯，根据箭头和距离返回上一个轨迹节点。路径来自抽样点，不能判断障碍物或通行安全。
 - **地铁与汽车**　自动判断失效时，在启动车辆前打开乘车模式。模式会抑制零速误判与车厢相对运动，停车后手动关闭。无卫星信号、无初始速度且匀速时，IMU 不能恢复真实车速。
-- **调试**　设置 → GPU → Metal Performance HUD 控制系统性能叠层，首次开启需重启。相机和全屏三维视图按主图层切换。渲染统计另行开启。参见 [Apple HUD 配置](https://developer.apple.com/documentation/xcode/customizing-metal-performance-hud)。使用 Xcode 的 Raysec Metal HUD 共享方案启动可打开系统 Metal Performance HUD。
+- **调试**　设置 → GPU → Metal Performance HUD 控制系统性能叠层。相机和全屏三维视图按主图层切换。渲染统计另行开启。参见 [Apple HUD 配置](https://developer.apple.com/documentation/xcode/customizing-metal-performance-hud)。使用 Xcode 的 Raysec Metal HUD 共享方案启动可打开系统 Metal Performance HUD。
 
 ## 算法与限制
 
