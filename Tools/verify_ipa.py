@@ -28,5 +28,7 @@ with ZipFile(ipa) as bundle:
         assert base+'embedded.mobileprovision' not in bundle.namelist()
         assert base+'_CodeSignature/CodeResources' not in bundle.namelist()
         if not suffix:
+            assert info['CFBundleIcons']['CFBundlePrimaryIcon']['CFBundleIconName']=='AppIcon'
+            assert any(n.startswith(root+'AppIcon') and n.endswith('.png') for n in bundle.namelist())
             for key in ['NSCameraUsageDescription','NSMotionUsageDescription','NSLocationWhenInUseUsageDescription','NSBluetoothAlwaysUsageDescription']:
                 assert info.get(key)

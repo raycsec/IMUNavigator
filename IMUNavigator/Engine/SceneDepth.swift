@@ -62,7 +62,7 @@ enum SceneDepth {
 
 final class WorldTrail {
     let line = CAShapeLayer()
-    let target = CAShapeLayer()
+    let target = UIImageView(image:UIImage(systemName:"scope"))
     var points = [Vector]()
     var destination: Vector?
     var origin: Vector?
@@ -77,11 +77,16 @@ final class WorldTrail {
         line.shadowColor = UIColor.black.cgColor
         line.shadowOpacity = 0.8
         line.shadowRadius = 2
-        target.fillColor = UIColor.systemOrange.cgColor
-        target.strokeColor = UIColor.white.cgColor
-        target.lineWidth = 2
+        target.tintColor = .systemOrange
+        target.bounds.size = CGSize(width:30,height:30)
+        target.contentMode = .scaleAspectFit
+        target.layer.shadowColor = UIColor.black.cgColor
+        target.layer.shadowOpacity = 0.85
+        target.layer.shadowRadius = 2
+        target.isHidden = true
+        target.isUserInteractionEnabled = false
         view.layer.addSublayer(line)
-        view.layer.addSublayer(target)
+        view.addSubview(target)
     }
 
     func render(_ frame: ARFrame, view: UIView, orientation: UIInterfaceOrientation) {
@@ -89,7 +94,7 @@ final class WorldTrail {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         line.path = nil
-        target.path = nil
+        target.isHidden = true
         guard let origin, case .normal = frame.camera.trackingState,
               frame.timestamp-lastTime < 0.26, frame.timestamp >= lastTime-0.04 else { return }
         let size = view.bounds.size
@@ -124,7 +129,8 @@ final class WorldTrail {
                 visible = true
             }
             if let destination, let p = project(destination) {
-                target.path = CGPath(ellipseIn:CGRect(x:p.x-7,y:p.y-7,width:14,height:14),transform:nil)
+                target.center = p
+                target.isHidden = false
             }
         }
         line.path = path

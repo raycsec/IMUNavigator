@@ -71,29 +71,31 @@ struct Cockpit: View {
     var top: some View {
         HStack {
             HStack(spacing:8) {
-                Circle().fill(engine.isRecording ? Color.mint : .secondary).frame(width:8,height:8)
+                Image(systemName:engine.isRecording ? "record.circle.fill" : "circle").foregroundStyle(engine.isRecording ? Color.mint : .secondary).accessibilityHidden(true)
                 Text(engine.statusText)
                 Text(String(format:"%.0f Hz",engine.debugState.imuFPS)).monospacedDigit().foregroundStyle(engine.debugState.imuFPS>30 ? Color.mint : .orange)
             }.font(.caption.bold()).padding(13).glassEffect()
             Spacer()
             Button { panel = true } label: { Image(systemName:"waveform.path.ecg").frame(width:28,height:32) }.buttonStyle(.glass).accessibilityLabel("数据图表")
             Menu {
-                Toggle("乘车模式",isOn:$engine.transit)
-                Toggle("渲染统计",isOn:$hud)
-                Button("保存环扫定位点") { engine.saveCheckpoint() }.disabled(!engine.cameraActive || map.busy || map.searching)
+                Toggle(isOn:$engine.transit) { Label("乘车模式",systemImage:"car.fill") }
+                Toggle(isOn:$hud) { Label("渲染统计",systemImage:"speedometer") }
+                Button("保存环扫定位点",systemImage:"mappin.and.ellipse") { engine.saveCheckpoint() }.disabled(!engine.cameraActive || map.busy || map.searching)
                 if engine.isRecording && engine.cameraActive {
-                    Button("保存终点并停止") { engine.saveEndpointAndStop() }
+                    Button("保存终点并停止",systemImage:"flag.checkered") { engine.saveEndpointAndStop() }
                         .disabled(map.busy || map.searching || engine.transit)
                 }
-                Button("重扫并接续") { engine.findCheckpoint() }.disabled(!map.available || !engine.cameraActive || map.busy || engine.transit)
+                Button("重扫并接续",systemImage:"viewfinder") { engine.findCheckpoint() }.disabled(!map.available || !engine.cameraActive || map.busy || engine.transit)
                 if engine.isRecording {
-                    Button(map.returning ? "结束回溯" : "沿轨迹回溯") { map.backtrack(engine.trace) }
+                    Button { map.backtrack(engine.trace) } label: {
+                        Label(map.returning ? "结束回溯" : "沿轨迹回溯",systemImage:map.returning ? "stop.circle" : "arrow.uturn.left")
+                    }
                         .disabled(!map.returning && engine.trace.isEmpty)
                 } else if map.available {
-                    Button("从终点回溯") { display = 0; engine.startReturnFromCheckpoint() }
+                    Button("从终点回溯",systemImage:"arrow.uturn.left.circle") { display = 0; engine.startReturnFromCheckpoint() }
                         .disabled(map.busy || map.searching || engine.transit)
                 }
-                Button("清除定位点",role:.destructive) { confirmErase = true }.disabled(!map.available || map.busy)
+                Button("清除定位点",systemImage:"trash",role:.destructive) { confirmErase = true }.disabled(!map.available || map.busy)
             } label: { Image(systemName:"ellipsis").frame(width:28,height:32) }.buttonStyle(.glass).accessibilityLabel("定位点与回溯")
         }
     }
@@ -141,9 +143,9 @@ struct Cockpit: View {
         HStack(spacing:12) {
             Picker("视图",selection:$display) {
                 Image(systemName:"camera").tag(0).accessibilityLabel("融合")
-                Text("3D").tag(1)
-                Text("2D").tag(2)
-                if canMap { Text("地图").tag(3) }
+                Image(systemName:"cube").accessibilityLabel("三维轨迹").tag(1)
+                Image(systemName:"square.grid.2x2").accessibilityLabel("平面轨迹").tag(2)
+                if canMap { Image(systemName:"map").accessibilityLabel("地图").tag(3) }
             }.pickerStyle(.segmented).padding(6).glassEffect()
             Button {
                 if engine.isRecording { engine.stopRecording() }
@@ -167,12 +169,12 @@ struct MetricsPanel: View {
                 Text(engine.memorySizeText)
             }.padding()
             if let p = engine.currentPoint {
-                Text(String(format:"E %.2f   N %.2f   ↑ %.2f m   %.0f°",p.x,p.y,p.z,p.heading)).font(.footnote.monospaced())
+                Text(String(format:"E %.2f   N %.2f   Z %.2f m   %.0f°",p.x,p.y,p.z,p.heading)).font(.footnote.monospaced())
             }
             VStack(alignment: .leading) {
                 let firstTime = engine.chartPoints.first?.timestamp ?? 0
                 if AppSettings.shared.showAltitudeChart {
-                    Label("相对高度 (m)", systemImage: "arrow.up.and.down.text.horizontal").font(.caption).foregroundColor(.gray)
+                    Label("相对高度 (m)", systemImage: "arrow.up.and.down").font(.caption).foregroundColor(.gray)
                     Chart {
                         if engine.chartPoints.isEmpty { LineMark(x: .value("Time", 0), y: .value("Alt", 0)).foregroundStyle(.clear) }
                         ForEach(engine.chartPoints) { point in LineMark(x: .value("Time", point.timestamp - firstTime), y: .value("Alt", point.z)).foregroundStyle(.blue) }
@@ -189,7 +191,7 @@ struct MetricsPanel: View {
                     }.chartXAxis(.hidden).frame(height: 35)
                 }
                 if AppSettings.shared.showResidualChart {
-                    Label("速度残差 (m/s)", systemImage: "chart.xyaxis.line").font(.caption).foregroundColor(.gray)
+                    Label("速度残差 (m/s)", systemImage: "waveform.path.ecg").font(.caption).foregroundColor(.gray)
                     Chart {
                         if engine.chartPoints.isEmpty { AreaMark(x: .value("Time", 0), y: .value("Res", 0)).foregroundStyle(.clear) }
                         ForEach(engine.chartPoints) { point in AreaMark(x: .value("Time", point.timestamp - firstTime), y: .value("Res", point.residual)).foregroundStyle(.orange.opacity(0.4)) }

@@ -56,6 +56,14 @@ struct TrajectoryCanvas: View {
             let totalPanX = isAutoTracking ? 0 : screenPan.width + activePan.width
             let totalPanY = isAutoTracking ? 0 : screenPan.height + activePan.height
             
+            let screenPoint: (TrackingPoint) -> CGPoint = { point in
+                let x = (point.x-currentCenter.x)*currentScale
+                let y = -(point.y-currentCenter.y)*currentScale
+                let a = currentRotation.radians
+                let originX = geometry.size.width/2+totalPanX
+                let originY = geometry.size.height/2+totalPanY
+                return CGPoint(x:originX+x*cos(a)-y*sin(a),y:originY+x*sin(a)+y*cos(a))
+            }
             let freeze = {
                 if isAutoTracking {
                     frozenCenter = autoCenter; frozenScale = autoScale; frozenRotation = autoRotation
@@ -95,9 +103,6 @@ struct TrajectoryCanvas: View {
                         }
                     }
                     
-                    if let first = points.first { context.fill(Path(ellipseIn: CGRect(x: first.x - 4/currentScale, y: first.y - 4/currentScale, width: 8/currentScale, height: 8/currentScale)), with: .color(.green)); context.draw(Text("Start").font(.system(size: 10/currentScale, weight: .bold)).foregroundColor(.green), at: CGPoint(x: first.x, y: first.y + 12/currentScale)) }
-                    if let selID = selectedPointID, let selPoint = points.first(where: { $0.id == selID }) { context.fill(Path(ellipseIn: CGRect(x: selPoint.x - 6/currentScale, y: selPoint.y - 6/currentScale, width: 12/currentScale, height: 12/currentScale)), with: .color(.yellow)) }
-                    if let last = points.last { context.fill(Path(ellipseIn: CGRect(x: last.x - 4/currentScale, y: last.y - 4/currentScale, width: 8/currentScale, height: 8/currentScale)), with: .color(.red)); var ptr = Path(); ptr.move(to: CGPoint(x: last.x, y: last.y + 12/currentScale)); ptr.addLine(to: CGPoint(x: last.x - 6/currentScale, y: last.y - 6/currentScale)); ptr.addLine(to: CGPoint(x: last.x + 6/currentScale, y: last.y - 6/currentScale)); context.fill(ptr, with: .color(.blue)) }
                 }
                 .onTapGesture { location in
                     guard onPointSelected != nil else { return }
@@ -108,6 +113,24 @@ struct TrajectoryCanvas: View {
                     if let closest = points.min(by: { hypot($0.x - worldX, $0.y - worldY) < hypot($1.x - worldX, $1.y - worldY) }) { selectedPointID = closest.id; onPointSelected?(closest) }
                 }
                 
+                Group {
+                    if let first = points.first, points.count>1 {
+                        Image(systemName:"flag.circle.fill")
+                            .symbolRenderingMode(.palette).foregroundStyle(.black,.mint)
+                            .font(.title3).position(screenPoint(first)).accessibilityLabel("起点")
+                    }
+                    if let last = points.last {
+                        Image(systemName:"location.north.circle.fill")
+                            .symbolRenderingMode(.palette).foregroundStyle(.white,.teal)
+                            .font(.title).rotationEffect(currentRotation + .degrees(last.heading))
+                            .position(screenPoint(last)).accessibilityLabel("终点航向")
+                    }
+                    if let selected = points.first(where:{ $0.id==selectedPointID }) {
+                        Image(systemName:"scope").foregroundStyle(.yellow).font(.title)
+                            .position(screenPoint(selected)).accessibilityLabel("选中的轨迹点")
+                    }
+                }.allowsHitTesting(false).shadow(radius:2)
+
                 VStack(alignment: .leading, spacing: 12) {
                     Button(action: { if isAutoTracking { zoomLevelIndex = (zoomLevelIndex + 1) % zoomLevels.count } else { isAutoTracking = true; zoomLevelIndex = 1 } }) {
                         HStack { Image(systemName: isAutoTracking ? "lock.fill" : "lock.open.fill"); Text(isAutoTracking ? "Zoom: \(zoomLevels[zoomLevelIndex], specifier: "%.1f")x" : "Restore Auto") }.font(.caption).padding(8).background(VisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))).cornerRadius(8)
@@ -119,8 +142,18 @@ struct TrajectoryCanvas: View {
                     }.padding(.leading, 8)
                 }.padding(8)
                 
-                VStack { Spacer(); HStack { Spacer(); ZStack { Circle().fill(Color.clear).background(VisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial)).clipShape(Circle())).frame(width: 36, height: 36); VStack(spacing: 0) { Text("N").font(.system(size: 10, weight: .bold)).foregroundColor(.red); Image(systemName: "location.north.fill").foregroundColor(.red) }.rotationEffect(currentRotation) }.padding(8) } }
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Image(systemName:"location.north.fill")
+                            .foregroundStyle(.red).rotationEffect(currentRotation)
+                            .frame(width:36,height:36).glassEffect().padding(8)
+                            .accessibilityLabel("北方")
+                    }
+                }
             }
+            .clipped()
             .gesture(panGesture.simultaneously(with: zoomGesture).simultaneously(with: rotGesture))
         }
     }

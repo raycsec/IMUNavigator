@@ -32,7 +32,7 @@ private struct ArchiveList: View, Equatable {
                 ForEach(visible, id: \.self) { url in
                     NavigationLink(destination: SessionDetailView(fileURL: url, onDeleted: { loadFiles() })) {
                         HStack {
-                            Image(systemName: url.pathExtension == "json" ? "doc.text.fill" : "cylinder.split.1x2.fill").foregroundColor(.blue)
+                            Image(systemName: url.pathExtension == "json" ? "doc.text.fill" : "externaldrive.fill").foregroundColor(.blue)
                             VStack(alignment: .leading) { Text(url.deletingPathExtension().lastPathComponent).font(.headline); Text(fileSize(url: url)).font(.caption).foregroundColor(.gray) }
                         }
                     }
@@ -82,7 +82,7 @@ struct SessionDetailView: View {
             if isLoading { ProgressView("正在读取轨迹…") }
             else if exportOnly {
                 ContentUnavailableView {
-                    Label("记录过大，无法整段预览",systemImage:"doc.badge.ellipsis")
+                    Label("记录过大，无法整段预览",systemImage:"doc.text")
                 } description: {
                     Text("JSON 或旧版数据库的单条记录超过 32 MiB。可导出完整文件查看。")
                 } actions: {
@@ -91,9 +91,9 @@ struct SessionDetailView: View {
             } else if let data = session {
                 HStack { Text("里程 \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) 个预览点").foregroundColor(.gray) }.padding().glassEffect(.regular,in:.rect(cornerRadius:22)).padding(.horizontal)
                 Picker("轨迹",selection:$display) {
-                    Text("3D").tag(0)
-                    Text("2D · 选点").tag(1)
-                    if recordGNSS && data.geoReference != nil { Text("地图").tag(2) }
+                    Image(systemName:"cube").accessibilityLabel("三维轨迹").tag(0)
+                    Image(systemName:"square.grid.2x2").accessibilityLabel("平面轨迹与选点").tag(1)
+                    if recordGNSS && data.geoReference != nil { Image(systemName:"map").accessibilityLabel("地图").tag(2) }
                 }.pickerStyle(.segmented).padding(.horizontal)
                 if display == 2,recordGNSS,let reference = data.geoReference {
                     WorldMapView(reference:reference,points:route(data),target:nil)

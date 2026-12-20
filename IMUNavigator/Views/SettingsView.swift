@@ -104,7 +104,7 @@ struct SettingsFormContent: View, Equatable {
                         Label("诊断日志",systemImage:"doc.text.magnifyingglass")
                     }
                     if CMSensorRecorder.isAccelerometerRecordingAvailable() {
-                        Toggle("后台加速度备份",isOn:$accelerometerBackup)
+                        Toggle(isOn:$accelerometerBackup) { Label("后台加速度备份",systemImage:"externaldrive") }
                     }
                 } footer: {
                     if accelerometerBackup {
@@ -112,13 +112,15 @@ struct SettingsFormContent: View, Equatable {
                     }
                 }
                 Section {
-                    Picker("Core ML",selection:$modelBackend) {
+                    Picker(selection:$modelBackend) {
                         Text("NPU + CPU").tag("ane")
                         Text("自动").tag("auto")
                         Text("CPU").tag("cpu")
+                    } label: {
+                        Label("Core ML",systemImage:"cpu")
                     }.onChange(of:modelBackend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
-                    Toggle("Metal Performance HUD",isOn:$nativeHUD)
-                    Toggle("三维渲染统计",isOn:$sceneHUD)
+                    Toggle(isOn:$nativeHUD) { Label("Metal Performance HUD",systemImage:"speedometer") }
+                    Toggle(isOn:$sceneHUD) { Label("三维渲染统计",systemImage:"cube") }
                 } header: {
                     Text("硬件加速")
                 } footer: {
@@ -139,20 +141,24 @@ struct SettingsFormContent: View, Equatable {
                         }
                     }
                     
-                    Button(l("Static Bias Calibration", "静态偏置校准")) { showCalibration = true }.disabled(recording).foregroundColor(.blue)
-                    Button(l("Spatial Alignment Lab", "空间对齐实验室")) { showAlignment = true }.foregroundColor(.orange)
+                    Button { showCalibration = true } label: {
+                        Label(l("Static Bias Calibration", "静态偏置校准"),systemImage:"scope")
+                    }.disabled(recording).foregroundColor(.blue)
+                    Button { showAlignment = true } label: {
+                        Label(l("Spatial Alignment Lab", "空间对齐实验室"),systemImage:"rotate.3d")
+                    }.foregroundColor(.orange)
                     
                     NavigationLink(destination: DebugPanelView().environmentObject(engine)) {
-                        HStack { Image(systemName: "terminal"); Text(l("System Debug Console", "系统调试控制台")) }
+                        Label(l("System Debug Console", "系统调试控制台"),systemImage:"terminal")
                     }.foregroundColor(.purple)
                     
                     HStack { Text(l("Bias X", "偏置 X")); Spacer(); TextField("X", text: $biasXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasX = d } } }
                     HStack { Text(l("Bias Y", "偏置 Y")); Spacer(); TextField("Y", text: $biasYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasY = d } } }
                     HStack { Text(l("Bias Z", "偏置 Z")); Spacer(); TextField("Z", text: $biasZStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasZStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasZ = d } } }
                     
-                    Toggle(l("Enable SLAM Position Correction", "启用 SLAM 位置修正"), isOn: $enableSLAM)
+                    Toggle(isOn:$enableSLAM) { Label(l("Enable SLAM Position Correction", "启用 SLAM 位置修正"),systemImage:"viewfinder") }
                         .onChange(of: enableSLAM) { _, newValue in AppSettings.shared.enableSLAMCorrection = newValue }
-                    Toggle(l("Online static bias learning", "静止时在线学习零偏"), isOn: $enableDynamicCalib)
+                    Toggle(isOn:$enableDynamicCalib) { Label(l("Online static bias learning", "静止时在线学习零偏"),systemImage:"brain.head.profile") }
                         .onChange(of: enableDynamicCalib) { _, newValue in AppSettings.shared.enableDynamicCalibration = newValue }
                 }
                 
@@ -169,12 +175,12 @@ struct SettingsFormContent: View, Equatable {
                     }
                     
                     HStack {
-                        Label(l("X residual bias (m/s²)", "X 残余零偏 (m/s²)"), systemImage: "move.3d")
+                        Label(l("X residual bias (m/s²)", "X 残余零偏 (m/s²)"), systemImage: "rotate.3d")
                         Spacer()
                         TextField("X", text: $driftXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompX = d } }
                     }
                     HStack {
-                        Label(l("Y residual bias (m/s²)", "Y 残余零偏 (m/s²)"), systemImage: "move.3d")
+                        Label(l("Y residual bias (m/s²)", "Y 残余零偏 (m/s²)"), systemImage: "rotate.3d")
                         Spacer()
                         TextField("Y", text: $driftYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompY = d } }
                     }
@@ -199,9 +205,9 @@ struct SettingsFormContent: View, Equatable {
                 }
                 
                 Section(header: Text(l("Charts Display", "图表显示"))) {
-                    Toggle(l("Show Altitude Chart", "显示高度图表"), isOn: $showAltitudeChart)
+                    Toggle(isOn:$showAltitudeChart) { Label(l("Show Altitude Chart", "显示高度图表"),systemImage:"mountain.2") }
                         .onChange(of: showAltitudeChart) { _, newValue in AppSettings.shared.showAltitudeChart = newValue }
-                    Toggle(l("Show Error Chart", "显示误差图表"), isOn: $showErrorChart)
+                    Toggle(isOn:$showErrorChart) { Label(l("Show Error Chart", "显示误差图表"),systemImage:"chart.line.uptrend.xyaxis") }
                         .onChange(of: showErrorChart) { _, newValue in AppSettings.shared.showErrorChart = newValue }
                     
                     if showErrorChart {
@@ -216,7 +222,7 @@ struct SettingsFormContent: View, Equatable {
                         }
                     }
                     
-                    Toggle(l("Show Residual Chart", "显示残差图表"), isOn: $showResidualChart)
+                    Toggle(isOn:$showResidualChart) { Label(l("Show Residual Chart", "显示残差图表"),systemImage:"waveform.path.ecg") }
                         .onChange(of: showResidualChart) { _, newValue in AppSettings.shared.showResidualChart = newValue }
                 }
                 
@@ -231,7 +237,7 @@ struct SettingsFormContent: View, Equatable {
                         AppSettings.shared.storageFormat = fmt
                     }
                     
-                    Toggle(l("Enable Background Logging", "启用后台记录"), isOn: $enableBackgroundRecord)
+                    Toggle(isOn:$enableBackgroundRecord) { Label(l("Enable Background Logging", "启用后台记录"),systemImage:"clock.arrow.circlepath") }
                         .onChange(of: enableBackgroundRecord) { _, enabled in
                             engine.setBackgroundEnabled(enabled)
                         }
@@ -248,36 +254,33 @@ struct SettingsFormContent: View, Equatable {
                         AppSettings.shared.slamFilterMode = mode
                     }
                     
-                    Toggle(l("Enable ZUPT", "启用 ZUPT (零速修正)"), isOn: $enableZUPT)
+                    Toggle(isOn:$enableZUPT) { Label(l("Enable ZUPT", "启用 ZUPT (零速修正)"),systemImage:"pause.circle") }
                         .onChange(of: enableZUPT) { _, newValue in AppSettings.shared.enableZUPT = newValue }
                     
                     HStack { Label(l("Accel Threshold (g)", "加速度阈值 (g)"), systemImage: "speedometer"); Spacer(); TextField("Accel", text: $zuptAccStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptAccStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptThreshold = d } } }
-                    HStack { Label(l("Gyro Threshold (rad/s)", "陀螺仪阈值 (rad/s)"), systemImage: "gyroscope"); Spacer(); TextField("Gyro", text: $zuptGyroStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptGyroStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptGyroThreshold = d } } }
+                    HStack { Label(l("Gyro Threshold (rad/s)", "陀螺仪阈值 (rad/s)"), systemImage: "rotate.right"); Spacer(); TextField("Gyro", text: $zuptGyroStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptGyroStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptGyroThreshold = d } } }
                 }
                 
                 Section(header: Text(l("UI Toggles & Extra Logging", "UI 选项与额外日志"))) {
-                    Toggle(l("Auto Rotate (Heading Up)", "自动旋转 (机头朝上)"), isOn: $autoRotateCanvas)
+                    Toggle(isOn:$autoRotateCanvas) { Label(l("Auto Rotate (Heading Up)", "自动旋转 (机头朝上)"),systemImage:"location.north.line") }
                         .onChange(of: autoRotateCanvas) { _, newValue in AppSettings.shared.autoRotateCanvas = newValue }
-                    Toggle(l("Log GNSS Data", "记录 GNSS 数据"), isOn: $recordGNSS)
+                    Toggle(isOn:$recordGNSS) { Label(l("Log GNSS Data", "记录 GNSS 数据"),systemImage:"location") }
                         .onChange(of: recordGNSS) { _, newValue in AppSettings.shared.recordGNSS = newValue }
-                    Toggle(l("Log Barometer Alt", "记录气压计高度"), isOn: $recordBarometer)
+                    Toggle(isOn:$recordBarometer) { Label(l("Log Barometer Alt", "记录气压计高度"),systemImage:"barometer") }
                         .onChange(of: recordBarometer) { _, newValue in AppSettings.shared.recordBarometer = newValue }
-                    Toggle(l("Log 3-Axis Accel & Gyro", "记录三轴加速度与陀螺仪"), isOn: $recordAcceleration)
+                    Toggle(isOn:$recordAcceleration) { Label(l("Log 3-Axis Accel & Gyro", "记录三轴加速度与陀螺仪"),systemImage:"waveform.path") }
                         .onChange(of: recordAcceleration) { _, newValue in AppSettings.shared.recordAcceleration = newValue }
                 }
                 
                 Section(header: Text(l("About & Support", "关于与支持"))) {
                     VStack(spacing: 12) {
                         HStack(spacing: 15) {
-                            Image(systemName: "gyroscope")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 32, height: 32)
-                                .foregroundColor(.blue)
-                                .padding(8)
-                                .background(Color.blue.opacity(0.1))
-                                .cornerRadius(8)
-                            
+                            Image("RaysecBrand")
+                                .resizable().scaledToFit()
+                                .frame(width:52,height:52)
+                                .clipShape(.rect(cornerRadius:12))
+                                .accessibilityHidden(true)
+
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("IMUNavigator")
                                     .font(.headline)
@@ -359,7 +362,9 @@ struct SettingsFormContent: View, Equatable {
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Done") { isInputActive = false; endTextEditing() }.font(.headline).foregroundColor(.blue)
+                    Button { isInputActive = false; endTextEditing() } label: {
+                        Label(l("Done","完成"),systemImage:"keyboard.chevron.compact.down")
+                    }.font(.headline).foregroundColor(.blue)
                 }
             }
             .onReceive(syncTimer) { _ in
@@ -472,7 +477,7 @@ struct SponsorView: View {
             }
             
             if showSaveToast {
-                Text(l("✔ QR Code saved to album", "✔ 赞赏码已保存到相册"))
+                Label(l("QR Code saved to album", "赞赏码已保存到相册"),systemImage:"checkmark.circle.fill")
                     .font(.caption)
                     .foregroundColor(.green)
                     .transition(.opacity)
@@ -684,8 +689,8 @@ struct MLInfoTabView: View {
             DebugRow(icon:"speedometer",title:"RMSE · T / R",value:engine.debugState.selectorStatus)
             DebugRow(icon:"cpu",title:"TartanIMU",value:engine.debugState.recurrentStatus)
             DebugRow(icon: "cpu", title: l("RoNIN status", "RoNIN 状态"), value: engine.debugState.mlStatus)
-            DebugRow(icon: "move.3d", title: l("RoNIN velocity", "RoNIN 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
-            DebugRow(icon: "bolt.badge.clock", title: l("Combined model rate", "两模型合计推理频率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)
+            DebugRow(icon: "rotate.3d", title: l("RoNIN velocity", "RoNIN 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
+            DebugRow(icon: "timer", title: l("Combined model rate", "两模型合计推理频率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)
             
             Divider()
             

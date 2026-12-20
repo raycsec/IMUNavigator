@@ -7,7 +7,7 @@ struct CalibrationView: View {
     
     var body: some View {
         VStack(spacing: 20) {
-            Text("静态零偏校准").font(.title2).bold().padding(.top)
+            Label("静态零偏校准",systemImage:"scope").font(.title2).bold().padding(.top)
             Text("将手机平放并保持静止 5 秒。检测到移动会重新计时。").font(.subheadline).foregroundColor(.gray).multilineTextAlignment(.center).padding(.horizontal)
             
             VStack(spacing: 15) {
@@ -26,7 +26,7 @@ struct CalibrationView: View {
                         onCalibrationDone?()
                     }
                 }) { 
-                    Text("开始校准").bold().frame(maxWidth: .infinity).padding(8)
+                    Label("开始校准",systemImage:"timer").fontWeight(.bold).frame(maxWidth: .infinity).padding(8)
                 }.buttonStyle(.glassProminent).padding(.horizontal)
             }
             Spacer()

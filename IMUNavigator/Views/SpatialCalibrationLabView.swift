@@ -22,7 +22,7 @@ struct SpatialLabContent: View, Equatable {
 
     var body: some View {
         VStack {
-            Text("Spatial Alignment Lab").font(.headline).padding()
+            Label("Spatial Alignment Lab",systemImage:"rotate.3d").font(.headline).padding()
             Text("Green = VIO (ARKit) | Orange = NR/PDR (Blind)").font(.caption).foregroundColor(.gray)
             
             GeometryReader { geo in
@@ -36,13 +36,15 @@ struct SpatialLabContent: View, Equatable {
             }.frame(height: 300)
             
             VStack(spacing: 15) {
-                Toggle("Auto Align (Velocity Vector)", isOn: $settings.enableAutoAlignment)
+                Toggle(isOn:$settings.enableAutoAlignment) {
+                    Label("Auto Align (Velocity Vector)",systemImage:"scope")
+                }
                 
                 if settings.enableAutoAlignment {
                     HStack { Text("Auto Yaw: "); Spacer(); AutoAlignText(engine: engine) }
                 } else {
                     HStack { 
-                        Text("Manual Yaw"); 
+                        Label("Manual Yaw",systemImage:"rotate.right")
                         // 滑块实时应用
                         Slider(value: $localYawOffset, in: -180...180)
                             .onChange(of: localYawOffset) { _, val in settings.imuYawOffset = val }
@@ -50,7 +52,10 @@ struct SpatialLabContent: View, Equatable {
                     }
                 }
                 
-                HStack { Toggle("Mirror X", isOn: $settings.imuMirrorX); Toggle("Mirror Y", isOn: $settings.imuMirrorY) }
+                HStack {
+                    Toggle(isOn:$settings.imuMirrorX) { Label("Mirror X",systemImage:"arrow.left.and.right") }
+                    Toggle(isOn:$settings.imuMirrorY) { Label("Mirror Y",systemImage:"arrow.up.and.down") }
+                }
             }.padding()
             Spacer()
         }

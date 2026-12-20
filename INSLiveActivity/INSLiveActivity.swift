@@ -32,7 +32,7 @@ private struct Readout {
         return state.statusText == "Background" ? "后台惯导" : "导航中"
     }
     var icon: some View {
-        Image(systemName:stale ? "clock.badge.exclamationmark" : state.isZUPT ? "pause.circle.fill" : "location.north.fill")
+        Image(systemName:stale ? "clock.fill" : state.isZUPT ? "pause.circle.fill" : "location.north.fill")
             .rotationEffect(.degrees(stale || state.isZUPT ? 0 : state.heading))
             .foregroundStyle(color)
     }
@@ -63,7 +63,7 @@ struct INSLiveActivity: Widget {
         } dynamicIsland: { context in
             let data = Readout(context:context)
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Label(data.range,systemImage:"point.topleft.down.to.point.bottomright.curvepath").font(.headline).monospacedDigit() }
+                DynamicIslandExpandedRegion(.leading) { Label(data.range,systemImage:"ruler").font(.headline).monospacedDigit() }
                 DynamicIslandExpandedRegion(.trailing) { Text(data.speed).font(.headline.monospacedDigit()) }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
