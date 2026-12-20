@@ -186,12 +186,12 @@ private struct SettingsFormContent: View, Equatable {
             HStack(spacing:10) {
                 Button { calibration = true } label: {
                     Label("零偏校准",systemImage:"scope").frame(maxWidth:.infinity)
-                }.disabled(recording)
+                }.raySecondary().disabled(recording)
                 Button { alignment = true } label: {
                     Label("空间对齐",systemImage:"rotate.right").frame(maxWidth:.infinity)
-                }.accessibilityIdentifier("settings.alignment")
+                }.raySecondary().accessibilityIdentifier("settings.alignment")
             }.font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.76)
-                .buttonStyle(.glass).controlSize(.regular)
+                .controlSize(.regular)
         }
         .padding(16)
         .background(Color.rayCard,in:.rect(cornerRadius:22))
@@ -201,26 +201,28 @@ private struct SettingsFormContent: View, Equatable {
         GlassEffectContainer(spacing:8) {
             HStack(spacing:10) {
                 NavigationLink { DebugPanelView(engine:engine) } label: {
-                    tool("传感器","waveform.path")
+                    tool("传感器","waveform.path",Color.rayAction)
                 }
                 NavigationLink { DebugPanelView(engine:engine,initialTab:1) } label: {
-                    tool("模型","chart.bar")
+                    tool("模型","chart.bar",Color(red:0.79,green:0.72,blue:1))
                 }
                 NavigationLink { DiagnosticsView() } label: {
-                    tool("诊断日志","doc.text")
+                    tool("诊断日志","doc.text",Color(red:0.53,green:0.91,blue:0.81))
                 }
             }.buttonStyle(.plain)
         }
     }
 
-    private func tool(_ title:String,_ symbol:String) -> some View {
+    private func tool(_ title:String,_ symbol:String,_ tint:Color) -> some View {
         VStack(spacing:8) {
             Image(systemName:symbol)
                 .font(.system(size:19,weight:.medium)).symbolRenderingMode(.monochrome)
-                .frame(width:26,height:24).foregroundStyle(Color.rayAccent).accessibilityHidden(true)
+                .frame(width:26,height:24).foregroundStyle(tint).accessibilityHidden(true)
             Text(L(title)).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
         }.frame(maxWidth:.infinity).padding(.vertical,14)
-            .glassEffect(.regular.tint(Color.rayButton).interactive(),in:.rect(cornerRadius:20))
+            .foregroundStyle(.white)
+            .glassEffect(.regular.tint(tint.opacity(0.18)).interactive(),in:.rect(cornerRadius:20))
+            .overlay { RoundedRectangle(cornerRadius:20).strokeBorder(tint.opacity(0.44),lineWidth:1).allowsHitTesting(false) }
     }
 
     private var chevron: some View {

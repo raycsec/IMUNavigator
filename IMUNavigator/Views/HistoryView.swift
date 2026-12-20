@@ -103,8 +103,8 @@ private struct ArchiveList: View, Equatable {
                 if let onNavigate {
                     Button(action:onNavigate) {
                         Label(L(recording ? "返回导航" : "前往导航"),systemImage:"location.fill")
-                            .padding(.horizontal,16)
-                    }.buttonStyle(.glassProminent).tint(Color.rayButton).foregroundStyle(Color.rayAccent).controlSize(.large)
+                            .padding(.horizontal,16).fontWeight(.semibold).foregroundStyle(Color.rayInk)
+                    }.rayPrimary().controlSize(.large)
                 }
             }.padding(.horizontal,20).padding(.vertical,58).frame(maxWidth:.infinity)
         }.refreshable { await load() }

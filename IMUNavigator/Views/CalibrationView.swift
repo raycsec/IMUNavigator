@@ -46,7 +46,7 @@ private struct CalibrationSheet: View, Equatable {
                     if calibrating {
                         Button { engine.cancelCalibration() } label: {
                             Label("取消校准",systemImage:"stop.fill").frame(maxWidth:.infinity)
-                        }.buttonStyle(.glass)
+                        }.raySecondary()
                     } else {
                         Button {
                             engine.triggerManualCalibration {
@@ -54,8 +54,8 @@ private struct CalibrationSheet: View, Equatable {
                                 onDone?()
                             }
                         } label: {
-                            Label("开始校准",systemImage:"timer").frame(maxWidth:.infinity)
-                        }.buttonStyle(.glassProminent)
+                            Label("开始校准",systemImage:"timer").frame(maxWidth:.infinity).foregroundStyle(Color.rayInk)
+                        }.rayPrimary()
                     }
                 }.padding().controlSize(.large)
             }

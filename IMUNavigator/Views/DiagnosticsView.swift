@@ -19,12 +19,12 @@ struct DiagnosticsView: View {
                     .font(.headline).monospacedDigit().padding(.vertical,4)
                 Button { export(false) } label: {
                     Label("导出最近一次 · ZIP",systemImage:"square.and.arrow.up")
-                        .frame(maxWidth:.infinity)
-                }.buttonStyle(.glassProminent)
+                        .frame(maxWidth:.infinity).foregroundStyle(Color.rayInk)
+                }.rayPrimary()
                 Button { export(true) } label: {
                     Label("导出全部 · ZIP",systemImage:"archivebox")
                         .frame(maxWidth:.infinity)
-                }.buttonStyle(.glass)
+                }.raySecondary()
                 if preparing { ProgressView("正在打包…") }
                 if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Color(red:0.92,green:0.74,blue:0.55)) }
             } footer: {

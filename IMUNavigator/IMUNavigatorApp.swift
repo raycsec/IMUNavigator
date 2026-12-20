@@ -4,8 +4,12 @@ import UIKit
 @main
 struct IMUNavigatorApp: App {
     @StateObject var engine = SensorFusionEngine()
-    #if DEBUG && targetEnvironment(simulator)
     init() {
+        let segments = UISegmentedControl.appearance()
+        segments.selectedSegmentTintColor = UIColor(red:0.13,green:0.41,blue:0.65,alpha:1)
+        segments.setTitleTextAttributes([.foregroundColor:UIColor.white],for:.selected)
+        segments.setTitleTextAttributes([.foregroundColor:UIColor(white:0.83,alpha:1)],for:.normal)
+        #if DEBUG && targetEnvironment(simulator)
         if let locale = ProcessInfo.processInfo.environment["RAYSEC_LANGUAGE"] {
             let english = locale == "en"
             precondition(L("设置") == (english ? "Settings" : "设置"))
@@ -19,8 +23,8 @@ struct IMUNavigatorApp: App {
             let report = missing.joined(separator:" ")
             try! report.write(to:URL.documentsDirectory.appendingPathComponent("symbol-audit.txt"),atomically:true,encoding:.utf8)
         }
+        #endif
     }
-    #endif
 
     var body: some Scene { 
         WindowGroup { 

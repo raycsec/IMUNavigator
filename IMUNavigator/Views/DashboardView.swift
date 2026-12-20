@@ -118,7 +118,7 @@ private struct NavigationWorkspace: View, Equatable {
             }
             Button { showDetails = true } label: {
                 Image(systemName:"waveform.path").frame(width:24,height:32)
-            }.buttonStyle(.glass).accessibilityLabel("传感器、模型与曲线")
+            }.raySecondary().accessibilityLabel("传感器、模型与曲线")
             RouteMenu(engine:engine,map:engine.localization,recording:recording,camera:camera,vehicle:vehicle,
                       hasPath:hasPath,display:$display)
         }
@@ -156,8 +156,8 @@ private struct NavigationWorkspace: View, Equatable {
             } label: {
                 Label(L(recording ? "停止" : "开始"),systemImage:recording ? "stop.fill" : "record.circle")
                     .font(.headline).lineLimit(1).minimumScaleFactor(0.8).frame(minWidth:78,minHeight:36)
-            }.buttonStyle(.glassProminent).tint(recording ? Color.red : Color.rayButton)
-                .foregroundStyle(recording ? Color.white : Color.rayAccent)
+                    .foregroundStyle(recording ? Color.white : Color.rayInk)
+            }.buttonStyle(.glassProminent).tint(recording ? Color.rayStop : Color.rayAction)
         }
     }
 }
@@ -227,8 +227,9 @@ private struct ReturnControl: View {
     var body: some View {
         Button { engine.toggleBacktrack() } label: {
             Image(systemName:map.returning ? "stop.circle" : "arrow.uturn.left")
-                .frame(width:22,height:32).foregroundStyle(map.returning ? Color.rayWarm : Color.rayAccent)
-        }.buttonStyle(.glass).disabled(map.busy || map.searching || engine.waitingForEndpoint)
+                .fontWeight(.semibold).frame(width:24,height:32).foregroundStyle(Color.rayInk)
+        }.buttonStyle(.glassProminent).tint(map.returning ? Color.rayWarm : Color.rayAction)
+            .disabled(map.busy || map.searching || engine.waitingForEndpoint)
             .accessibilityLabel(L(map.returning ? "结束回溯" : "原路返回"))
     }
 }
@@ -293,7 +294,7 @@ private struct RouteMenu: View {
                 }
             }
         } label: { Image(systemName:"ellipsis").frame(width:24,height:32) }
-        .buttonStyle(.glass).accessibilityLabel("定位点与回溯")
+        .raySecondary().accessibilityLabel("定位点与回溯")
         .confirmationDialog("删除回溯路线？",isPresented:$eraseRoute,titleVisibility:.visible) {
             Button("删除",role:.destructive) { map.eraseEndpoint() }
         }
@@ -408,8 +409,8 @@ private struct StartGuide: View {
             if map.endpointAvailable || map.available {
                 Button { engine.startReturnFromCheckpoint() } label: {
                     Label("从终点回溯",systemImage:"arrow.uturn.left")
-                        .font(.subheadline.weight(.medium)).frame(minWidth:104,minHeight:34)
-                }.buttonStyle(.glass).foregroundStyle(Color.rayAccent).disabled(engine.transit)
+                        .font(.subheadline.weight(.semibold)).frame(minWidth:104,minHeight:34).foregroundStyle(Color.rayInk)
+                }.rayPrimary().disabled(engine.transit)
             }
         }
     }
@@ -442,7 +443,7 @@ private struct RouteGuidance: View {
                 Label(map.searching ? L("对准原场景") : L(map.message),systemImage:"viewfinder")
                 Spacer()
                 if map.searching { ProgressView() }
-                else { Button("重扫") { engine.findCheckpoint() }.buttonStyle(.glass) }
+                else { Button("重扫") { engine.findCheckpoint() }.raySecondary() }
             }.font(.subheadline).padding(.horizontal,10)
         } else if let target = map.target,let p = engine.currentPoint {
             let d = target-Vector(p.x,p.y,p.z)
@@ -460,16 +461,18 @@ private struct RouteGuidance: View {
             }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
                 .background(Color.rayCard,in:.rect(cornerRadius:20))
         } else if !engine.isRecording && map.endpointAvailable && !engine.renderPoints.isEmpty {
-            Button("从终点回溯",systemImage:"arrow.uturn.left") { engine.startReturnFromCheckpoint() }
-                .buttonStyle(.glass).disabled(engine.transit)
+            Button { engine.startReturnFromCheckpoint() } label: {
+                Label("从终点回溯",systemImage:"arrow.uturn.left").foregroundStyle(Color.rayInk)
+            }.rayPrimary().disabled(engine.transit)
         } else if map.message == "已回到起点" && engine.isRecording {
             Label("已回到起点",systemImage:"flag.fill").foregroundStyle(Color.rayAccent)
         } else if engine.cameraActive && (display == .camera || map.busy || map.message != "环视周围环境，建立定位点") {
             VStack(spacing:7) {
                 HStack {
                     if map.progress>=1 && !map.busy && engine.totalDistance>=1 && map.message == "环视周围环境，建立定位点" {
-                        Button("保存终点并停止",systemImage:"flag") { engine.saveEndpointAndStop() }
-                            .buttonStyle(.glass)
+                        Button { engine.saveEndpointAndStop() } label: {
+                            Label("保存终点并停止",systemImage:"flag").foregroundStyle(Color.rayInk)
+                        }.rayPrimary()
                     } else {
                         Text(map.message == "环视周围环境，建立定位点" ? L("原地环扫") : L(map.message))
                     }
