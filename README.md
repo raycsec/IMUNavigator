@@ -31,7 +31,7 @@ SQLite 按序保存 LZFSE 压缩的会话块，最多每 256 点或约 3 秒提�
 
 ## 构建
 
-用 Xcode 26 打开 IMUNavigator.xcodeproj，真机运行需配置自己的签名团队。GitHub Actions 的 Navigation verification 在推送后执行数值回放、SQLite/JSON 往返、设备编译和模拟器启动检查。分支验证与手动运行会输出 raysec-unsigned。推送到 main 时，只有验证和无签名包检查全部通过，才会自动发布 GitHub Release（IPA 和 SHA-256）。无签名 IPA 需要重新签名后才能在常规 iPhone 上安装。
+用 Xcode 26 打开 IMUNavigator.xcodeproj，真机运行需配置自己的签名团队。GitHub Actions 的 Navigation verification 在推送后执行数值回放、SQLite/JSON 往返、设备编译和模拟器前后台切换检查（合成输入，验证同进程、航向、里程、断档与归档）。分支验证与手动运行会输出 raysec-unsigned。推送到 main 时，只有验证和无签名包检查全部通过，才会自动发布 GitHub Release（IPA 和 SHA-256）。无签名 IPA 需要重新签名后才能在常规 iPhone 上安装。
 
 本地 macOS 数值回放
 

@@ -51,6 +51,7 @@ jobs:
           sleep 10
           kill -0 "$pid"
           xcrun simctl io "$id" screenshot startup.png
+          bash Tools/simulator_handoff.sh "$id"
       - uses: actions/upload-artifact@v4
         with:
           name: simulator

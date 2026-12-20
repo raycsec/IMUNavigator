@@ -15,8 +15,10 @@ nonisolated struct MotionSample: Sendable {
     let globalGyro: Vector
     let specificForce: Vector
     let bodyForce: Vector
+}
 
-    init?(_ data: CMDeviceMotion) {
+extension MotionSample {
+    nonisolated init?(_ data: CMDeviceMotion) {
         let q = data.attitude.quaternion
         let a = data.userAcceleration
         let g = data.rotationRate

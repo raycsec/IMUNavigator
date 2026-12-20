@@ -165,7 +165,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private let location = CLLocationManager()
     private let barometer = CMAltimeter()
     private let pedometer = CMPedometer()
-    private lazy var bleScanner = BluetoothScanner()
+    private var bleScanner: BluetoothScanner?
     private var liveActivity: Activity<INSActivityAttributes>?
     private var nav = Navigation()
     private var bridge = HeadingBridge()
@@ -230,6 +230,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         startMotion()
         #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--verify-handoff") { startLifecycleProbe() }
         if ProcessInfo.processInfo.arguments.contains("--preview-route") {
             statusText = "模拟轨迹"
             for i in 0...300 {
@@ -342,7 +343,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         location.allowsBackgroundLocationUpdates = s.enableBackgroundRecording
         location.startUpdatingLocation()
         continuity.begin(token,allowed:s.enableBackgroundRecording)
-        bleScanner.startScanning()
+        if bleScanner == nil { bleScanner = BluetoothScanner() }
+        bleScanner?.startScanning()
         if CMAltimeter.isRelativeAltitudeAvailable() {
             barometer.startRelativeAltitudeUpdates(to:.main) { [weak self] data,_ in
                 guard let self, self.epoch == token, let data else { return }
@@ -450,7 +452,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         activity.stopActivityUpdates()
         barometer.stopRelativeAltitudeUpdates()
         pedometer.stopUpdates()
-        bleScanner.stopScanning()
+        bleScanner?.stopScanning()
         stopLiveActivity()
         liveActivity = nil
         statusText = "Stopped"
@@ -525,6 +527,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         } else { statusText = "INS" }
         resumePausedSession = false
         updateLiveActivity()
+        #if DEBUG && targetEnvironment(simulator)
+        if wasBackground && ProcessInfo.processInfo.arguments.contains("--verify-handoff") { finishLifecycleProbe() }
+        #endif
     }
 
     private func runCamera(reset: Bool) {
@@ -816,34 +821,34 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let distStart = length(globalPosition)
         let residual1s = length(nav.residual)
         let point = TrackingPoint(
-            id: pointCounter, 
+            id: pointCounter,
             timestamp: wall.timeIntervalSince1970,
-            source: source, 
-            x: globalPosition.x, y: globalPosition.y, z: globalPosition.z, 
-            speed: speedMag, 
-            heading: heading, 
-            stepDisplacement: stepDisp, 
-            headingChange: hdgChange, 
-            distanceFromStart: distStart, 
-            bearingFromStart: bearingStart, 
-            cumulativeError: errorEstimate, 
-            instantaneousError: secondError, 
-            residual: residual1s, 
-            accResidual: nav.accelerationResidual, 
-            isZUPTActive: nav.stopped, 
-            slamConfidence: confidence, 
+            source: source,
+            x: globalPosition.x, y: globalPosition.y, z: globalPosition.z,
+            speed: speedMag,
+            heading: heading,
+            stepDisplacement: stepDisp,
+            headingChange: hdgChange,
+            distanceFromStart: distStart,
+            bearingFromStart: bearingStart,
+            cumulativeError: errorEstimate,
+            instantaneousError: secondError,
+            residual: residual1s,
+            accResidual: nav.accelerationResidual,
+            isZUPTActive: nav.stopped,
+            slamConfidence: confidence,
             recoveredDistance: recoveredDistance>0 ? recoveredDistance : nil,
             gapSeconds: gap > 0 ? gap : nil,
             resX: nav.residual.x,
             resY: nav.residual.y,
-            latitude: settings.recordGNSS ? currentGNSS?.coordinate.latitude : nil, 
-            longitude: settings.recordGNSS ? currentGNSS?.coordinate.longitude : nil, 
-            gnssAccuracy: settings.recordGNSS ? currentGNSS?.horizontalAccuracy : nil, 
-            gnssAltitude: settings.recordGNSS ? currentGNSS?.altitude : nil, 
-            barometerAltitude: settings.recordBarometer ? currentBaroAlt : nil, 
-            acceleration: settings.recordAcceleration ? accDevice : nil, 
-            rotationRate: settings.recordAcceleration ? gyroDevice : nil, 
-            bleDevices: time-lastSave > 1 || Int(time) != Int(lastSave.isFinite ? lastSave : 0) ? bleScanner.currentDevices : nil
+            latitude: settings.recordGNSS ? currentGNSS?.coordinate.latitude : nil,
+            longitude: settings.recordGNSS ? currentGNSS?.coordinate.longitude : nil,
+            gnssAccuracy: settings.recordGNSS ? currentGNSS?.horizontalAccuracy : nil,
+            gnssAltitude: settings.recordGNSS ? currentGNSS?.altitude : nil,
+            barometerAltitude: settings.recordBarometer ? currentBaroAlt : nil,
+            acceleration: settings.recordAcceleration ? accDevice : nil,
+            rotationRate: settings.recordAcceleration ? gyroDevice : nil,
+            bleDevices: time-lastSave > 1 || Int(time) != Int(lastSave.isFinite ? lastSave : 0) ? bleScanner?.currentDevices : nil
         )
         if save {
             recoveredDistance = 0
@@ -971,3 +976,43 @@ private struct SamplingPolicy {
     let zuptGyroThreshold = AppSettings.shared.zuptGyroThreshold
     let zuptThreshold = AppSettings.shared.zuptThreshold
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private extension SensorFusionEngine {
+    func replayMotion(at time: Double) {
+        sample(MotionSample(timestamp:time, heading:359, yaw:0, magnetic:true,
+                            rotation:simd_quatd(angle:0,axis:Vector(0,0,1)),
+                            device:.zero,gyro:.zero,gravity:Vector(0,0,-1),
+                            earth:.zero,globalGyro:.zero,specificForce:Vector(0,0,9.80665),
+                            bodyForce:Vector(0,0,9.80665)))
+    }
+
+    func startLifecycleProbe() {
+        started = ProcessInfo.processInfo.systemUptime-1
+        sessionClock = SessionClock(uptime:started,wall:Date()-1)
+        let meta = SessionMetadata(startTime:Date()-1,recordingMode:"probe",timeInterval:0,spaceInterval:0,
+                                   initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
+        writer = SessionWriter(meta,format:.json)
+        Diagnostics.shared.begin(epoch)
+        isRecording = true
+        replayMotion(at:started)
+        for i in 1...100 {
+            let t = started+Double(i)/100
+            if i%2==0 { nav.observe(Vector(Double(i)/100,0,0),time:t,rejectJumps:true) }
+            replayMotion(at:t)
+        }
+        precondition(nav.usedVisual && nav.distance>0.95 && nav.distance<1.01)
+        try! Data("ready".utf8).write(to:URL.documentsDirectory.appendingPathComponent("probe.ready"))
+    }
+
+    func finishLifecycleProbe() {
+        precondition(isRecording && !nav.usedVisual && !backgroundMode)
+        let t = ProcessInfo.processInfo.systemUptime
+        let distance = nav.distance
+        replayMotion(at:t)
+        for i in 1...20 { replayMotion(at:t+Double(i)/100) }
+        precondition(headingFilter.degrees==359 && nav.distance==distance && lastGap>=t)
+        stopRecording()
+    }
+}
+#endif
