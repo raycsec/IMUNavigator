@@ -62,6 +62,8 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Shared/INSActivityAttributes.swift,
+				Shared/NavigationReadout.swift,
+				Shared/ActivityViews.swift,
 			);
 			target = 5706CC022FCB3ECA0087FFA0 /* INSLiveActivityExtension */;
 		};

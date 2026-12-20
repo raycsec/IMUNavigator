@@ -25,6 +25,7 @@ struct InspectorSlider: View {
     let step: Double
     let digits: Int
     var unit = ""
+    var identifier: String? = nil
     var preview: ((Double?) -> Void)? = nil
     var editingChanged: (Bool) -> Void = { _ in }
     @State private var draft: Double?
@@ -48,7 +49,7 @@ struct InspectorSlider: View {
                     editingChanged(true)
                 } else { finish() }
             })
-            .accessibilityLabel(title).accessibilityValue(text)
+            .accessibilityLabel(title).accessibilityValue(text).accessibilityIdentifier(identifier ?? title)
         }
         .padding(.vertical,4)
         .onChange(of:draft) { _,newValue in
@@ -136,8 +137,8 @@ private struct SettingsFormContent: View, Equatable {
                             preference("融合与校正","视觉跟踪、零速与漂移","slider.horizontal.3")
                         }
                         Divider().padding(.leading,46)
-                        NavigationLink { DisplaySettings() } label: {
-                            preference("轨迹显示","平面方向与诊断曲线","chart.xyaxis.line")
+                        NavigationLink { DisplaySettings(engine:engine) } label: {
+                            preference("显示与实时活动","方向、图表与灵动岛","chart.xyaxis.line")
                         }
                         Divider().padding(.leading,46)
                         NavigationLink { HardwareSettings() } label: {
@@ -193,7 +194,7 @@ private struct SettingsFormContent: View, Equatable {
                 }.disabled(recording)
                 Button { alignment = true } label: {
                     Label("空间对齐",systemImage:"rotate.3d").frame(maxWidth:.infinity)
-                }
+                }.accessibilityIdentifier("settings.alignment")
             }.font(.subheadline.weight(.medium)).buttonStyle(.glass).controlSize(.regular)
             if recording {
                 Text("停止记录后可进行零偏校准。").font(.caption).foregroundStyle(.secondary)
@@ -347,6 +348,8 @@ private struct RecordingSettings: View {
 }
 
 private struct DisplaySettings: View {
+    let engine: SensorFusionEngine
+    @AppStorage("liveNavigationEnabled") private var liveEnabled = true
     @AppStorage("showDepthInset") private var depth = true
     @AppStorage("autoRotateCanvas") private var rotate = true
     @AppStorage("showAltitudeChart") private var altitude = true
@@ -356,6 +359,12 @@ private struct DisplaySettings: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"livephoto") }
+                    .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
+            } footer: {
+                Text("紧凑视图显示方向与距离。展开查看状态、速度和高度，回溯时优先显示下一个目标。")
+            }
             Section {
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube.transparent") }
             } header: { Text("相机预览") } footer: {
@@ -375,7 +384,7 @@ private struct DisplaySettings: View {
                 }
                 Toggle(isOn:$residual) { Label("传感器残差",systemImage:"waveform.path.ecg") }
             }
-        }.inspectorStyle().navigationTitle("图表与方向").navigationBarTitleDisplayMode(.inline)
+        }.inspectorStyle().navigationTitle("显示与实时活动").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -486,6 +495,11 @@ private struct SponsorView: View {
             busy = true
             Task {
                 defer { busy = false }
+                let permission = await PHPhotoLibrary.requestAuthorization(for:.addOnly)
+                guard permission == .authorized || permission == .limited else {
+                    status = "请在系统设置中允许添加照片"
+                    return
+                }
                 do {
                     try await PHPhotoLibrary.shared().performChanges {
                         PHAssetChangeRequest.creationRequestForAsset(from:image)

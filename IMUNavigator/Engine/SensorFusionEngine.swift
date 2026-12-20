@@ -435,6 +435,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         beginSteps(from:Date())
         if returning { restoreCamera() }
         else { switchNavMode(to:s.coreNavMode) }
+        activityStart = Date()
+        activeEngine = "INS"
+        motionStateStr = "Initializing"
         startLiveActivity()
     }
 
@@ -533,7 +536,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         pedometer.stopUpdates()
         bleScanner?.stopScanning()
         stopLiveActivity()
-        liveActivity = nil
         statusText = "Stopped"
         currentSpeed = 0
         activeEngine = "Stopped"
@@ -1070,50 +1072,76 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             renderBounds.maxZ = max(renderBounds.maxZ,point.z)
         }
         report(data,source:source)
-        if time-lastLive >= 5 {
+        if time-lastLive >= 0.5 {
             lastLive = time
             memorySizeText = "\(renderPoints.count) pts"
-            updateLiveActivity()
+            updateLiveActivity(force:false)
         }
     }
     private var activityStart = Date()
     private var activityUpdate: Task<Void,Never>?
 
-    private func content(ended: Bool = false) -> ActivityContent<INSActivityAttributes.ContentState> {
-        let state = INSActivityAttributes.ContentState(
-            distance:nav.distance,speed:ended ? 0 : nav.reportedSpeed,
-            statusText:ended ? "Completed" : statusText,
-            activeEngine:ended ? "INS" : activeEngine,motionState:motionStateStr,
-            isZUPT:ended || nav.stopped,heading:headingFilter.degrees ?? 0,
-            started:activityStart,gap:!ended && nav.last-lastGap<8)
-        return ActivityContent(state:state,staleDate:ended ? nil : Date().addingTimeInterval(25))
+    private var cadence = ActivityCadence()
+
+    private func activityPhase(ended: Bool) -> NavigationReadout.Phase {
+        if archiveError != nil { return .storage }
+        if ended { return .ended }
+        if !nav.last.isFinite { return .starting }
+        if nav.last-lastGap<3 { return .interrupted }
+        if localization.searching { return .searching }
+        if transit || nav.isRiding { return .riding }
+        if confidence=="晃动" { return .shaking }
+        if cameraActive && !bridge.ready { return .matching }
+        if nav.stopped { return .still }
+        return nav.usedVisual ? .fusion : .inertial
+    }
+
+    private func activitySnapshot(ended: Bool = false) -> NavigationReadout {
+        let phase = activityPhase(ended:ended)
+        let ready = phase != .starting && phase != .interrupted && phase != .searching
+        let local = ready ? headingFilter.degrees : nil
+        let heading = local.map { NavigationReadout.normalized($0+(geoReference?.sessionYaw ?? 0)*180 / .pi) }
+        let delta = ready ? localization.target.map { $0-nav.position } : nil
+        let leg = NavigationReadout.Leg(delta:delta,localHeading:local)
+        let engine = activeEngine == "Pure_IMU" ? "INS" : activeEngine
+        return NavigationReadout(phase:phase,started:activityStart,background:backgroundMode,distance:nav.distance,
+            speed:ended ? 0 : nav.reportedSpeed,height:nav.position.z,heading:heading,leg:leg,
+            transit:transit || nav.isRiding,source:engine)
+    }
+
+    func setActivityEnabled(_ enabled: Bool) {
+        if enabled && isRecording { startLiveActivity() }
+        else if !enabled { stopLiveActivity() }
     }
 
     private func startLiveActivity() {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        activityStart = Date()
-        activeEngine = "INS"
-        motionStateStr = "Initializing"
+        guard liveActivity == nil, ActivityAuthorizationInfo().areActivitiesEnabled,
+              UserDefaults.standard.object(forKey:"liveNavigationEnabled") as? Bool ?? true else { return }
+        cadence = ActivityCadence()
+        let payload = ActivityContent(state:activitySnapshot(),staleDate:Date().addingTimeInterval(18))
         do {
-            liveActivity = try Activity.request(attributes:INSActivityAttributes(sessionName:"Raysec"),content:content(),pushType:nil)
+            liveActivity = try Activity.request(attributes:INSActivityAttributes(sessionName:"Raysec"),content:payload,pushType:nil)
         } catch { AppLogger.shared.log(error.localizedDescription,level:.warning) }
     }
 
-    private func updateLiveActivity() {
+    private func updateLiveActivity(force: Bool = true) {
         guard let activity = liveActivity else { return }
-        let snapshot = content()
+        let state = activitySnapshot()
+        guard cadence.accept(state,at:ProcessInfo.processInfo.systemUptime,force:force) else { return }
+        let payload = ActivityContent(state:state,staleDate:Date().addingTimeInterval(18))
         activityUpdate?.cancel()
         activityUpdate = Task {
             guard !Task.isCancelled else { return }
-            await activity.update(snapshot)
+            await activity.update(payload)
         }
     }
 
     private func stopLiveActivity() {
         activityUpdate?.cancel()
         guard let activity = liveActivity else { return }
-        let snapshot = content(ended:true)
-        Task { await activity.end(snapshot,dismissalPolicy:.immediate) }
+        liveActivity = nil
+        let payload = ActivityContent(state:activitySnapshot(ended:true),staleDate:nil)
+        Task { await activity.end(payload,dismissalPolicy:.immediate) }
     }
 }
 

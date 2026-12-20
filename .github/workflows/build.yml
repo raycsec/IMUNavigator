@@ -36,6 +36,8 @@ jobs:
           /tmp/plot
           swiftc -Onone IMUNavigator/Views/RouteMesh.swift Tests/RouteMeshCheck.swift -o /tmp/mesh
           /tmp/mesh
+          swiftc -Onone IMUNavigator/Shared/NavigationReadout.swift Tests/ActivityCheck.swift -o /tmp/live
+          /tmp/live
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/RouteRecovery.swift Tests/RouteCheck.swift -o /tmp/route
           /tmp/route
           sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
@@ -70,7 +72,7 @@ jobs:
           echo "PASS SF Symbols and brand asset"
           xcrun simctl io "$id" screenshot startup.png
           dir=$(dirname "$report")
-          for scene in 2d settings history depth; do
+          for scene in 2d settings history activity depth; do
             args=("--preview-$scene")
             if [[ "$scene" == 2d || "$scene" == depth ]]; then args+=(--preview-route); fi
             rm -f "$dir/depth.ready" "$dir/depth.error"
@@ -89,6 +91,7 @@ jobs:
             xcrun simctl io "$id" screenshot "$scene.png"
           done
           bash Tools/simulator_handoff.sh "$id"
+          echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: simulator
@@ -97,7 +100,11 @@ jobs:
             2d.png
             settings.png
             history.png
+            activity.png
             depth.png
+      - name: Slider interaction under sensor load
+        timeout-minutes: 8
+        run: bash Tools/ui_test.sh "$SIMULATOR_ID"
       - name: Verify and package unsigned IPA
         id: package
         run: |

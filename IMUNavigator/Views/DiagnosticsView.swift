@@ -1,46 +1,80 @@
 import SwiftUI
-import CoreMotion
 
 struct DiagnosticsView: View {
     @AppStorage("diagnosticDays") private var days = 7
     @AppStorage("diagnosticMB") private var megabytes = 24
     @AppStorage("diagnosticDetail") private var detailed = true
-    @State private var summary = ""
+    @State private var summary = "统计中…"
     @State private var preparing = false
     @State private var share: LogBundle?
     @State private var confirm = false
     @State private var message = ""
     private let log = Diagnostics.shared
+    @State private var clearing = false
+
     var body: some View {
         Form {
             Section {
-                LabeledContent { Text(summary) } label: { Label("已使用",systemImage:"internaldrive") }
+                VStack(alignment:.leading,spacing:10) {
+                    Label("本机日志",systemImage:"internaldrive").foregroundStyle(.mint).font(.subheadline.weight(.medium))
+                    Text(summary).font(.title3.weight(.semibold)).monospacedDigit()
+                    HStack {
+                        Text("JSON Lines").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Label("ZIP 归档",systemImage:"archivebox").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical,6)
+                Button { export(false) } label: {
+                    Label("导出最近一次记录",systemImage:"square.and.arrow.up")
+                        .frame(maxWidth:.infinity)
+                }.buttonStyle(.glassProminent)
+                Button { export(true) } label: {
+                    Label("导出全部日志",systemImage:"archivebox")
+                        .frame(maxWidth:.infinity)
+                }.buttonStyle(.glass)
+                if preparing { ProgressView("正在打包…") }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.orange) }
+            } footer: {
+                Text("包含运动、速度、方向、精度与异常事件。排除经纬度、蓝牙标识、相机画面和世界地图。")
+            }
+            Section {
+                Toggle(isOn:$detailed) { Label("详细诊断",systemImage:"waveform.path.ecg") }
                 Picker(selection:$days) {
                     ForEach([1,3,7,14,30],id:\.self) { Text("\($0) 天").tag($0) }
-                } label: { Label("自动清理",systemImage:"calendar") }
+                } label: { Label("保留时间",systemImage:"calendar") }
                 Picker(selection:$megabytes) {
                     ForEach([8,24,64],id:\.self) { Text("\($0) MiB").tag($0) }
                 } label: { Label("容量上限",systemImage:"externaldrive") }
-                Toggle(isOn:$detailed) { Label("详细传感器与模型诊断",systemImage:"waveform.path.ecg") }
-            } footer: {
-                Text("按时间和总容量清理最旧的日志分片。详细模式每秒记录两次，切换时提高采样频率。轨迹文件单独管理。")
+            } header: { Text("采集与保留") } footer: {
+                Text("详细模式每秒记录两次传感器与模型状态，前后台切换时增加采样。超过保留时间或容量上限时自动清理最旧分片。")
             }
             Section {
-                Button { export(false) } label: { Label("导出最近一次记录的日志",systemImage:"square.and.arrow.up") }
-                Button { export(true) } label: { Label("导出全部保留日志",systemImage:"archivebox") }
-                if preparing { ProgressView("打包中…") }
-                if !message.isEmpty { Text(message).foregroundStyle(.orange) }
-            } header: { Text("ZIP · JSON Lines") } footer: {
-                Text("包含时间、运动状态、速度、方向、精度估计与异常事件。排除经纬度、蓝牙标识、相机画面和世界地图。")
-            }.disabled(preparing)
-            Button(role:.destructive) { confirm = true } label: { Label("清除诊断日志",systemImage:"trash") }
+                Button(role:.destructive) { confirm = true } label: {
+                    Label("清除诊断日志",systemImage:"trash")
+                }
+            } footer: { Text("清除日志不会删除已保存的轨迹。") }
         }
-        .navigationTitle("诊断日志")
-        .task(id:"\(days)-\(megabytes)") { summary = await log.summary() }
-        .confirmationDialog("清除保留的诊断日志？轨迹不受影响。",isPresented:$confirm) {
-            Button("清除",role:.destructive) { Task { summary = await log.summary(clear:true) } }
+        .inspectorStyle().disabled(preparing || clearing)
+        .navigationTitle("诊断日志").navigationBarTitleDisplayMode(.inline)
+        .task(id:"\(days)-\(megabytes)") { await updateSummary() }
+        .refreshable { await updateSummary() }
+        .confirmationDialog("清除保留的诊断日志？",isPresented:$confirm,titleVisibility:.visible) {
+            Button("清除",role:.destructive) {
+                clearing = true
+                Task {
+                    summary = await log.summary(clear:true)
+                    message = ""
+                    clearing = false
+                }
+            }
+            Button("取消",role:.cancel) {}
         }
         .sheet(item:$share) { item in LogShare(url:item.url) }
+    }
+
+    private func updateSummary() async {
+        let result = await log.summary()
+        if !Task.isCancelled { summary = result }
     }
 
     private func export(_ all: Bool) {

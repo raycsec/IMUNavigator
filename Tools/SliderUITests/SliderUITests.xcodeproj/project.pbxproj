@@ -1,0 +1,114 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        120000000000000000000001 = {
+            isa = PBXProject;
+            attributes = { LastUpgradeCheck = 2600; };
+            buildConfigurationList = 120000000000000000000008;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = 120000000000000000000002;
+            productRefGroup = 120000000000000000000003;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (120000000000000000000004);
+        };
+        120000000000000000000002 = {
+            isa = PBXGroup;
+            children = (120000000000000000000005, 120000000000000000000003);
+            sourceTree = "<group>";
+        };
+        120000000000000000000003 = {
+            isa = PBXGroup;
+            children = (120000000000000000000006);
+            name = Products;
+            sourceTree = "<group>";
+        };
+        120000000000000000000004 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 120000000000000000000009;
+            buildPhases = (12000000000000000000000A,12000000000000000000000B,12000000000000000000000C);
+            buildRules = ();
+            dependencies = ();
+            name = SliderUITests;
+            productName = SliderUITests;
+            productReference = 120000000000000000000006;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        120000000000000000000005 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = SliderUITests.swift;
+            sourceTree = "<group>";
+        };
+        120000000000000000000006 = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.cfbundle;
+            path = SliderUITests.xctest;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        120000000000000000000007 = {
+            isa = PBXBuildFile;
+            fileRef = 120000000000000000000005;
+        };
+        120000000000000000000008 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (12000000000000000000000D);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Debug;
+        };
+        120000000000000000000009 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (12000000000000000000000E);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Debug;
+        };
+        12000000000000000000000A = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (120000000000000000000007);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        12000000000000000000000B = {
+            isa = PBXFrameworksBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        12000000000000000000000C = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        12000000000000000000000D = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CLANG_ENABLE_MODULES = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+                ONLY_ACTIVE_ARCH = YES;
+                SDKROOT = iphonesimulator;
+                SUPPORTED_PLATFORMS = iphonesimulator;
+                SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+                SWIFT_VERSION = 5.0;
+            };
+            name = Debug;
+        };
+        12000000000000000000000E = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                GENERATE_INFOPLIST_FILE = YES;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+                PRODUCT_BUNDLE_IDENTIFIER = com.raysec.SliderUITests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+            name = Debug;
+        };
+    };
+    rootObject = 120000000000000000000001;
+}

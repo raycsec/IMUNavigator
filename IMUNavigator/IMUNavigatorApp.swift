@@ -18,7 +18,15 @@ struct IMUNavigatorApp: App {
 
     var body: some Scene { 
         WindowGroup { 
-            MainView().environmentObject(engine).preferredColorScheme(.dark) 
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--preview-activity") {
+                ActivityGallery().preferredColorScheme(.dark)
+            } else {
+                MainView().environmentObject(engine).preferredColorScheme(.dark)
+            }
+            #else
+            MainView().environmentObject(engine).preferredColorScheme(.dark)
+            #endif
         } 
     }
 }

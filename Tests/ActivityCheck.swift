@@ -1,0 +1,27 @@
+import Foundation
+
+@main struct ActivityCheck {
+    static func main() throws {
+        typealias Snapshot = NavigationReadout
+        func make(_ angle:Double, _ next:SIMD3<Double>? = nil, _ background:Bool = false) -> Snapshot {
+            Snapshot(phase:.fusion,started:.distantPast,background:background,distance:250.6,speed:1.5,
+                     height:5,heading:angle,leg:Snapshot.Leg(delta:next,localHeading:angle),transit:false,source:"VIO")
+        }
+        let north = make(359.9), east = make(90), south = make(180)
+        precondition(north.cardinal=="北" && north.degrees=="0°" && east.cardinal=="东" && south.cardinal=="南")
+        let right = make(350,SIMD3(2,2,2)), left = make(90,SIMD3(0,3,4))
+        precondition(right.leg?.instruction=="右转 55°" && left.leg?.instruction=="左转 90°")
+        precondition(left.leg?.distance==5 && make(0,SIMD3(0,0,-2)).leg?.instruction=="向下")
+        var throttle = ActivityCadence()
+        precondition(throttle.accept(north,at:0))
+        precondition(!throttle.accept(make(2),at:1.2))
+        precondition(throttle.accept(east,at:1.3))
+        precondition(!throttle.accept(left,at:1.4))
+        precondition(throttle.accept(left,at:2.4))
+        precondition(throttle.accept(make(90,nil,true),at:2.5,force:true))
+        let bytes = try JSONEncoder().encode(left)
+        let decoded = try JSONDecoder().decode(Snapshot.self,from:bytes)
+        precondition(bytes.count<1024 && left==decoded)
+        print("PASS live activity state, cardinal, return legs, height and update cadence")
+    }
+}
