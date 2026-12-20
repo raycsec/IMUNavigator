@@ -92,9 +92,8 @@ nonisolated struct RouteMesh: Sendable {
         let lowest = Float((low.z-center.z)*scale)
         let light = normalize(Position(0.25,0.94,0.44))
         var normal = Position(0,1,0)
-        let cyan = Position(0.72,0.86,0.95)
-        let blue = Position(0.34,0.57,0.88)
-        let violet = Position(0.97,0.73,0.50)
+        let baseColor = Position(0.43,0.61,0.73)
+        let topColor = Position(0.90,0.95,0.98)
         for (i,p) in points.enumerated() {
             let previous = points[max(0,i-1)]
             let next = points[min(points.count-1,i+1)]
@@ -110,11 +109,8 @@ nonisolated struct RouteMesh: Sendable {
             }
             let side = cross(tangent,normal)
             let height = min(1,max(0,(p.y-lowest)/range))
-            let progress = Float(i)/Float(points.count-1)
-            let blend = min(1,height*0.8+progress*0.2)
-            let tint: Position
-            if blend<0.5 { tint = blue+(cyan-blue)*(blend*2) }
-            else { tint = cyan+(violet-cyan)*(blend*2-1) }
+            let blend: Float = high.z-low.z<0.05 ? 0.33 : height
+            let tint = baseColor+(topColor-baseColor)*blend
             for (j,r) in rings.enumerated() {
                 let direction = normal*r.x+side*r.y
                 let intensity = max(0,dot(light,direction))

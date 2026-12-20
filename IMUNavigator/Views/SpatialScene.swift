@@ -237,11 +237,11 @@ struct SpatialScene: UIViewRepresentable {
             let size: CGFloat = inset ? 1.9 : 1
             grid.addChildNode(gridLayer(major:false))
             grid.addChildNode(gridLayer(major:true))
-            layer(SCNSphere(radius:0.02*size),color:.systemOrange,on:start)
+            layer(SCNSphere(radius:0.02*size),color:UIColor(Color.raySelection),on:start)
             layer(SCNSphere(radius:0.023*size),color:.white,on:finish)
             layer(SCNSphere(radius:0.041*size),color:UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).withAlphaComponent(0.27),on:halo)
             layer(SCNTorus(ringRadius:0.041*size,pipeRadius:0.003*size),color:UIColor(red:0.725,green:0.851,blue:0.91,alpha:1),on:foot)
-            layer(SCNTorus(ringRadius:0.044*size,pipeRadius:0.007*size),color:.systemOrange,on:waypoint)
+            layer(SCNTorus(ringRadius:0.044*size,pipeRadius:0.007*size),color:UIColor(Color.rayWarm),on:waypoint)
             waypoint.isHidden = true
             start.isHidden = true
             grid.position.y = -0.09
@@ -256,7 +256,7 @@ struct SpatialScene: UIViewRepresentable {
             view.allowsCameraControl = true
             view.defaultCameraController.target = SCNVector3Zero
             view.defaultCameraController.interactionMode = .orbitTurntable
-            view.accessibilityLabel = L("三维轨迹，橙色起点，白色当前位置")
+            view.accessibilityLabel = L("三维轨迹，蓝灰色起点，白色当前位置")
         }
 
         func fit(_ size: CGSize) {

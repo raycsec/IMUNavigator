@@ -95,16 +95,15 @@ private struct ArchiveList: View, Equatable {
         ScrollView {
             VStack(spacing:24) {
                 Image(systemName:recording ? "record.circle" : "map.fill")
-                    .font(.system(size:42,weight:.light)).symbolRenderingMode(.monochrome).foregroundStyle(Color.rayAccent)
-                    .frame(width:96,height:96).glassEffect(.regular.tint(Color.rayCard.opacity(0.74)),in:.circle)
+                    .font(.system(size:34,weight:.regular)).symbolRenderingMode(.monochrome).foregroundStyle(Color.rayAccent)
                     .accessibilityHidden(true)
                 Text(L(recording ? "正在记录" : finishing.isEmpty ? "暂无轨迹" : "正在保存"))
                     .font(.title2.bold())
                 if let onNavigate {
                     Button(action:onNavigate) {
                         Label(L(recording ? "返回导航" : "前往导航"),systemImage:"location.fill")
-                            .padding(.horizontal,16).fontWeight(.semibold).foregroundStyle(Color.rayInk)
-                    }.rayPrimary().controlSize(.large)
+                            .padding(.horizontal,10).frame(minHeight:30).fontWeight(.medium)
+                    }.raySecondary().controlSize(.regular)
                 }
             }.padding(.horizontal,20).padding(.vertical,58).frame(maxWidth:.infinity)
         }.refreshable { await load() }
@@ -456,7 +455,7 @@ private struct HistoryPointInspector: View {
                 }
                 if let seconds = point.gapSeconds {
                     Label(LF("传感器断档 %.2f s",seconds),systemImage:"clock")
-                        .foregroundStyle(Color(red:0.92,green:0.74,blue:0.55))
+                        .foregroundStyle(Color.rayWarm)
                 }
                 InstrumentCard(title:"运动状态",icon:"location.north.line") {
                     LabeledContent("定位来源",value:point.source.rawValue)
@@ -512,10 +511,14 @@ struct NavigationCharts: View {
             if errorChart {
                 InstrumentCard(title:mode == .cumulative ? "累计位置不确定度 · m" : "近一秒位置不确定度 · m",
                                icon:"chart.xyaxis.line") {
+                    let seconds = L("秒")
+                    let estimate = L("误差估计")
                     Chart(points) { point in
                         let value = mode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
-                        AreaMark(x:.value(L("秒"),point.timestamp-first),y:.value(L("误差估计"),value))
-                            .foregroundStyle(Color(red:0.92,green:0.74,blue:0.55).opacity(0.35))
+                        AreaMark(x:.value(seconds,point.timestamp-first),y:.value(estimate,value))
+                            .foregroundStyle(Color.rayAccent.opacity(0.18))
+                        LineMark(x:.value(seconds,point.timestamp-first),y:.value(estimate,value))
+                            .foregroundStyle(Color.rayAccent)
                     }.chartXAxisLabel(L("秒")).frame(height:140)
                 }
             }
@@ -531,7 +534,7 @@ struct NavigationCharts: View {
                         Chart(points) { point in
                             if let a = point.accResidual {
                                 LineMark(x:.value(L("秒"),point.timestamp-first),y:.value(L("加速度残差"),a))
-                                    .foregroundStyle(Color(red:0.92,green:0.74,blue:0.55))
+                                    .foregroundStyle(Color.rayAccent)
                             }
                         }.chartXAxisLabel(L("秒")).frame(height:112)
                     }

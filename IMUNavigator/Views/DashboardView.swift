@@ -67,7 +67,10 @@ private struct NavigationWorkspace: View, Equatable {
         ZStack {
             Color.rayBackground.ignoresSafeArea()
             if visible {
-                if vertical == .compact {
+                if !recording && !hasPath {
+                    DepartureView(engine:engine,map:engine.localization,display:$display,
+                                  controls:$showControls,details:$showDetails,start:begin)
+                } else if vertical == .compact {
                     HStack(spacing:16) {
                         if displayActive { stage } else { Spacer() }
                         VStack(spacing:8) {
@@ -156,6 +159,13 @@ private struct NavigationWorkspace: View, Equatable {
 
     private var guidance: some View { RouteGuidance(engine:engine,map:engine.localization,display:display) }
 
+    private func begin() {
+        guard engine.hasMotion else { sensorAlert = true; return }
+        if mode == .pureIMU && display == .camera { display = .orbit }
+        if mode == .pureIMU && !AppSettings.shared.hasDoneRuntimeCalibration { calibrate = true }
+        else { engine.startRecording() }
+    }
+
     private var actions: some View {
         HStack(spacing:12) {
             Picker("视图",selection:$display) {
@@ -163,20 +173,14 @@ private struct NavigationWorkspace: View, Equatable {
                 Image(systemName:"cube").tag(Display.orbit).accessibilityLabel("三维轨迹")
                 Image(systemName:"square.grid.2x2").tag(Display.plane).accessibilityLabel("平面轨迹")
                 if showMap { Image(systemName:"map").tag(Display.map).accessibilityLabel("地理轨迹") }
-            }.pickerStyle(.segmented).padding(7).glassEffect()
+            }.pickerStyle(.segmented).padding(.vertical,6)
             Button {
-                if recording { engine.stopRecording() }
-                else if !engine.hasMotion { sensorAlert = true }
-                else {
-                    if mode == .pureIMU && display == .camera { display = .orbit }
-                    if mode == .pureIMU && !AppSettings.shared.hasDoneRuntimeCalibration { calibrate = true }
-                    else { engine.startRecording() }
-                }
+                if recording { engine.stopRecording() } else { begin() }
             } label: {
-                Label(L(recording ? "停止" : "开始"),systemImage:recording ? "stop.fill" : "record.circle")
+                Label(L(recording ? "停止" : "开始"),systemImage:recording ? "stop.fill" : "location.fill")
                     .font(.headline).lineLimit(1).minimumScaleFactor(0.8).frame(minWidth:78,minHeight:36)
-                    .foregroundStyle(recording ? Color.white : Color.rayInk)
-            }.buttonStyle(.glassProminent).tint(recording ? Color.rayStop : Color.rayAction)
+                    .foregroundStyle(recording ? Color.rayStop : Color.rayInk)
+            }.buttonStyle(.glassProminent).tint(recording ? Color.rayInset : Color.rayAction)
         }
     }
 }
@@ -205,18 +209,16 @@ private struct SignalStatus: View {
     }
     var body: some View {
         let _ = engine.presentation.signal
-        HStack(spacing:9) {
-            Image(systemName:engine.isRecording ? "record.circle.fill" : "location.fill")
-                .foregroundStyle(Color.rayAccent)
-            Text(L(label)).font(.subheadline.bold())
+        HStack(spacing:8) {
+            Text(L(label)).font(.title2.bold()).foregroundStyle(.white)
+            Image(systemName:"chevron.down").font(.caption.bold()).foregroundStyle(Color.rayMuted)
             let hz = engine.debugState.imuFPS
             if hz>0 {
-                Text("\(Int(hz.rounded())) Hz").font(.caption.bold()).monospacedDigit()
-                    .foregroundStyle(hz>=30 ? Color.rayAccent : .orange)
+                Text("\(Int(hz.rounded())) Hz").font(.caption.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(hz>=30 ? Color.rayMuted : Color.rayWarm)
             }
-            Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(Color.rayAccent)
-        }.lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,12).frame(height:44)
-            .contentShape(Capsule()).glassEffect(.regular.interactive())
+        }.lineLimit(1).minimumScaleFactor(0.68).frame(minHeight:44)
+            .contentShape(Rectangle())
     }
 }
 
@@ -224,11 +226,11 @@ private struct Readings: View {
     let engine: SensorFusionEngine
     private func value(_ title: String,_ reading: Double?,_ unit: String, estimated: Bool = false) -> some View {
         VStack(alignment:.leading,spacing:5) {
-            Text(L(title)).foregroundStyle(.white.opacity(0.72)).font(.caption.weight(.medium))
+            Text(L(title)).foregroundStyle(Color.rayMuted).font(.subheadline)
             HStack(alignment:.firstTextBaseline,spacing:4) {
                 Text(reading.map { (estimated ? "≈" : "")+String(format:"%.1f",$0) } ?? "—")
-                    .font(.system(.title2,design:.rounded,weight:.semibold)).monospacedDigit()
-                Text(unit).font(.caption2.weight(.medium)).foregroundStyle(Color.rayAccent)
+                    .font(.title2.weight(.semibold)).monospacedDigit()
+                Text(unit).font(.caption).foregroundStyle(Color.rayMuted)
             }
         }.lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth:.infinity,alignment:.leading)
             .accessibilityElement(children:.combine)
@@ -246,7 +248,7 @@ private struct Readings: View {
             }
             value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m",estimated:engine.heightUncertain)
         }.padding(.horizontal,17).padding(.vertical,15)
-            .glassEffect(.regular.tint(Color.rayCard.opacity(0.74)).interactive(),in:.rect(cornerRadius:24))
+            .rayPanel(22)
             .contentShape(.rect(cornerRadius:24))
     }
 }
@@ -256,9 +258,9 @@ private struct ReturnControl: View {
     @ObservedObject var map: Relocalization
     var body: some View {
         Button { engine.toggleBacktrack() } label: {
-            Image(systemName:map.returning ? "stop.circle" : "arrow.uturn.left")
+            Image(systemName:map.returning ? "arrow.uturn.left.circle.fill" : "arrow.uturn.left")
                 .fontWeight(.semibold).frame(width:24,height:32).foregroundStyle(Color.rayInk)
-        }.buttonStyle(.glassProminent).tint(map.returning ? Color.rayWarm : Color.rayAction)
+        }.buttonStyle(.glassProminent).tint(map.returning ? Color.raySelection : Color.rayInset)
             .disabled(map.busy || map.searching || engine.waitingForEndpoint)
             .accessibilityLabel(L(map.returning ? "结束回溯" : "原路返回"))
             .accessibilityIdentifier(map.returning ? "navigation.retrace.active" : "navigation.retrace.start")
@@ -358,7 +360,7 @@ private struct NavigationStage: View {
                             .equatable()
                     } else if cameraMode && !previewDepth {
                         CameraFeed(session:engine.arSession,engine:engine,revision:revision)
-                    } else if hasPath || engine.isRecording {
+                    } else {
                         if display == .plane {
                             TrajectoryCanvas(points:engine.renderPoints,bounds:engine.renderBounds,
                                              previous:engine.priorTrace,heading:engine.currentPoint?.heading,
@@ -371,8 +373,6 @@ private struct NavigationStage: View {
                                     }
                                 }
                         }
-                    } else {
-                        StartGuide(engine:engine,map:engine.localization,display:display)
                     }
                 }.frame(width:geo.size.width,height:geo.size.height)
                 if cameraMode && !movingVehicle {
@@ -409,7 +409,7 @@ private struct OrbitLegend: View {
     var body: some View {
         let heading = NavigationReadout.normalized(point.heading+north*180 / .pi)
         HStack(spacing:7) {
-            Image(systemName:"flag.fill").foregroundStyle(.orange)
+            Image(systemName:"flag.fill").foregroundStyle(Color.rayAccent)
             Text("距起点")
             Text(NavigationReadout.range(point.distanceFromStart)).foregroundStyle(.white)
             Spacer(minLength:8)
@@ -422,26 +422,80 @@ private struct OrbitLegend: View {
     }
 }
 
-private struct StartGuide: View {
+private struct DepartureView: View {
     let engine: SensorFusionEngine
     @ObservedObject var map: Relocalization
-    let display: Display
+    @Binding var display: Display
+    @Binding var controls: Bool
+    @Binding var details: Bool
+    let start: () -> Void
+    @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
+    @AppStorage("enableBackgroundRecording") private var background = true
+
     var body: some View {
-        VStack(spacing:20) {
-            ViewThatFits(in:.vertical) {
-                Image("RaysecBrand").resizable().frame(width:76,height:76)
-                    .clipShape(.rect(cornerRadius:19))
-                EmptyView()
-            }
-            Text(L(display == .plane ? "平面轨迹" : display == .orbit ? "空间轨迹" : "准备出发"))
-                .font(.title2.bold())
-            if map.endpointAvailable || map.available {
-                Button { engine.startReturnFromCheckpoint() } label: {
-                    Label("从终点回溯",systemImage:"arrow.uturn.left")
-                        .font(.subheadline.weight(.semibold)).frame(minWidth:104,minHeight:34).foregroundStyle(Color.rayInk)
-                }.rayPrimary().disabled(engine.transit)
-            }
-        }
+        ScrollView {
+            VStack(spacing:20) {
+                HStack {
+                    Text("导航").font(.largeTitle.bold())
+                    Spacer()
+                    Button { details = true } label: {
+                        Image(systemName:"waveform.path").frame(width:24,height:32)
+                    }.raySecondary().accessibilityLabel("传感器、模型与曲线")
+                    RouteMenu(engine:engine,map:map,recording:false,camera:false,vehicle:engine.transit,
+                              hasPath:false,display:$display)
+                }.padding(.top,18)
+                VStack(alignment:.leading,spacing:18) {
+                    Label("导航模式",systemImage:"location").font(.headline)
+                    Picker("导航模式",selection:$mode) {
+                        Text("视觉融合").tag(CoreNavMode.fusion)
+                        Text("无相机导航").tag(CoreNavMode.pureIMU)
+                    }.pickerStyle(.segmented)
+                    HStack {
+                        Label("轨迹视图",systemImage:"viewfinder")
+                        Spacer()
+                        Picker("轨迹视图",selection:Binding(get:{ mode == .pureIMU && display == .camera ? Display.orbit : display },
+                                                        set:{ display = $0 })) {
+                            if mode == .fusion { Text("相机融合").tag(Display.camera) }
+                            Text("三维轨迹").tag(Display.orbit)
+                            Text("平面轨迹").tag(Display.plane)
+                        }.labelsHidden().pickerStyle(.menu)
+                    }
+                    Button(action:start) {
+                        Label("开始导航",systemImage:"location.fill")
+                            .font(.headline).foregroundStyle(Color.rayInk)
+                            .frame(maxWidth:.infinity,minHeight:38)
+                    }.rayPrimary()
+                }.padding(20).rayPanel(26)
+                VStack(spacing:0) {
+                    HStack {
+                        Label("出行方式",systemImage:"figure.walk")
+                        Spacer()
+                        TravelPicker(engine:engine).labelsHidden()
+                    }.frame(minHeight:54)
+                    Divider()
+                    Toggle(isOn:$background) {
+                        Label("后台记录",systemImage:"clock")
+                    }.frame(minHeight:54)
+                    Divider()
+                    Button { controls = true } label: {
+                        HStack {
+                            Label("导航设置",systemImage:"slider.horizontal.3")
+                            Spacer()
+                            Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(Color.rayMuted)
+                        }.frame(minHeight:54).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("navigation.controls")
+                }.padding(.horizontal,20).padding(.vertical,6).rayPanel(26)
+                if map.endpointAvailable || map.available {
+                    Button { display = .camera; engine.startReturnFromCheckpoint() } label: {
+                        Label("从终点回溯",systemImage:"arrow.uturn.left")
+                            .font(.headline).frame(maxWidth:.infinity,minHeight:38)
+                    }.raySecondary().disabled(map.busy || engine.transit)
+                }
+                if let error = engine.archiveError {
+                    Label(error,systemImage:"exclamationmark.triangle.fill").font(.caption).foregroundStyle(Color.rayWarm)
+                }
+            }.padding(.horizontal,16).padding(.bottom,16)
+        }.scrollBounceBehavior(.basedOnSize)
     }
 }
 
@@ -487,7 +541,7 @@ private struct RouteGuidance: View {
                         .accessibilityIdentifier("navigation.remaining")
                 }
                 Spacer()
-                Text((engine.heightUncertain ? "≈" : "")+LF("高差 %+.1f m",d.z))
+                Text((engine.heightUncertain ? "≈" : "")+LF("高差 %+.1f m",d.z)).foregroundStyle(Color.rayMuted)
             }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
                 .rayPanel(20)
                 .accessibilityElement(children:.contain)

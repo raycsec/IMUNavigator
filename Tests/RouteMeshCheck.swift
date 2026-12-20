@@ -41,6 +41,10 @@ import simd
             return Point(3*cos(a),3*sin(a),a/12)
         }
         for inset in [false,true] {
+            let level = RouteMesh.build([.zero,Point(1,0,0),Point(2,0,0)],inset:inset)
+            let ringBytes = (inset ? 6 : 9)*16
+            precondition(level.colors.count == 3*ringBytes)
+            precondition(level.colors.prefix(ringBytes).elementsEqual(level.colors.suffix(ringBytes)))
             inspect(RouteMesh.build(turn,inset:inset),inset:inset)
             let mesh = RouteMesh.build(long,inset:inset)
             inspect(mesh,inset:inset)

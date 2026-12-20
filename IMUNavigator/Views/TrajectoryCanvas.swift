@@ -109,10 +109,10 @@ struct TrajectoryCanvas: View {
     @GestureState private var rotation: Angle = .zero
 
     private static let colors: [Color] = [
-        Color(red:0.39,green:0.58,blue:0.83),
+        Color(red:0.43,green:0.61,blue:0.73),
+        Color(red:0.57,green:0.73,blue:0.83),
         Color.rayAccent,
-        Color(red:0.87,green:0.88,blue:0.79),
-        Color.rayWarm
+        Color(red:0.90,green:0.95,blue:0.98)
     ]
     private static let palette = (0..<24).map { i -> Color in
         let fraction = Double(i)*3/23
@@ -208,16 +208,16 @@ struct TrajectoryCanvas: View {
             } label: {
                 HStack(spacing:7) {
                     Image(systemName:"location.north.fill").rotationEffect(.radians(t.angle-northAngle))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.rayAccent)
                     Text(L(manual != nil ? "自由视角" : followHeading ? "航向向上" : "北向上"))
-                }.frame(minHeight:30)
-            }.buttonStyle(.glass).accessibilityLabel("切换航向跟随与北向上")
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(Color.rayMuted).accessibilityLabel("切换航向跟随与北向上")
             Spacer()
             Text("\(Int(NavigationReadout.normalized(bearing+northAngle*180 / .pi).rounded())%360)°").monospacedDigit().foregroundStyle(.secondary)
             Button { reset() } label: {
-                Image(systemName:"viewfinder").frame(width:25,height:30)
-            }.buttonStyle(.glass).accessibilityLabel("显示完整轨迹")
-        }.font(.caption.bold()).padding(.horizontal,4).frame(height:45)
+                Image(systemName:"viewfinder").font(.body).frame(width:44,height:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(Color.rayAccent).accessibilityLabel("显示完整轨迹")
+        }.font(.caption.weight(.medium)).padding(.leading,10).frame(height:45)
     }
 
     private func legend(_ t: PlotTransform,low: Double,high: Double) -> some View {
@@ -302,9 +302,9 @@ struct TrajectoryCanvas: View {
                 .foregroundStyle(.black,.white).font(.title2).accessibilityLabel("起点").tag(0)
             Image(systemName:"location.north.circle.fill").symbolRenderingMode(.palette)
                 .foregroundStyle(.black,Color.rayAccent).font(.title).accessibilityLabel("当前航向").tag(1)
-            Image(systemName:"scope").font(.title).foregroundStyle(.yellow)
+            Image(systemName:"circle").font(.title).foregroundStyle(.white).shadow(color:.black,radius:2)
                 .accessibilityLabel("选中的轨迹点").tag(2)
-            Image(systemName:"scope").font(.title2.bold()).foregroundStyle(Color.rayWarm)
+            Image(systemName:"scope").font(.title2.bold()).foregroundStyle(Color.rayWarm).shadow(color:.black,radius:2)
                 .accessibilityLabel("回溯目标").tag(3)
         }
         .accessibilityLabel("平面轨迹")

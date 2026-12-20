@@ -26,7 +26,7 @@ struct DiagnosticsView: View {
                         .frame(maxWidth:.infinity)
                 }.raySecondary()
                 if preparing { ProgressView("正在打包…") }
-                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Color(red:0.92,green:0.74,blue:0.55)) }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Color.rayWarm) }
             } footer: {
                 Text("不含经纬度、蓝牙标识、相机画面或空间地图。")
             }.listRowBackground(Color.rayCard)

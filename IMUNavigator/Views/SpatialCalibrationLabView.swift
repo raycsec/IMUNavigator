@@ -78,7 +78,7 @@ private struct SpatialPreview: View {
         VStack(spacing:10) {
             HStack(spacing:14) {
                 Label("视觉轨迹",systemImage:"camera").foregroundStyle(Color.rayAccent)
-                Label("惯性预览",systemImage:"waveform.path").foregroundStyle(Color(red:0.92,green:0.74,blue:0.55))
+                Label("惯性预览",systemImage:"waveform.path").foregroundStyle(Color.rayMuted)
                 Spacer()
                 Button {
                     pan = .zero
@@ -150,7 +150,7 @@ private struct SpatialCanvasView: View {
             context.scaleBy(x:scale,y:scale)
             context.translateBy(x:-bounds.midX,y:-bounds.midY)
             context.stroke(arPath,with:.color(Color.rayAccent),lineWidth:3/scale)
-            context.stroke(imuPath,with:.color(Color(red:0.92,green:0.74,blue:0.55)),lineWidth:2/scale)
+            context.stroke(imuPath,with:.color(Color.rayMuted),style:StrokeStyle(lineWidth:2/scale,dash:[6/scale,4/scale]))
         }
     }
 

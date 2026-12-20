@@ -175,7 +175,7 @@ final class WorldTrail {
         line.shadowColor = UIColor.black.cgColor
         line.shadowOpacity = 0.8
         line.shadowRadius = 2
-        target.tintColor = .systemOrange
+        target.tintColor = UIColor(red:0.94,green:0.781,blue:0.611,alpha:1)
         target.bounds.size = CGSize(width:30,height:30)
         target.contentMode = .scaleAspectFit
         target.layer.shadowColor = UIColor.black.cgColor

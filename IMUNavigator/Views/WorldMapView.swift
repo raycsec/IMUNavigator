@@ -26,7 +26,7 @@ struct WorldMapView: View, Equatable {
                 HStack(spacing:10) {
                     Label("GNSS ±\(reference.accuracy, specifier:"%.0f") m",systemImage:"scope")
                     Text(L(reference.aligned ? "方向已校准" : "方向估算中"))
-                        .foregroundStyle(reference.aligned ? Color.rayAccent : .orange)
+                        .foregroundStyle(reference.aligned ? Color.rayAccent : Color.rayWarm)
                     Spacer(minLength:0)
                     Button {
                         withAnimation { camera = .automatic }
@@ -37,11 +37,11 @@ struct WorldMapView: View, Equatable {
                 Map(position:$camera,interactionModes:[.pan,.zoom]) {
                     if route.count>1 {
                         MapPolyline(coordinates:route).stroke(Color.rayAccent,lineWidth:4)
-                        Marker("起点",systemImage:"flag.fill",coordinate:start).tint(Color.rayAccent)
+                        Marker("起点",systemImage:"flag.fill",coordinate:start).tint(Color.raySelection)
                     }
-                    Marker(L(live ? "当前位置" : "终点"),systemImage:"mappin",coordinate:end).tint(.blue)
+                    Marker(L(live ? "当前位置" : "终点"),systemImage:"mappin",coordinate:end).tint(Color.rayAction)
                     if let target,let goal = coordinate(target) {
-                        Marker("回溯目标",systemImage:"arrow.uturn.left",coordinate:goal).tint(.orange)
+                        Marker("回溯目标",systemImage:"arrow.uturn.left",coordinate:goal).tint(Color.rayWarm)
                     }
                 }
                 .mapStyle(.standard(elevation:.flat))

@@ -6,7 +6,7 @@ struct IMUNavigatorApp: App {
     @StateObject var engine = SensorFusionEngine()
     init() {
         let segments = UISegmentedControl.appearance()
-        segments.selectedSegmentTintColor = UIColor(red:0.13,green:0.41,blue:0.65,alpha:1)
+        segments.selectedSegmentTintColor = UIColor(Color.raySelection)
         segments.setTitleTextAttributes([.foregroundColor:UIColor.white],for:.selected)
         segments.setTitleTextAttributes([.foregroundColor:UIColor(white:0.83,alpha:1)],for:.normal)
         #if DEBUG && targetEnvironment(simulator)

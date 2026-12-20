@@ -30,7 +30,7 @@
 "三维" = "3D";
 "三维渲染统计" = "3D Rendering Stats";
 "三维轨迹" = "3D Track";
-"三维轨迹，橙色起点，白色当前位置" = "3D track with an orange start and white current position";
+"三维轨迹，蓝灰色起点，白色当前位置" = "3D track with a blue-gray start and white current position";
 "三轴加速度与角速度" = "Acceleration & Angular Rate";
 "三轴观测" = "Three-Axis Readings";
 "上次记录写入失败。" = "Failed to write the last recording.";
@@ -414,3 +414,4 @@
 "跑步" = "Running";
 "骑行" = "Cycling";
 "出行方式" = "Travel Mode";
+"开始导航" = "Start Navigation";

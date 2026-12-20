@@ -89,7 +89,7 @@ private struct ScalarInput: View {
                 .keyboardType(.numbersAndPunctuation).submitLabel(.done)
                 .focused($focused).multilineTextAlignment(.trailing)
                 .font(.body.monospacedDigit()).frame(minWidth:76,maxWidth:130)
-                .foregroundStyle(draft != nil && parsed == nil ? Color(red:0.92,green:0.74,blue:0.55) : Color.rayAccent)
+                .foregroundStyle(draft != nil && parsed == nil ? Color.rayWarm : Color.rayAccent)
                 .onSubmit { focused = false }
                 .onChange(of:focused) { _,active in if !active { commit() } }
             Text(unit).font(.caption).foregroundStyle(.secondary).frame(minWidth:42,alignment:.trailing)
@@ -146,12 +146,12 @@ struct NavigationControls: View {
                 engine.switchNavMode(to:choice)
             }
         } label: {
-            Label(L(title),systemImage:icon)
+            Label(L(title),systemImage:selected ? "checkmark" : icon)
                 .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.74)
                 .frame(maxWidth:.infinity,minHeight:36)
-                .foregroundStyle(selected ? Color.rayInk : Color.white)
+                .foregroundStyle(selected ? Color.white : Color.rayMuted)
         }.buttonStyle(.glassProminent)
-            .tint(selected ? Color.rayAction : Color.rayInset)
+            .tint(selected ? Color.raySelection : Color.rayInset)
             .accessibilityIdentifier(id+(selected ? ".selected" : ".option"))
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -220,32 +220,39 @@ private struct SettingsFormContent: View, Equatable {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing:20) {
-                    navigation
-                    shortcuts
-                    VStack(spacing:0) {
-                        NavigationLink { RecordingSettings(engine:engine) } label: {
-                            preference("采样与存储","archivebox")
-                        }
-                        Divider().padding(.leading,46)
-                        NavigationLink { FilterSettings() } label: {
-                            preference("融合与校正","slider.horizontal.3")
-                        }
-                        Divider().padding(.leading,46)
-                        NavigationLink { DisplaySettings(engine:engine) } label: {
-                            preference("显示与实时活动","rectangle")
-                        }
-                        Divider().padding(.leading,46)
-                        NavigationLink { HardwareSettings(engine:engine) } label: {
-                            preference("性能与渲染","bolt")
-                        }
+            List {
+                Section {
+                    navigation.listRowInsets(EdgeInsets(top:16,leading:16,bottom:16,trailing:16))
+                }.listRowBackground(Color.rayCard)
+                Section {
+                    NavigationLink { RecordingSettings(engine:engine) } label: {
+                        Label("采样与存储",systemImage:"archivebox")
                     }
-                    .padding(.horizontal,16).buttonStyle(.plain)
-                    .rayPanel()
-                }.padding(.horizontal,16).padding(.vertical,12)
+                    NavigationLink { FilterSettings() } label: {
+                        Label("融合与校正",systemImage:"slider.horizontal.3")
+                    }
+                    NavigationLink { DisplaySettings(engine:engine) } label: {
+                        Label("显示与实时活动",systemImage:"rectangle")
+                    }
+                    NavigationLink { HardwareSettings(engine:engine) } label: {
+                        Label("性能与渲染",systemImage:"bolt")
+                    }
+                }.listRowBackground(Color.rayCard)
+                Section {
+                    NavigationLink { DebugPanelView(engine:engine) } label: {
+                        Label("传感器",systemImage:"waveform.path")
+                    }
+                    NavigationLink { DebugPanelView(engine:engine,initialTab:1) } label: {
+                        Label("模型",systemImage:"chart.bar")
+                    }
+                    NavigationLink { DiagnosticsView() } label: {
+                        Label("诊断日志",systemImage:"doc.text")
+                    }
+                }.listRowBackground(Color.rayCard)
             }
-            .background(InspectorBackground()).tint(Color.rayAccent)
+            .listStyle(.insetGrouped).listSectionSpacing(18)
+            .environment(\.defaultMinListRowHeight,52)
+            .inspectorStyle()
             .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement:.topBarTrailing) {
@@ -265,7 +272,7 @@ private struct SettingsFormContent: View, Equatable {
     private var navigation: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
-                Label("导航模式",systemImage:"location.fill").font(.headline)
+                Text("导航模式").font(.headline)
                 Spacer()
                 if recording {
                     Label("记录中",systemImage:"record.circle").foregroundStyle(Color.rayAccent).font(.caption)
@@ -279,67 +286,19 @@ private struct SettingsFormContent: View, Equatable {
                 Text("无相机导航").tag(CoreNavMode.pureIMU)
             }.pickerStyle(.segmented)
             Toggle(isOn:$background) {
-                Label("后台记录",systemImage:"clock").font(.subheadline.weight(.medium))
+                Text("后台记录").font(.body)
             }.onChange(of:background) { _,enabled in engine.setBackgroundEnabled(enabled) }
             Divider()
             HStack(spacing:10) {
                 Button { calibration = true } label: {
-                    Label("零偏校准",systemImage:"scope").frame(maxWidth:.infinity)
-                }.raySecondary().disabled(recording)
+                    Label("零偏校准",systemImage:"scope").frame(maxWidth:.infinity,minHeight:30).foregroundStyle(Color.rayInk)
+                }.buttonStyle(.glassProminent).tint(Color.rayInset).disabled(recording)
                 Button { alignment = true } label: {
-                    Label("空间对齐",systemImage:"rotate.right").frame(maxWidth:.infinity)
-                }.raySecondary().accessibilityIdentifier("settings.alignment")
+                    Label("空间对齐",systemImage:"rotate.right").frame(maxWidth:.infinity,minHeight:30).foregroundStyle(Color.rayInk)
+                }.rayPrimary().accessibilityIdentifier("settings.alignment")
             }.font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.76)
                 .controlSize(.regular)
         }
-        .padding(16)
-        .rayPanel()
-    }
-
-    private var shortcuts: some View {
-        GlassEffectContainer(spacing:8) {
-            HStack(spacing:10) {
-                NavigationLink { DebugPanelView(engine:engine) } label: {
-                    tool("传感器","waveform.path",Color.rayAction)
-                }
-                NavigationLink { DebugPanelView(engine:engine,initialTab:1) } label: {
-                    tool("模型","chart.bar",Color(red:0.79,green:0.72,blue:1))
-                }
-                NavigationLink { DiagnosticsView() } label: {
-                    tool("诊断日志","doc.text",Color(red:0.53,green:0.91,blue:0.81))
-                }
-            }.buttonStyle(.plain)
-        }
-    }
-
-    private func tool(_ title:String,_ symbol:String,_ tint:Color) -> some View {
-        VStack(spacing:8) {
-            Image(systemName:symbol)
-                .font(.system(size:19,weight:.medium)).symbolRenderingMode(.monochrome)
-                .frame(width:26,height:24).foregroundStyle(tint).accessibilityHidden(true)
-            Text(L(title)).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-        }.frame(maxWidth:.infinity).padding(.vertical,14)
-            .foregroundStyle(.white)
-            .glassEffect(.regular.tint(tint.opacity(0.18)).interactive(),in:.rect(cornerRadius:20))
-            .overlay { RoundedRectangle(cornerRadius:20).strokeBorder(tint.opacity(0.44),lineWidth:1).allowsHitTesting(false) }
-    }
-
-    private var chevron: some View {
-        Image(systemName:"chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
-            .accessibilityHidden(true)
-    }
-
-    private func preference(_ title:String,_ symbol:String) -> some View {
-        HStack(spacing:12) {
-            Image(systemName:symbol)
-                .font(.system(size:17,weight:.medium)).symbolRenderingMode(.monochrome)
-                .frame(width:32,height:32).foregroundStyle(Color.rayAccent)
-                .background(Color.rayInset,in:.rect(cornerRadius:10))
-                .accessibilityHidden(true)
-            Text(L(title)).font(.body.weight(.medium))
-            Spacer()
-            chevron
-        }.padding(.vertical,12).contentShape(Rectangle())
     }
 }
 
@@ -791,7 +750,7 @@ private struct ModelInspector: View {
                             else { enabled.insert(signal) }
                         } label: {
                             Label(L(signal.rawValue),systemImage:enabled.contains(signal) ? "checkmark.circle.fill" : "circle")
-                                .font(.caption.weight(.medium)).foregroundStyle(enabled.contains(signal) ? signal.color : .secondary)
+                                .font(.caption.weight(.medium)).foregroundStyle(enabled.contains(signal) ? Color.rayAccent : .secondary)
                                 .frame(maxWidth:.infinity,minHeight:30)
                         }.buttonStyle(.glass).controlSize(.small)
                     }
@@ -820,8 +779,15 @@ private enum Signal: String,CaseIterable,Identifiable {
     var color: Color {
         switch self {
         case .x,.resX: return Color.rayAccent
-        case .y,.resY: return Color(red:0.92,green:0.74,blue:0.55)
-        case .speed: return Color(red:0.71,green:0.69,blue:0.88)
+        case .y,.resY: return Color(red:0.52,green:0.64,blue:0.78)
+        case .speed: return .white
+        }
+    }
+    var stroke: StrokeStyle {
+        switch self {
+        case .x,.resX: return StrokeStyle(lineWidth:2)
+        case .y,.resY: return StrokeStyle(lineWidth:2,dash:[6,3])
+        case .speed: return StrokeStyle(lineWidth:1.5,dash:[2,3])
         }
     }
     func value(_ p: TrackingPoint) -> Double? {
@@ -892,11 +858,11 @@ private struct SignalPlot: View {
                         let label = L(line.id)
                         ForEach(line.samples) { sample in
                             LineMark(x:.value(timeLabel,sample.time),y:.value(valueLabel,sample.value),series:.value(seriesLabel,label))
-                                .foregroundStyle(line.signal.color)
+                                .foregroundStyle(line.signal.color).lineStyle(line.signal.stroke)
                         }
                         RuleMark(y:.value(L("均值"),line.mean))
                             .foregroundStyle(line.signal.color.opacity(0.5))
-                            .lineStyle(StrokeStyle(lineWidth:1,dash:[4,4]))
+                            .lineStyle(StrokeStyle(lineWidth:0.8,dash:[1,4]))
                     }
                 }.frame(height:height).chartXAxisLabel(L("秒"))
                 ForEach(series) { line in

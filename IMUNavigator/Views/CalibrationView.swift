@@ -84,7 +84,7 @@ private struct CalibrationBar: View {
                 let delta = width*CGFloat(min(max(value/2,-1),1))
                 ZStack(alignment:.leading) {
                     Capsule().fill(.secondary.opacity(0.18))
-                    Capsule().fill(abs(value)<0.1 ? Color.rayAccent : Color(red:0.92,green:0.74,blue:0.55))
+                    Capsule().fill(abs(value)<0.1 ? Color.rayAccent : Color.rayWarm)
                         .frame(width:abs(delta)).offset(x:width+min(0,delta))
                     Rectangle().fill(.secondary).frame(width:1).offset(x:width)
                 }

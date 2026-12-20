@@ -13,7 +13,7 @@ struct INSLiveActivity: Widget {
             let data = ActivityPresentation(state:context.state,stale:context.isStale)
             LiveNavigationCard(data:data)
                 .activityBackgroundTint(Color.rayCard.opacity(0.96))
-                .activitySystemActionForegroundColor(data.tint)
+                .activitySystemActionForegroundColor(Color.rayAccent)
         } dynamicIsland: { context in
             let data = ActivityPresentation(state:context.state,stale:context.isStale)
             return DynamicIsland {
@@ -31,7 +31,7 @@ struct INSLiveActivity: Widget {
                 data.compactTrailing
             } minimal: {
                 data.symbol.foregroundStyle(data.tint).accessibilityLabel(data.status+" "+data.direction)
-            }.keylineTint(data.tint)
+            }.keylineTint(Color.rayAccent.opacity(0.38))
         }
     }
 }

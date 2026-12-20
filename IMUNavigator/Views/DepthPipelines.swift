@@ -270,8 +270,8 @@ nonisolated final class DepthPipelines: @unchecked Sendable {
         if (p.w<=0.0f || dot(delta,delta)>42.25f) out.clip = float4(3,3,3,1);
         out.radius = clamp(eye.projection.w*4.8f/max(1.0f,z),1.25f,7.0f);
         float height = smoothstep(-1.4f,0.9f,delta.y);
-        float3 base = mix(float3(0.16f,0.5f,0.98f),float3(0.18f,1.0f,0.78f),height);
-        out.tint = mix(base,float3(0.97f,0.94f,0.68f),smoothstep(0.6f,1.6f,delta.y));
+        float3 base = mix(float3(0.36f,0.54f,0.69f),float3(0.72f,0.85f,0.91f),height);
+        out.tint = mix(base,float3(0.90f,0.95f,0.98f),smoothstep(0.6f,1.6f,delta.y));
         out.tint *= clamp(1.3f-0.085f*p.w,0.63f,1.0f);
         return out;
     }

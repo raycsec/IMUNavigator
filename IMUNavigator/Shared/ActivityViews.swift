@@ -7,9 +7,8 @@ struct ActivityPresentation {
     var unavailable: Bool { stale || state.phase == .interrupted || state.phase == .starting || state.phase == .uncertain || state.phase == .searching }
     var leg: NavigationReadout.Leg? { unavailable ? nil : state.leg }
     var tint: Color {
-        if stale || state.phase.warning { return .orange }
-        if state.phase == .still { return Color.rayAccent }
-        return leg != nil ? Color.rayWarm : Color.rayAccent
+        if !stale && state.phase == .storage { return .red }
+        return stale || state.phase.warning ? Color.rayWarm : Color.rayAccent
     }
     var status: String {
         if stale { return L("数据已过期") }
@@ -62,9 +61,9 @@ struct ActivityPresentation {
 
     var badge: some View {
         HStack(spacing:6) {
-            symbol.frame(width:18)
+            symbol.frame(width:18).foregroundStyle(tint)
             Text(status).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-        }.foregroundStyle(tint)
+        }.foregroundStyle(.white)
     }
 
     var timer: some View {
@@ -76,7 +75,7 @@ struct ActivityPresentation {
         ViewThatFits(in:.horizontal) {
             HStack(spacing:3) {
                 symbol
-                Text(compactLabel).font(.caption2.weight(.semibold))
+                Text(compactLabel).font(.caption2.weight(.semibold)).foregroundStyle(.white)
             }.fixedSize()
             symbol
         }.foregroundStyle(tint)
@@ -97,7 +96,7 @@ struct ActivityPresentation {
             Text(NavigationReadout.range(d,compact:true)).fixedSize()
             Text(d<1000 ? "\(Int(d.rounded()))m" : "\(Int((d/1000).rounded()))k")
                 .lineLimit(1).minimumScaleFactor(0.6)
-        }.font(.caption.monospacedDigit().bold()).foregroundStyle(tint)
+        }.font(.caption.monospacedDigit().bold()).foregroundStyle(.white)
             .accessibilityLabel(L(leg != nil ? "下一点" : "累计距离")+" "+NavigationReadout.range(d))
     }
 }
@@ -105,12 +104,11 @@ struct ActivityPresentation {
 private struct ActivityDatum: View {
     let title: String
     let value: String
-    var color = Color.white
     var body: some View {
         VStack(alignment:.leading,spacing:3) {
             Text(L(title)).foregroundStyle(.white.opacity(0.7)).font(.caption2)
-            Text(value).font(.system(.subheadline,design:.rounded,weight:.semibold))
-                .foregroundStyle(color).monospacedDigit().contentTransition(.numericText())
+            Text(value).font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white).monospacedDigit().contentTransition(.numericText())
         }.lineLimit(1).minimumScaleFactor(0.65)
             .frame(maxWidth:.infinity,alignment:.leading).accessibilityElement(children:.combine)
     }
@@ -120,7 +118,7 @@ struct ActivityMetrics: View {
     let data: ActivityPresentation
     var body: some View {
         HStack(spacing:8) {
-            ActivityDatum(title:"累计距离",value:data.range,color:data.tint)
+            ActivityDatum(title:"累计距离",value:data.range)
             ActivityDatum(title:"速度",value:data.speed)
             ActivityDatum(title:data.leg == nil ? "相对高度" : "目标高差",value:data.height)
         }
@@ -132,19 +130,19 @@ struct ActivityBearing: View {
     var body: some View {
         HStack(spacing:7) {
             if let leg = data.leg {
-                Text(leg.instruction).foregroundStyle(data.tint)
+                Text(leg.instruction).foregroundStyle(Color.rayAccent)
                 Text(L("下一点")+" "+NavigationReadout.range(leg.distance))
                 Spacer(minLength:0)
                 Text(data.direction).foregroundStyle(.secondary)
             } else {
                 if !data.unavailable, let heading = data.state.heading {
                     Image(systemName:"location.north.fill").rotationEffect(.degrees(heading))
-                        .frame(width:20).foregroundStyle(data.tint)
+                        .frame(width:20).foregroundStyle(Color.rayAccent)
                 }
                 Text(data.direction)
                 Spacer(minLength:0)
                 Text(data.source).foregroundStyle(.secondary)
-                if data.state.background { Label("后台",systemImage:"moon.fill").foregroundStyle(data.tint) }
+                if data.state.background { Label("后台",systemImage:"moon.fill").foregroundStyle(.secondary) }
             }
         }.font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
     }
@@ -157,7 +155,7 @@ struct LiveNavigationCard: View {
             HStack(spacing:8) {
                 data.badge
                 if data.leg != nil && data.state.background {
-                    Label("后台",systemImage:"moon.fill").font(.caption2)
+                    Label("后台",systemImage:"moon.fill").font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer(minLength:0)
                 data.timer
@@ -183,7 +181,7 @@ struct ActivityGallery: View {
             Text("实时活动").font(.title.bold())
             ForEach([false,true],id:\.self) { returning in
                 let data = returning ? back : normal
-                LiveNavigationCard(data:data).background(.black.opacity(0.65),in:.rect(cornerRadius:28))
+                LiveNavigationCard(data:data).background(Color.rayCard.opacity(0.96),in:.rect(cornerRadius:28))
             }
             Text("灵动岛 · 紧凑布局").font(.headline)
             ForEach([false,true],id:\.self) { returning in
@@ -193,7 +191,7 @@ struct ActivityGallery: View {
             }
             Text("模拟数据").font(.caption).foregroundStyle(.secondary)
         }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(LinearGradient(colors:[Color.rayCard,Color.rayBackground],startPoint:.topLeading,endPoint:.bottomTrailing))
+        .background(Color.rayBackground)
     }
 }
 #endif
