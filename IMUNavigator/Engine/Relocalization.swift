@@ -10,6 +10,7 @@ nonisolated struct Checkpoint: Codable {
     let origin: Vector
     let distance: Double
     let path: [Vector]
+    var geoReference: GeoReference?
 
     static let url = URL.applicationSupportDirectory.appendingPathComponent("LocalCheckpoint.plist")
 }
@@ -27,8 +28,8 @@ final class Relocalization: ObservableObject {
     private var request = UUID()
     private var deadline = 0.0
     private var runTime = Double.infinity
-    private var route = [Vector]()
-    private var gate = LockGate()
+    private var route = RouteRecovery()
+    private var gate = RouteLock()
     private var sectors = Set<Int>()
 
     func cancel() {
@@ -39,7 +40,7 @@ final class Relocalization: ObservableObject {
         busy = false
         sectors.removeAll()
         progress = 0
-        gate = LockGate()
+        gate = RouteLock()
     }
 
     func erase() {
@@ -72,7 +73,7 @@ final class Relocalization: ObservableObject {
         if progress != score { progress = score }
     }
 
-    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector]) {
+    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector], reference: GeoReference?, completion: @escaping () -> Void) {
         guard !busy, !searching, progress >= 1, let frame = session.currentFrame,
               case .normal = frame.camera.trackingState else { message = "缓慢环扫并等待建图完成"; return }
         busy = true
@@ -95,7 +96,7 @@ final class Relocalization: ObservableObject {
             self.queue.async {
                 do {
                     let data = try NSKeyedArchiver.archivedData(withRootObject:map,requiringSecureCoding:true)
-                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path)
+                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path,geoReference:reference)
                     let encoder = PropertyListEncoder()
                     encoder.outputFormat = .binary
                     let bytes = try encoder.encode(record)
@@ -117,6 +118,7 @@ final class Relocalization: ObservableObject {
                             self.saved = record
                             self.available = true
                             self.message = "已保存定位点"
+                            completion()
                         } catch { self.message = "无法替换定位点" }
                     }
                 } catch {
@@ -178,31 +180,26 @@ final class Relocalization: ObservableObject {
     func match(_ frame: ARFrame, position: Vector) -> (Checkpoint,Vector)? {
         guard searching, !busy, frame.timestamp >= runTime, frame.timestamp <= deadline,
               let saved, case .normal = frame.camera.trackingState,
-              let anchor = frame.anchors.first(where:{ $0.name == saved.name }) else { gate = LockGate(); return nil }
+              let anchor = frame.anchors.first(where:{ $0.name == saved.name }) else { gate = RouteLock(); return nil }
         let p = anchor.transform.columns.3
-        let delta = position-Vector(Double(p.x),-Double(p.z),Double(p.y))
-        guard gate.accept(delta,time:frame.timestamp) else { return nil }
+        guard let aligned = gate.resolve(expected:saved.name,observed:anchor.name,time:frame.timestamp,
+                                         launched:runTime,normal:true,origin:saved.origin,camera:position,
+                                         anchor:Vector(Double(p.x),-Double(p.z),Double(p.y))) else { return nil }
         searching = false
         message = "已恢复原定位点坐标"
-        return (saved,saved.origin+delta)
+        return (saved,aligned)
     }
 
     func backtrack(_ points: [Vector]) {
-        if returning || points.isEmpty {
-            returning = false
-            target = nil
-            route = []
-            return
-        }
-        route = points
-        target = route.last
-        returning = true
+        route.begin(returning ? [] : points)
+        target = route.target
+        returning = target != nil
     }
 
     func advance(_ position: Vector) {
         guard returning else { return }
-        while let last = route.last, length(position-last)<0.85 { route.removeLast() }
-        if target != route.last { target = route.last }
-        if route.isEmpty { returning = false; message = "已回到起点" }
+        route.advance(to:position)
+        if target != route.target { target = route.target }
+        if route.target == nil { returning = false; message = "已回到起点" }
     }
 }

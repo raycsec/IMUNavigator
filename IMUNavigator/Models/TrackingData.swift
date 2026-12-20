@@ -24,6 +24,18 @@ nonisolated struct TrackingSession: Codable, Identifiable {
     var endTime: Date?
     var points: [TrackingPoint]
     var totalDistance: Double
+    var geoReference: GeoReference?
+    var prefixPath: [SIMD3<Double>]?
+    var rebase: RouteRebase?
+
+    func preview(_ point: TrackingPoint) -> TrackingPoint {
+        guard let rebase,point.id<=rebase.lastID else { return point }
+        var result = point
+        result.x += rebase.shift.x
+        result.y += rebase.shift.y
+        result.z += rebase.shift.z
+        return result
+    }
 }
 
 nonisolated struct TrackingPoint: Codable, Identifiable {
@@ -31,7 +43,7 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
     let timestamp: TimeInterval
     let source: TrackingSource
     
-    let x: Double; let y: Double; let z: Double
+    var x: Double; var y: Double; var z: Double
     let speed: Double; let heading: Double
     let stepDisplacement: Double; let headingChange: Double
     let distanceFromStart: Double; let bearingFromStart: Double
@@ -59,3 +71,8 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
 }
 
 nonisolated struct BLEDevice: Codable { let identifier: String; let rssi: Int }
+
+nonisolated struct RouteRebase: Codable {
+    let lastID: Int
+    let shift: SIMD3<Double>
+}

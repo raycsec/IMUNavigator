@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: ios-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: false
 jobs:
   ios:
     runs-on: macos-15
@@ -28,8 +28,12 @@ jobs:
           /tmp/replay
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Handoff.swift -o /tmp/handoff
           /tmp/handoff
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift Tests/WorldBindingCheck.swift -o /tmp/world
+          /tmp/world
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/RouteRecovery.swift Tests/RouteCheck.swift -o /tmp/route
+          /tmp/route
           sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
-          swiftc -Onone -g /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
           /tmp/archive
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift IMUNavigator/Engine/VelocityFusion.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Model.swift -o /tmp/model
           /tmp/model

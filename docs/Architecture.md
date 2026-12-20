@@ -55,3 +55,9 @@ TartanIMU 保留 512 个循环状态值，按实际时间插值为 40 点。窗�
 [后台活动会话](https://developer.apple.com/documentation/corelocation/handling-location-updates-in-the-background) 配合定位更新，仍受系统调度约束。断档前后分别建立计步基线，[历史区间查询](https://developer.apple.com/documentation/coremotion/cmpedometer/querypedometerdata(from:to:withhandler:)) 不与新的实时区间重叠。补记不附带虚构的航向。[系统加速度记录](https://developer.apple.com/documentation/coremotion/cmsensorrecorder/recordaccelerometer(forduration:)) 默认关闭。数据可能延迟，缺失时仅记录不可用事件。
 
 日志按会话分片，约 512 KiB 轮转，先按年龄再按总量清理。导出用系统文件协调器创建快照，分享结束删除临时 ZIP。导航轨迹、世界地图和诊断日志分别管理。
+
+## 终点与地理参照
+
+终点环扫主动保存 ARWorldMap、目标锚点、位置、最多 3072 个保留首尾的路径点，以及可用的地理参照。先写暂存文件，再验证请求身份并替换。失败时继续记录。恢复时确认本次运行的时间范围、同名锚点、稳定跟踪至少 0.4 秒。如果当前高质量卫星位置与保存的地理坐标差异过大则保留当前轨迹。重新打开历史文件时按点 ID 对接续前的局部点应用平移，不改原始传感器记录。
+
+地理参照不反向修改里程。按 GNSS 采集时刻从局部轨迹插值匹配，在 WGS-84 切平面估计二维刚体变换。只接收时差不超过 0.75 秒且水平精度不超过 10 米的定位，样本至少间隔 0.75 秒。至少四点一致，基线足够长才估计旋转，禁止缩放轨迹。超过 12 秒的定位空白重建拟合窗口，保留之前的地理参照。关闭 GNSS 记录后不创建新地图绑定。

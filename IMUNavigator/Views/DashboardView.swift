@@ -15,7 +15,9 @@ struct Cockpit: View {
     @State private var display = 0
     @State private var confirmErase = false
     @AppStorage("sceneHUD") var hud = false
+    @AppStorage("recordGNSS") private var recordGNSS = true
     @Environment(\.verticalSizeClass) private var height
+    private var canMap: Bool { recordGNSS && engine.geoReference != nil }
 
     var body: some View {
         ZStack {
@@ -25,14 +27,19 @@ struct Cockpit: View {
                 LinearGradient(colors:[.black.opacity(0.4),.clear,.black.opacity(0.6)],startPoint:.top,endPoint:.bottom).ignoresSafeArea().allowsHitTesting(false)
             } else if display == 2 {
                 TrajectoryCanvas(points:engine.renderPoints,bounds:engine.renderBounds)
-            } else {
+            } else if display != 3 {
                 SpatialScene(path:engine.trace,hud:hud)
             }
             GlassEffectContainer(spacing:12) {
                 VStack(spacing:12) {
                     top
                     if height != .compact { stats }
-                    Spacer(minLength:0)
+                    if display == 3,recordGNSS,let reference = engine.geoReference {
+                        WorldMapView(reference:reference,points:engine.trace,target:map.target,live:engine.isRecording)
+                            .equatable().frame(maxHeight:.infinity)
+                    } else {
+                        Spacer(minLength:0)
+                    }
                     if engine.cameraActive && display == 0 && height != .compact {
                         HStack {
                             Spacer()
@@ -45,12 +52,15 @@ struct Cockpit: View {
                     if let error = engine.archiveError {
                         Text(error).font(.caption).padding().glassEffect()
                     }
-                    if height != .compact && (engine.cameraActive || map.returning) { guidance }
+                    if height != .compact && ((engine.cameraActive && display != 3) || map.returning) { guidance }
                     controls
                 }.padding(.horizontal,16).padding(.vertical,10)
             }
         }
         .foregroundStyle(.white)
+        .onChange(of:canMap) { _,available in
+            if !available && display == 3 { display = 1 }
+        }
         .sheet(isPresented:$panel) { MetricsPanel().presentationDetents([.medium,.large]) }
         .sheet(isPresented:$calibration) { CalibrationView(onCalibrationDone:{ engine.startRecording() }).environmentObject(engine) }
         .confirmationDialog("删除本机保存的定位点和地图？",isPresented:$confirmErase) {
@@ -71,8 +81,18 @@ struct Cockpit: View {
                 Toggle("乘车模式",isOn:$engine.transit)
                 Toggle("渲染统计",isOn:$hud)
                 Button("保存环扫定位点") { engine.saveCheckpoint() }.disabled(!engine.cameraActive || map.busy || map.searching)
+                if engine.isRecording && engine.cameraActive {
+                    Button("保存终点并停止") { engine.saveEndpointAndStop() }
+                        .disabled(map.busy || map.searching || engine.transit)
+                }
                 Button("重扫并接续") { engine.findCheckpoint() }.disabled(!map.available || !engine.cameraActive || map.busy || engine.transit)
-                Button(map.returning ? "结束回溯" : "沿轨迹回溯") { map.backtrack(engine.trace) }.disabled(engine.renderPoints.isEmpty)
+                if engine.isRecording {
+                    Button(map.returning ? "结束回溯" : "沿轨迹回溯") { map.backtrack(engine.trace) }
+                        .disabled(!map.returning && engine.trace.isEmpty)
+                } else if map.available {
+                    Button("从终点回溯") { display = 0; engine.startReturnFromCheckpoint() }
+                        .disabled(map.busy || map.searching || engine.transit)
+                }
                 Button("清除定位点",role:.destructive) { confirmErase = true }.disabled(!map.available || map.busy)
             } label: { Image(systemName:"ellipsis").frame(width:28,height:32) }.buttonStyle(.glass).accessibilityLabel("定位点与回溯")
         }
@@ -123,6 +143,7 @@ struct Cockpit: View {
                 Image(systemName:"camera").tag(0).accessibilityLabel("融合")
                 Text("3D").tag(1)
                 Text("2D").tag(2)
+                if canMap { Text("地图").tag(3) }
             }.pickerStyle(.segmented).padding(6).glassEffect()
             Button {
                 if engine.isRecording { engine.stopRecording() }

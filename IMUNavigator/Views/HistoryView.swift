@@ -61,7 +61,8 @@ private struct ArchiveList: View, Equatable {
 
 struct SessionDetailView: View {
     @State var currentURL: URL; let onDeleted: () -> Void
-    @State private var spatial = true
+    @State private var display = 0
+    @AppStorage("recordGNSS") private var recordGNSS = true
     @State private var session: TrackingSession?
     @State private var renderPoints: [TrackingPoint] = []; @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
@@ -71,6 +72,10 @@ struct SessionDetailView: View {
     @Environment(\.presentationMode) var presentationMode
     
     init(fileURL: URL, onDeleted: @escaping () -> Void) { self._currentURL = State(initialValue: fileURL); self.onDeleted = onDeleted }
+
+    private func route(_ data: TrackingSession) -> [Vector] {
+        (data.prefixPath ?? []) + data.points.map { Vector($0.x,$0.y,$0.z) }
+    }
     
     var body: some View {
         VStack {
@@ -85,16 +90,19 @@ struct SessionDetailView: View {
                 }
             } else if let data = session {
                 HStack { Text("里程 \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) 个预览点").foregroundColor(.gray) }.padding().glassEffect(.regular,in:.rect(cornerRadius:22)).padding(.horizontal)
-                Picker("轨迹",selection:$spatial) {
-                    Text("3D").tag(true)
-                    Text("2D · 选点").tag(false)
+                Picker("轨迹",selection:$display) {
+                    Text("3D").tag(0)
+                    Text("2D · 选点").tag(1)
+                    if recordGNSS && data.geoReference != nil { Text("地图").tag(2) }
                 }.pickerStyle(.segmented).padding(.horizontal)
-                if spatial {
-                    SpatialScene(path:renderPoints.map { Vector($0.x,$0.y,$0.z) },hud:false)
+                if display == 2,recordGNSS,let reference = data.geoReference {
+                    WorldMapView(reference:reference,points:route(data),target:nil)
+                        .equatable().frame(minHeight:200,maxHeight:.infinity).padding(.horizontal)
+                } else if display == 0 {
+                    SpatialScene(path:route(data),hud:false)
                         .frame(minHeight:200,maxHeight:.infinity).glassEffect(.clear,in:.rect(cornerRadius:24)).padding(.horizontal)
                 } else {
-                TrajectoryCanvas(points: renderPoints, bounds: renderBounds, onPointSelected: { pt in selectedPoint = pt }).frame(minHeight: 200, maxHeight: .infinity).background(Color.black.opacity(0.05)).cornerRadius(12).padding(.horizontal)
-                
+                    TrajectoryCanvas(points: renderPoints, bounds: renderBounds, onPointSelected: { pt in selectedPoint = pt }).frame(minHeight: 200, maxHeight: .infinity).background(Color.black.opacity(0.05)).cornerRadius(12).padding(.horizontal)
                 }
                 VStack(alignment: .leading) {
                     let firstTime = chartPoints.first?.timestamp ?? 0
@@ -109,7 +117,7 @@ struct SessionDetailView: View {
                     }
                 }.padding(.horizontal)
                 
-                if let pt = selectedPoint {
+                if display == 1,let pt = selectedPoint {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
                             if let meters = pt.recoveredDistance { Text(String(format:"计步补记 %.2f 米 · 无方向",meters)).foregroundStyle(.cyan) }
@@ -126,10 +134,15 @@ struct SessionDetailView: View {
                             if let acc = pt.acceleration { Text(String(format: "Accel XYZ: (%.2f, %.2f, %.2f)", acc.x, acc.y, acc.z)) } else { Text("Accel: N/A") }
                         }.font(.system(.footnote, design: .monospaced)).padding().frame(maxWidth: .infinity, alignment: .leading).background(Color(UIColor.secondarySystemBackground)).cornerRadius(12).padding(.horizontal)
                     }.frame(height: 140)
-                } else { Spacer(); Text("切换到二维视图可点选采样记录").font(.caption).foregroundColor(.gray).padding(); Spacer() }
+                } else if display != 2 {
+                    Text(display == 1 ? "点选轨迹查看记录" : "切换到二维视图可点选采样记录").font(.caption).foregroundColor(.gray).padding()
+                }
             } else { Text("无法读取记录").foregroundColor(.red) }
         }
         .navigationTitle(currentURL.deletingPathExtension().lastPathComponent).navigationBarTitleDisplayMode(.inline)
+        .onChange(of:recordGNSS) { _,enabled in
+            if !enabled && display == 2 { display = 0 }
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
@@ -204,14 +217,14 @@ struct SessionDetailView: View {
             var rPts: [TrackingPoint] = []; var last: TrackingPoint? = nil
             let skip = max(1,(session.points.count+4095)/4096)
             for index in stride(from:0,to:session.points.count,by:skip) {
-                let p = session.points[index]
+                let p = session.preview(session.points[index])
                 if let l = last {
                     let d = hypot(hypot(p.x - l.x, p.y - l.y),p.z-l.z); let a = abs(p.heading - l.heading)
                     if d > 0.2 || a > 5.0 || p.gapSeconds != nil || p.recoveredDistance != nil { rPts.append(p); last = p }
                 } else { rPts.append(p); last = p }
             }
             
-            if let p = session.points.last, p.id != last?.id { rPts.append(p) }
+            if let p = session.points.last, p.id != last?.id { rPts.append(session.preview(p)) }
             let xs = rPts.map { $0.x }; let ys = rPts.map { $0.y }; let zs = rPts.map { $0.z }
             let minX = xs.min() ?? 0; let maxX = xs.max() ?? 0
             let minY = ys.min() ?? 0; let maxY = ys.max() ?? 0

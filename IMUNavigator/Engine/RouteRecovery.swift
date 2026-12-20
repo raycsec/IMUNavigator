@@ -1,0 +1,76 @@
+import Foundation
+import simd
+
+struct RouteRecovery {
+    private var path = [Vector]()
+    private var previous: Vector?
+    var target: Vector? { path.last }
+
+    static func bounded(_ source: [Vector], end: Vector, limit: Int = 3072) -> [Vector] {
+        guard limit>=2, !source.isEmpty else { return [end] }
+        let count = min(limit-1,source.count)
+        var points = (0..<count).map { source[$0*(source.count-1)/max(1,count-1)] }
+        if let last = points.last, length(end-last)<0.03 { points[points.count-1] = end }
+        else { points.append(end) }
+        return points
+    }
+
+    mutating func begin(_ positions: [Vector]) {
+        path = positions
+        previous = nil
+    }
+
+    mutating func advance(to position: Vector) {
+        guard length(position).isFinite else { return }
+        let start = previous ?? position
+        let line = position-start
+        let squared = length_squared(line)
+        previous = position
+        while let next = path.last {
+            var closest = position
+            if squared>0.0001 && squared<9 {
+                let t = max(0,min(1,dot(next-start,line)/squared))
+                closest = start+line*t
+            }
+            guard length(next-closest)<0.85 else { break }
+            path.removeLast()
+        }
+    }
+}
+
+struct RouteLock {
+    private var gate = LockGate()
+
+    mutating func resolve(expected: String, observed: String?, time: Double, launched: Double,
+                          normal: Bool, origin: Vector, camera: Vector, anchor: Vector) -> Vector? {
+        guard normal,expected==observed,time>=launched,time<=launched+18,
+              length(origin).isFinite,length(camera).isFinite,length(anchor).isFinite else {
+            gate = LockGate()
+            return nil
+        }
+        let delta = camera-anchor
+        guard gate.accept(delta,time:time) else { return nil }
+        return origin+delta
+    }
+}
+
+struct LocalTimeline {
+    private var points = [(Double,Vector)]()
+
+    mutating func sample(_ position: Vector, at time: Double) {
+        if let last = points.last {
+            if time<last.0 || time-last.0>0.2 { points.removeAll(keepingCapacity:true) }
+            else if time-last.0<0.04 { return }
+        }
+        points.append((time,position))
+        if points.count>90 { points.removeFirst(16) }
+    }
+
+    func location(at time: Double) -> Vector? {
+        guard let first = points.first,let last = points.last,time>=first.0,time<=last.0+0.05 else { return nil }
+        guard let index = points.firstIndex(where:{ $0.0>time }) else { return last.1 }
+        let a = points[index-1]
+        let b = points[index]
+        return a.1+(b.1-a.1)*((time-a.0)/(b.0-a.0))
+    }
+}

@@ -7,6 +7,9 @@ nonisolated final class SessionWriter: @unchecked Sendable {
     private let json: Bool
     private let metadata: SessionMetadata
     private let id = UUID()
+    var geoReference: GeoReference?
+    var prefixPath: [SIMD3<Double>]?
+    var rebase: RouteRebase?
     private var pending = [TrackingPoint]()
     private var hasWritten = false
     private var wrotePoints = false
@@ -29,7 +32,9 @@ nonisolated final class SessionWriter: @unchecked Sendable {
 
     func flush(_ distance: Double, finish: Bool = false, end: Date = Date(), completion: (() -> Void)? = nil) {
         let batch = TrackingSession(id:id, metadata:metadata, endTime:finish ? end : nil,
-                                    points:pending, totalDistance:distance)
+                                    points:pending, totalDistance:distance,geoReference:geoReference,
+                                    prefixPath:prefixPath,rebase:rebase)
+        if !json { prefixPath = nil; rebase = nil }
         pending = []
         queue.async {
             defer { DispatchQueue.main.async { completion?() } }
@@ -63,7 +68,18 @@ nonisolated final class SessionWriter: @unchecked Sendable {
             try file.write(contentsOf:encoder.encode(batch.points).dropFirst().dropLast())
         }
         if let end = batch.endTime {
-            try file.write(contentsOf:Data("],\"totalDistance\":\(batch.totalDistance),\"endTime\":\(end.timeIntervalSinceReferenceDate)}".utf8))
+            var footer = Data("],\"totalDistance\":\(batch.totalDistance),\"endTime\":\(end.timeIntervalSinceReferenceDate)".utf8)
+            func append<T: Encodable>(_ key: String, _ value: T?) throws {
+                if let value {
+                    footer.append(Data(",\"\(key)\":".utf8))
+                    footer.append(try encoder.encode(value))
+                }
+            }
+            try append("geoReference",batch.geoReference)
+            try append("prefixPath",batch.prefixPath)
+            try append("rebase",batch.rebase)
+            footer.append(125)
+            try file.write(contentsOf:footer)
             try file.close()
             try FileManager.default.moveItem(at:temp,to:url)
         }
@@ -97,7 +113,11 @@ nonisolated final class SessionWriter: @unchecked Sendable {
             let data = NSData(bytes:ptr,length:Int(sqlite3_column_bytes(stmt,0)))
             guard let raw = try? data.decompressed(using:.lzfse),
                   let batch = try? JSONDecoder().decode(TrackingSession.self,from:raw as Data) else { return nil }
+            let prefix = batch.prefixPath ?? result?.prefixPath
+            let rebase = batch.rebase ?? result?.rebase
             result = batch
+            result?.prefixPath = prefix
+            result?.rebase = rebase
             for point in batch.points {
                 tail = point
                 if index % strideSize == 0 { preview.append(point) }

@@ -1,0 +1,41 @@
+import Foundation
+import simd
+
+@main struct RouteCheck {
+    static func main() {
+        var route = RouteRecovery()
+        let path = (0..<5000).map { Vector(Double($0)/10,0,0) }
+        let end = Vector(500,0,0)
+        let compact = RouteRecovery.bounded(path,end:end)
+        precondition(compact.count<=3072 && compact.first==path.first && compact.last==end)
+        route.begin(compact)
+        for i in (0...500).reversed() { route.advance(to:Vector(Double(i),0,0)) }
+        precondition(route.target == nil)
+        route.begin([.zero,Vector(2,0,3),Vector(2,0,0)])
+        route.advance(to:Vector(2,0,0))
+        precondition(route.target == Vector(2,0,3))
+        var lock = RouteLock()
+        func align(_ t: Double, _ name: String?, normal: Bool=true) -> Vector? {
+            lock.resolve(expected:"end",observed:name,time:t,launched:1,normal:normal,
+                         origin:end,camera:Vector(7,2,3),anchor:Vector(6,2,3))
+        }
+        precondition(align(0,"end")==nil)
+        for i in 0..<20 { precondition(align(1+Double(i)/50,"end")==nil) }
+        precondition(align(1.4,"other")==nil)
+        for i in 0..<20 { precondition(align(1.5+Double(i)/50,"end")==nil) }
+        precondition(align(1.91,"end",normal:false)==nil)
+        var result: Vector?
+        for i in 0...25 { result = align(2+Double(i)/50,"end") }
+        precondition(result==Vector(501,0,0) && align(21,"end")==nil)
+        var navigation = Navigation()
+        navigation.distance = 500
+        navigation.relock(result!)
+        precondition(navigation.position==result && navigation.distance==500)
+        var timeline = LocalTimeline()
+        for i in 0...40 { timeline.sample(Vector(Double(i),0,0),at:Double(i)/10) }
+        precondition(abs(timeline.location(at:2.25)!.x-22.5)<1e-8)
+        timeline.sample(.zero,at:10)
+        precondition(timeline.location(at:2.25)==nil && timeline.location(at:9.95)==nil)
+        print("PASS endpoint reverse path, height, anchor identity, interrupted matching, timeout, relock and timestamp alignment")
+    }
+}

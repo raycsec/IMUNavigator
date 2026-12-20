@@ -142,14 +142,41 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
     var visualTimestamp: Double { nav.visualTime }
     let localization = Relocalization()
+    @Published private(set) var geoReference: GeoReference?
+    private var binding = WorldBinding()
+    private var timeline = LocalTimeline()
+    private var boundFixTime = -Double.infinity
+    private var returnRequested = false
+    private var usingReturnCamera = false
     private var recoveredName: String?
     private var prefixPath = [Vector]()
     var previewHeight: Double { prefixPath.last?.z ?? 0 }
     var trace: [Vector] { prefixPath + renderPoints.map { Vector($0.x,$0.y,$0.z) } }
 
-    func saveCheckpoint() {
-        guard cameraActive, nav.usedVisual else { localization.message = "请等待视觉追踪正常"; return }
-        localization.save(arSession,epoch:epoch,position:nav.position,distance:nav.distance,path:Array(trace.suffix(3072)))
+    func saveCheckpoint() { saveLocation(finish:false) }
+    func saveEndpointAndStop() { saveLocation(finish:true) }
+
+    private func saveLocation(finish: Bool) {
+        guard cameraActive,nav.usedVisual,confidence=="Normal",!nav.isRiding,!transit,
+              abs(ProcessInfo.processInfo.systemUptime-nav.visualTime)<0.12 else {
+            localization.message = "请等待视觉追踪正常"
+            return
+        }
+        let token = epoch
+        let path = RouteRecovery.bounded(trace,end:nav.position)
+        localization.save(arSession,epoch:epoch,position:nav.position,distance:nav.distance,path:path,
+                          reference:AppSettings.shared.recordGNSS ? geoReference : nil) { [weak self] in
+            guard let self,self.epoch==token else { return }
+            if finish { self.stopRecording() }
+        }
+    }
+
+    func startReturnFromCheckpoint() {
+        guard !isRecording,localization.available,!transit,ARWorldTrackingConfiguration.isSupported else {
+            statusText = "当前无法恢复视觉定位"
+            return
+        }
+        startRecording(returning:true)
     }
 
     func findCheckpoint() {
@@ -264,7 +291,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
     }
 
-    func startRecording() {
+    func startRecording(returning: Bool = false) {
         guard !isRecording, motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 1/200.0
         UIApplication.shared.isIdleTimerDisabled = true
@@ -325,6 +352,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastError = 0
         secondError = 0
         errorTime = started
+        binding = WorldBinding()
+        geoReference = nil
+        timeline = LocalTimeline()
+        boundFixTime = -.infinity
+        returnRequested = returning
+        usingReturnCamera = returning
         recoveredName = nil
         prefixPath = []
         localization.backtrack([])
@@ -360,7 +393,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
         }
         beginSteps(from:Date())
-        switchNavMode(to:s.coreNavMode)
+        if returning { restoreCamera() }
+        else { switchNavMode(to:s.coreNavMode) }
         startLiveActivity()
     }
 
@@ -421,6 +455,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard isRecording else { return }
         drainMotion()
         recordTransition("record.stop")
+        localization.backtrack([])
+        returnRequested = false
+        usingReturnCamera = false
         isRecording = false
         epoch = UUID()
         let stoppedEpoch = epoch
@@ -518,8 +555,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let wasBackground = backgroundMode
         backgroundMode = false
         recordTransition("foreground")
-        if AppSettings.shared.coreNavMode == .fusion && ARWorldTrackingConfiguration.isSupported {
-            if wasBackground && !transit && !nav.isRiding && (localization.belongs(to:epoch) || recoveredName != nil) && localization.available {
+        if (usingReturnCamera || AppSettings.shared.coreNavMode == .fusion) && ARWorldTrackingConfiguration.isSupported {
+            if (returnRequested || (wasBackground && (localization.belongs(to:epoch) || recoveredName != nil))) && !transit && !nav.isRiding && localization.available {
                 restoreCamera()
             } else if !cameraActive {
                 runCamera(reset:wasBackground || !resumePausedSession)
@@ -558,6 +595,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func switchNavMode(to mode: CoreNavMode) {
         guard isRecording else { return }
         suspendCamera()
+        returnRequested = false
+        usingReturnCamera = false
         statusText = backgroundMode ? "Background" : "INS"
         guard mode == .fusion,ARWorldTrackingConfiguration.isSupported else { return }
         runCamera(reset:true)
@@ -602,17 +641,43 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             let t = frame.camera.transform.columns.3
             let camera = Vector(Double(t.x),-Double(t.z),Double(t.y))
             guard let (checkpoint,point) = localization.match(frame,position:camera) else { return }
+            if let ref = checkpoint.geoReference,settings.recordGNSS,let gps = currentGNSS,
+               gps.horizontalAccuracy>0,gps.horizontalAccuracy<8,abs(gps.timestamp.timeIntervalSinceNow)<1.5,
+               let mapped = ref.coordinate(point) {
+                let separation = gps.distance(from:CLLocation(latitude:mapped.latitude,longitude:mapped.longitude))
+                if separation>max(35,5*(gps.horizontalAccuracy+ref.accuracy)) {
+                    runCamera(reset:true)
+                    localization.message = "卫星位置与定位点不符，请核对后重扫"
+                    Diagnostics.shared.event("relock.conflict")
+                    return
+                }
+            }
             if checkpoint.epoch != epoch && recoveredName != checkpoint.name {
                 recoveredName = checkpoint.name
                 let shift = point-nav.position
-                prefixPath = checkpoint.path + trace.map { $0+shift }
+                let prior = trace.map { $0+shift }
+                prefixPath = checkpoint.path + prior
+                writer?.prefixPath = checkpoint.path
+                writer?.rebase = RouteRebase(lastID:pointCounter-1,shift:shift)
+                let ref = checkpoint.geoReference ?? geoReference?.translated(by:shift)
+                binding.restore(settings.recordGNSS ? ref : nil)
+                geoReference = binding.reference
+                writer?.geoReference = geoReference
                 renderPoints = []
                 nav.distance += checkpoint.distance
             }
             Diagnostics.shared.event("relock",["correction_m":String(length(point-nav.position))])
             nav.relock(point)
+            timeline = LocalTimeline()
+            modelFusion.reset(calibration:true)
+            if returnRequested {
+                returnRequested = false
+                localization.backtrack(checkpoint.path)
+                localization.advance(point)
+            }
             pressure = PressureAid()
             lastPoint = nil
+            savedDistance = nav.distance
             lastSave = -.infinity
             remaining = 0
         }
@@ -796,6 +861,25 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                                fix:satellite.flatMap { $0.time<=wall.timeIntervalSince1970 ? $0 : nil },learned:trusted,
                                groundSpeed:fix?.speed,footActivity:foot,manualVehicle:transit,forceGap:shift>0.2)
         guard elapsed > 0 else { return }
+        if settings.recordGNSS {
+            let stamp = wall.timeIntervalSince1970
+            timeline.sample(nav.position,at:stamp)
+            if let sat = satellite,sat.time>boundFixTime,sat.time<=stamp,
+               let local = timeline.location(at:sat.time) {
+                boundFixTime = sat.time
+                binding.observe(sat,point:local,now:stamp)
+                if geoReference != binding.reference {
+                    geoReference = binding.reference
+                    writer?.geoReference = geoReference
+                }
+            }
+        } else if geoReference != nil || boundFixTime.isFinite {
+            boundFixTime = -.infinity
+            geoReference = nil
+            writer?.geoReference = nil
+            binding = WorldBinding()
+            timeline = LocalTimeline()
+        }
         if nav.stopped { blindV = .zero }
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }
         blind += blindV*elapsed
