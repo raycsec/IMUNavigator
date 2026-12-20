@@ -10,6 +10,7 @@ struct CalibrationView: View {
 }
 
 private struct CalibrationSheet: View, Equatable {
+    @State private var request = UUID()
     let engine: SensorFusionEngine
     let calibrating: Bool
     let onDone: (() -> Void)?
@@ -68,7 +69,9 @@ private struct CalibrationSheet: View, Equatable {
                     Button("关闭",systemImage:"xmark") { dismiss() }
                 }
             }
-        }.onDisappear { engine.cancelCalibration() }
+        }
+        .onAppear { engine.previewMotion(request,active:true) }
+        .onDisappear { engine.previewMotion(request,active:false); engine.cancelCalibration() }
     }
 }
 

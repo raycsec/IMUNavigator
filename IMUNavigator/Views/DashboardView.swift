@@ -7,8 +7,8 @@ struct DashboardView: View {
 
     var body: some View {
         NavigationWorkspace(engine:engine,visible:isVisible,recording:engine.isRecording,
-                            camera:engine.cameraActive,canMap:engine.geoReference != nil,
-                            vehicle:engine.transit,hasPath:!engine.renderPoints.isEmpty || !engine.priorTrace.isEmpty)
+                            camera:engine.cameraActive,canMap:engine.presentation.hasMap,
+                            vehicle:engine.transit,hasPath:engine.presentation.hasPath)
             .equatable()
     }
 }
@@ -65,7 +65,7 @@ private struct NavigationWorkspace: View, Equatable {
             if visible {
                 if vertical == .compact {
                     HStack(spacing:16) {
-                        stage
+                        if !showDetails && !calibrate { stage } else { Spacer() }
                         VStack(spacing:8) {
                             header
                             readings
@@ -78,7 +78,7 @@ private struct NavigationWorkspace: View, Equatable {
                     VStack(spacing:12) {
                         header
                         readings
-                        stage
+                        if !showDetails && !calibrate { stage } else { Spacer() }
                         guidance
                         actions
                     }.padding(.horizontal,16).padding(.top,6).padding(.bottom,12)
@@ -86,6 +86,10 @@ private struct NavigationWorkspace: View, Equatable {
             }
         }
         .foregroundStyle(.white)
+        .onChange(of:visible && !showDetails && !calibrate,initial:true) { _,active in
+            engine.displayDashboard(active)
+        }
+        .onDisappear { engine.displayDashboard(false) }
         .onChange(of:showMap) { _,ok in if !ok && display == .map { display = .plane } }
         .onChange(of:camera) { _,on in if !on { expandDepth = false } }
         .onChange(of:display) { _,_ in expandDepth = false }
@@ -156,7 +160,7 @@ private struct NavigationWorkspace: View, Equatable {
 }
 
 private struct SignalStatus: View {
-    @ObservedObject var engine: SensorFusionEngine
+    let engine: SensorFusionEngine
     @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
     private var label: String {
         if engine.isRecording {
@@ -169,6 +173,7 @@ private struct SignalStatus: View {
         return mode == .fusion ? "融合导航" : "惯性导航"
     }
     var body: some View {
+        let _ = engine.presentation.signal
         HStack(spacing:9) {
             Image(systemName:engine.isRecording ? "record.circle.fill" : "location.north.line.fill")
                 .foregroundStyle(.mint)
@@ -183,7 +188,7 @@ private struct SignalStatus: View {
 }
 
 private struct Readings: View {
-    @ObservedObject var engine: SensorFusionEngine
+    let engine: SensorFusionEngine
     private func value(_ title: String,_ reading: Double,_ unit: String) -> some View {
         VStack(alignment:.leading,spacing:5) {
             Text(title).foregroundStyle(.white.opacity(0.72)).font(.caption.weight(.medium))
@@ -197,6 +202,7 @@ private struct Readings: View {
     }
 
     var body: some View {
+        let _ = engine.presentation.readings
         let d = engine.totalDistance
         HStack(spacing:10) {
             value("累计距离",d<1000 ? d : d/1000,d<1000 ? "m" : "km")
@@ -260,7 +266,7 @@ private struct RouteMenu: View {
 
 
 private struct NavigationStage: View {
-    @ObservedObject var engine: SensorFusionEngine
+    let engine: SensorFusionEngine
     let display: Display
     let hasPath: Bool
     let camera: Bool
@@ -273,6 +279,7 @@ private struct NavigationStage: View {
     private var cameraMode: Bool { display == .camera && (camera || previewDepth) }
 
     var body: some View {
+        let revision = engine.presentation.stage
         GeometryReader { geo in
             ZStack(alignment:.bottomTrailing) {
                 Group {
@@ -280,7 +287,7 @@ private struct NavigationStage: View {
                         WorldMapView(reference:ref,points:engine.trace,target:engine.localization.target,live:engine.isRecording)
                             .equatable()
                     } else if cameraMode && !previewDepth {
-                        CameraFeed(session:engine.arSession,engine:engine,revision:engine.revision)
+                        CameraFeed(session:engine.arSession,engine:engine,revision:revision)
                     } else if hasPath || engine.isRecording {
                         if display == .plane {
                             TrajectoryCanvas(points:engine.renderPoints,bounds:engine.renderBounds,
@@ -376,7 +383,7 @@ private struct StartGuide: View {
 }
 
 private struct RouteGuidance: View {
-    @ObservedObject var engine: SensorFusionEngine
+    let engine: SensorFusionEngine
     @ObservedObject var map: Relocalization
     let display: Display
     private var riding: Bool { engine.transit || engine.motionStateStr == "Transit" }
@@ -391,6 +398,7 @@ private struct RouteGuidance: View {
     }
 
     @ViewBuilder var body: some View {
+        let _ = engine.presentation.readings
         if let error = engine.archiveError {
             Label(error,systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
         } else if let target = map.target,let p = engine.currentPoint {

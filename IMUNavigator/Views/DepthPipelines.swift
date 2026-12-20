@@ -1,17 +1,179 @@
 import Metal
 import Foundation
+import CoreVideo
+import QuartzCore
+import simd
+
+nonisolated struct DepthCamera: Sendable {
+    var pose: simd_float4x4
+    var lens: SIMD4<Float>
+    var grid: SIMD4<UInt32>
+}
+
+nonisolated struct DepthOrbit: Sendable {
+    let origin: SIMD4<Float>
+    let right: SIMD4<Float>
+    let up: SIMD4<Float>
+    let back: SIMD4<Float>
+    let projection: SIMD4<Float>
+}
+
+nonisolated struct DepthSource: @unchecked Sendable {
+    let depth: CVPixelBuffer
+    let quality: CVPixelBuffer
+}
+
+nonisolated struct DepthJob: @unchecked Sendable {
+    let camera: DepthCamera
+    let eye: DepthOrbit
+    let source: DepthSource?
+    let drawable: CAMetalDrawable
+    let zBuffer: MTLTexture
+    let count: Int
+    let epoch: UInt64
+    let firstPreview: Bool
+}
+
+nonisolated final class DepthRenderer: @unchecked Sendable {
+    static let capacity = 128*96*6
+    private let work = DispatchQueue(label:"com.raysec.depth.encode",qos:.userInitiated,autoreleaseFrequency:.workItem)
+    private let queue: MTLCommandQueue
+    private let points: MTLBuffer
+    private let pipelines: DepthPipelines
+    private let cache: CVMetalTextureCache?
+    private let lock = NSLock()
+    private var epoch: UInt64 = 0
+    var supportsDepth: Bool { cache != nil }
+
+    init?(device: MTLDevice, pipelines: DepthPipelines) {
+        guard let queue = device.makeCommandQueue(maxCommandBufferCount:1),
+              let points = device.makeBuffer(length:Self.capacity*16,options:.storageModePrivate) else { return nil }
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(nil,nil,device,nil,&cache)
+        self.cache = cache
+        self.pipelines = pipelines
+        self.queue = queue
+        self.points = points
+    }
+
+    func invalidate(_ generation: UInt64) {
+        lock.withLock { epoch = generation }
+        work.async { [self] in
+            if let cache, valid(generation) { CVMetalTextureCacheFlush(cache,0) }
+        }
+    }
+
+    private func valid(_ generation: UInt64) -> Bool { lock.withLock { generation == epoch } }
+
+    private func texture(_ buffer: CVPixelBuffer, _ format: MTLPixelFormat) -> CVMetalTexture? {
+        guard let cache else { return nil }
+        var result: CVMetalTexture?
+        let code = CVMetalTextureCacheCreateTextureFromImage(nil,cache,buffer,nil,format,
+            CVPixelBufferGetWidth(buffer),CVPixelBufferGetHeight(buffer),0,&result)
+        return code == kCVReturnSuccess ? result : nil
+    }
+
+    private struct RetainedMaps: @unchecked Sendable {
+        let source: DepthSource
+        let depth: CVMetalTexture
+        let quality: CVMetalTexture
+    }
+
+    typealias Completion = @MainActor @Sendable (String?) -> Void
+
+    func submit(_ job: DepthJob, completion: @escaping Completion) {
+        work.async { [self] in
+            guard encode(job,completion:completion) else {
+                DispatchQueue.main.async { completion("深度渲染不可用") }
+                return
+            }
+        }
+    }
+
+    private func encode(_ job: DepthJob, completion: @escaping Completion) -> Bool {
+        guard valid(job.epoch), let command = queue.makeCommandBuffer() else { return false }
+        var camera = job.camera
+        let w = Int(camera.grid.x), h = Int(camera.grid.y), slot = Int(camera.grid.z)
+        let batch = w*h
+        guard batch*max(slot+1,job.count)<=Self.capacity else { return false }
+        var retained: RetainedMaps?
+        if let source = job.source {
+            guard let z = texture(source.depth,.r32Float),
+                  let quality = texture(source.quality,.r8Unorm) else { return false }
+            retained = RetainedMaps(source:source,depth:z,quality:quality)
+        }
+        guard let compute = command.makeComputeCommandEncoder() else { return false }
+        if let retained {
+            guard let z = CVMetalTextureGetTexture(retained.depth),
+                  let confidence = CVMetalTextureGetTexture(retained.quality) else {
+                compute.endEncoding()
+                return false
+            }
+            compute.setComputePipelineState(pipelines.unpack)
+            compute.setTexture(z,index:0)
+            compute.setTexture(confidence,index:1)
+        } else if let fixture = pipelines.fixture {
+            compute.setComputePipelineState(fixture)
+        } else {
+            compute.endEncoding()
+            return false
+        }
+        compute.setBuffer(points,offset:slot*batch*16,index:0)
+        compute.setBytes(&camera,length:MemoryLayout<DepthCamera>.stride,index:1)
+        compute.dispatchThreadgroups(MTLSize(width:w/8,height:h/8,depth:1),
+                                     threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
+        compute.endEncoding()
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = job.drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red:0.02,green:0.065,blue:0.09,alpha:1)
+        pass.depthAttachment.texture = job.zBuffer
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.storeAction = .dontCare
+        pass.depthAttachment.clearDepth = 1
+        guard let draw = command.makeRenderCommandEncoder(descriptor:pass) else { return false }
+        var eye = job.eye
+        draw.setRenderPipelineState(pipelines.project)
+        draw.setDepthStencilState(pipelines.depth)
+        draw.setVertexBuffer(points,offset:0,index:0)
+        draw.setVertexBytes(&eye,length:MemoryLayout<DepthOrbit>.stride,index:1)
+        draw.drawPrimitives(type:.point,vertexStart:0,vertexCount:batch*job.count)
+        draw.endEncoding()
+        guard valid(job.epoch) else { return false }
+        command.present(job.drawable)
+        #if DEBUG && targetEnvironment(simulator)
+        let firstPreview = job.firstPreview
+        #endif
+        command.addCompletedHandler { [retained] completed in
+            withExtendedLifetime(retained) {
+                let ok = completed.status == .completed
+                #if DEBUG && targetEnvironment(simulator)
+                if firstPreview {
+                    let name = ok ? "depth.ready" : "depth.error"
+                    let value = ok ? "ready" : (completed.error?.localizedDescription ?? "Metal command incomplete")
+                    try? value.write(to:URL.documentsDirectory.appendingPathComponent(name),atomically:true,encoding:.utf8)
+                }
+                #endif
+                DispatchQueue.main.async { completion(ok ? nil : "点云渲染中断") }
+            }
+        }
+        command.commit()
+        return true
+    }
+}
 
 nonisolated final class DepthPipelines: @unchecked Sendable {
     let unpack: MTLComputePipelineState
-    let fixture: MTLComputePipelineState
+    let fixture: MTLComputePipelineState?
     let project: MTLRenderPipelineState
     let depth: MTLDepthStencilState
 
     init?(device: MTLDevice) {
         do {
             let library = try device.makeLibrary(source:Self.source,options:nil)
-            guard let kernel = library.makeFunction(name:"reconstruct"),
-                  let synthetic = library.makeFunction(name:"fixture") else { return nil }
+            guard let kernel = library.makeFunction(name:"reconstruct") else { return nil }
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
             descriptor.depthAttachmentPixelFormat = .depth32Float
@@ -22,7 +184,12 @@ nonisolated final class DepthPipelines: @unchecked Sendable {
             z.isDepthWriteEnabled = true
             guard let test = device.makeDepthStencilState(descriptor:z) else { return nil }
             unpack = try device.makeComputePipelineState(function:kernel)
+            #if DEBUG && targetEnvironment(simulator)
+            guard let synthetic = library.makeFunction(name:"fixture") else { return nil }
             fixture = try device.makeComputePipelineState(function:synthetic)
+            #else
+            fixture = nil
+            #endif
             project = try device.makeRenderPipelineState(descriptor:descriptor)
             depth = test
         } catch {

@@ -80,9 +80,10 @@ class AppLogger: ObservableObject {
 
 class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocationManagerDelegate {
     @Published var isRecording = false
-    var renderPoints: [TrackingPoint] = []; var chartPoints: [TrackingPoint] = []
+    var renderPoints: [TrackingPoint] = [] { didSet { cachedTrace = nil } }
+    var chartPoints: [TrackingPoint] = []
     var renderBounds: RenderBounds = RenderBounds()
-    var pureARPoints: [TrackingPoint] = []; var pureBlindPoints: [TrackingPoint] = []
+
     
     var windowAR: [(TimeInterval, simd_double3)] = []; var windowBlind: [(TimeInterval, simd_double3)] = []
     
@@ -94,7 +95,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     var currentResX: Double = 0.0
     var currentResY: Double = 0.0
     
-    @Published var statusText: String = "Ready"; var memorySizeText: String = "0 KB"
+    @Published var statusText: String = "Ready"
     
     var activeEngine: String = "Initializing"
     var navState: String = "Initializing"
@@ -143,20 +144,69 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard cameraActive, nav.usedVisual, confidence == "Normal", !transit, !localization.searching else { return nil }
         return nav.visualPosition-arPosition
     }
-    private(set) var revision: UInt64 = 0
+    let presentation = NavigationPresentation()
+    private var refresh = PresentationPolicy()
+    private var dashboardVisible = false
+    private var awake = true
+    private var previews = Set<UUID>()
+    private var lastSettings = -Double.infinity
+    private var limited = false
+    private var hot = false
+    private var waiting: ArraySlice<MotionSample> = []
+
+    func displayDashboard(_ visible: Bool) {
+        dashboardVisible = visible
+        if visible {
+            refresh = PresentationPolicy()
+            publish([.stage,.signal,.readings])
+        }
+    }
+
+    func previewMotion(_ id: UUID, active: Bool) {
+        if active { previews.insert(id) } else { previews.remove(id) }
+        configureMotion()
+    }
+
+    private func publish(_ output: PresentationPolicy.Output) {
+        guard dashboardVisible && awake && !backgroundMode && !output.isEmpty else { return }
+        presentation.update(output,path:!renderPoints.isEmpty || !prefixPath.isEmpty,map:geoReference != nil)
+    }
+
+    private func configureMotion() {
+        let needed = isRecording || (awake && (isCalibrating || !previews.isEmpty))
+        if needed {
+            motion.deviceMotionUpdateInterval = isRecording ? 1/200.0 : 1/50.0
+            if !motion.isDeviceMotionActive { startMotion() }
+        } else if motion.isDeviceMotionActive {
+            pipeline.stop(motion)
+            waiting = []
+            fpsTime = 0
+            frames = 0
+            debugState.imuFPS = 0
+        }
+    }
+
     var visualTimestamp: Double { nav.visualTime }
     let localization = Relocalization()
-    @Published private(set) var geoReference: GeoReference?
+    private(set) var geoReference: GeoReference?
     private var binding = WorldBinding()
     private var timeline = LocalTimeline()
     private var boundFixTime = -Double.infinity
     private var returnRequested = false
     private var usingReturnCamera = false
     private var recoveredName: String?
-    private var prefixPath = [Vector]()
+    private var cachedTrace: [Vector]?
+    private var prefixPath = [Vector]() { didSet { cachedTrace = nil } }
     var priorTrace: [Vector] { prefixPath }
     var previewHeight: Double { prefixPath.last?.z ?? 0 }
-    var trace: [Vector] { prefixPath + renderPoints.map { Vector($0.x,$0.y,$0.z) } }
+    var trace: [Vector] {
+        if let cachedTrace { return cachedTrace }
+        var output = prefixPath
+        output.reserveCapacity(output.count+renderPoints.count)
+        for p in renderPoints { output.append(Vector(p.x,p.y,p.z)) }
+        cachedTrace = output
+        return output
+    }
 
     func saveCheckpoint() { saveLocation(finish:false) }
     func saveEndpointAndStop() { saveLocation(finish:true) }
@@ -260,7 +310,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         for orphan in Activity<INSActivityAttributes>.activities {
             Task { await orphan.end(nil,dismissalPolicy:.immediate) }
         }
-        startMotion()
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--verify-handoff") { startLifecycleProbe() }
         if ProcessInfo.processInfo.arguments.contains("--stress-ui") {
@@ -311,17 +360,30 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     private func startMotion() {
         guard motion.isDeviceMotionAvailable else { statusText = "IMU unavailable"; return }
-        motion.deviceMotionUpdateInterval = 1/50.0
         let available = CMMotionManager.availableAttitudeReferenceFrames()
         let frame: CMAttitudeReferenceFrame = available.contains(.xMagneticNorthZVertical) ? .xMagneticNorthZVertical : .xArbitraryCorrectedZVertical
-        pipeline.start(motion,frame:frame) { [weak self] in self?.drainMotion() }
+        pipeline.start(motion,frame:frame) { [weak self] in self?.drainMotion(flush:false) }
     }
 
-    private func drainMotion() {
+    private func drainMotion(flush: Bool = true) {
         guard !draining else { return }
         draining = true
         defer { draining = false }
-        for frame in pipeline.drain() { sample(frame) }
+        if waiting.isEmpty || flush {
+            let incoming = pipeline.drain()
+            if incoming.dropped>0 { Diagnostics.shared.event("motion.overflow",["samples":String(incoming.dropped)]) }
+            if waiting.isEmpty { waiting = incoming.samples[...] }
+            else { waiting.append(contentsOf:incoming.samples) }
+        }
+        let limit = flush || !awake ? waiting.count : min(waiting.count,16)
+        for _ in 0..<limit {
+            guard let frame = waiting.popFirst() else { break }
+            sample(frame)
+        }
+        if !waiting.isEmpty {
+            DispatchQueue.main.async { [weak self] in self?.drainMotion(flush:false) }
+            return
+        }
         if cameraActive && localization.expired(ProcessInfo.processInfo.systemUptime) {
             localization.cancel()
             runCamera(reset:true)
@@ -332,7 +394,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func startRecording(returning: Bool = false) {
         guard !isRecording, motion.isDeviceMotionAvailable else { return }
-        motion.deviceMotionUpdateInterval = 1/200.0
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
         config = nil
@@ -403,8 +464,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         renderPoints = []
         renderBounds = RenderBounds()
         chartPoints = []
-        pureARPoints = []
-        pureBlindPoints = []
         windowAR = []
         windowBlind = []
         archiveError = nil
@@ -423,6 +482,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
         }
         isRecording = true
+        configureMotion()
+        publish([.stage,.signal,.readings])
         location.requestWhenInUseAuthorization()
         location.allowsBackgroundLocationUpdates = s.enableBackgroundRecording
         location.startUpdatingLocation()
@@ -545,7 +606,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 Diagnostics.shared.barrier { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
             }
         }
-        motion.deviceMotionUpdateInterval = 1/50.0
+        configureMotion()
         UIApplication.shared.isIdleTimerDisabled = false
         suspendCamera()
         modelFusion.reset(calibration:true)
@@ -561,6 +622,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         activeEngine = "Stopped"
         navState = "Stopped"
         isZUPTActive = false
+        publish([.stage,.signal,.readings])
     }
 
     func setBackgroundEnabled(_ enabled: Bool) {
@@ -578,6 +640,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     @objc private func resignActive() {
+        awake = false
+        configureMotion()
         modelFusion.setBackground(true)
         guard isRecording else { return }
         resumePausedSession = cameraActive && !localization.searching
@@ -612,12 +676,15 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     @objc private func resume() {
+        awake = true
+        configureMotion()
         modelFusion.setBackground(false)
         guard isRecording, UIApplication.shared.applicationState == .active else { return }
         sessionClock.refresh(uptime:ProcessInfo.processInfo.systemUptime,wall:Date())
         drainMotion()
         let wasBackground = backgroundMode
         backgroundMode = false
+        publish([.stage,.signal,.readings])
         recordTransition("foreground")
         if (usingReturnCamera || AppSettings.shared.coreNavMode == .fusion) && ARWorldTrackingConfiguration.isSupported {
             if (returnRequested || (wasBackground && (localization.belongs(to:epoch) || recoveredName != nil))) && !transit && !nav.isRiding && localization.available {
@@ -807,7 +874,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         currentGNSS = fix
     }
 
-    func cancelCalibration() { isCalibrating = false; completion = nil }
+    func cancelCalibration() { isCalibrating = false; completion = nil; configureMotion() }
 
     func triggerManualCalibration(completion: @escaping () -> Void) {
         guard !isRecording else { return }
@@ -815,6 +882,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         calibrationStart = 0
         calibrationProgress = 0
         isCalibrating = true
+        configureMotion()
     }
 
     private func sample(_ data: MotionSample) {
@@ -836,8 +904,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let rotation = data.rotation
         let raw = data.earth
         if ui {
-            objectWillChange.send()
-            revision &+= 1
             lastUI = time
             liveEarthAcc = raw
             debugState.rawAcc = raw
@@ -860,11 +926,17 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 isCalibrating = false
                 completion?()
                 completion = nil
+                configureMotion()
             }
             return
         }
         guard isRecording, time >= started, time > nav.last else { return }
-        if ui || config == nil { config = SamplingPolicy() }
+        if config == nil || time-lastSettings>0.25 {
+            config = SamplingPolicy()
+            lastSettings = time
+            hot = ProcessInfo.processInfo.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue
+            limited = hot || ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         guard let settings = config else { return }
         let (wall,shift) = sessionClock.observe(time)
         let dt = time-nav.last+shift
@@ -918,7 +990,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let alignedYaw = bridge.angle
         let trusted = modelFusion.tick(time:time,rotation:rotation,force:data.bodyForce,gyro:gyroDevice,
             specific:data.specificForce,globalRate:data.globalGyro,walking:walking,riding:riding,fix:fix,
-            visual:visual,hot:ProcessInfo.processInfo.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue,yaw:alignedYaw)
+            visual:visual,hot:hot,yaw:alignedYaw)
         let right = MotionAxes.enu(Vector(1,0,0),attitude:rotation)
         let fallback: Double
         if hypot(right.x,right.y)>0.2 {
@@ -1074,15 +1146,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         debugState.correctedAcc = nav.corrected
         debugState.baroAlt = currentBaroAlt ?? 0
         autoAlignValueDisplay = bridge.angle*180 / .pi
-        if nav.usedVisual { windowAR.append((time,arPosition)); pureARPoints.append(point) }
-        else { pureBlindPoints.append(point) }
-        windowBlind.append((time,blind))
-        windowAR.removeAll { time-$0.0 > 5 }
-        windowBlind.removeAll { time-$0.0 > 5 }
-        if pureARPoints.count>200 { pureARPoints.removeFirst() }
-        if pureBlindPoints.count>200 { pureBlindPoints.removeFirst() }
-        chartPoints.append(point)
-        if chartPoints.count>180 { chartPoints.removeFirst() }
+        if awake && !backgroundMode {
+            if nav.usedVisual { windowAR.append((time,arPosition)) }
+            windowBlind.append((time,blind))
+            while let first = windowAR.first,time-first.0>5 { windowAR.removeFirst() }
+            while let first = windowBlind.first,time-first.0>5 { windowBlind.removeFirst() }
+            chartPoints.append(point)
+            if chartPoints.count>180 { chartPoints.removeFirst(16) }
+        }
         let previous = renderPoints.last.map { Vector($0.x,$0.y,$0.z) }
         if point.gapSeconds != nil || (previous.map({ length(globalPosition-$0) >= 0.045 }) ?? true) {
             renderPoints.append(point)
@@ -1092,10 +1163,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             renderBounds.minZ = min(renderBounds.minZ,point.z)
             renderBounds.maxZ = max(renderBounds.maxZ,point.z)
         }
+        let output = refresh.due(time,visible:awake && dashboardVisible && !backgroundMode,
+                                 recording:isRecording,limited:limited)
+        publish(output)
         report(data,source:source)
         if time-lastLive >= 0.5 {
             lastLive = time
-            memorySizeText = "\(renderPoints.count) pts"
             updateLiveActivity(force:false)
         }
     }

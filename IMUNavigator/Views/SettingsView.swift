@@ -511,6 +511,7 @@ private struct SponsorView: View {
 
 
 struct DebugPanelView: View {
+    @State private var request = UUID()
     let engine: SensorFusionEngine
     @State private var tab: Int
 
@@ -546,6 +547,8 @@ struct DebugPanelView: View {
             }
         }
         .background(InspectorBackground()).tint(.mint)
+        .onAppear { engine.previewMotion(request,active:true) }
+        .onDisappear { engine.previewMotion(request,active:false) }
         .navigationTitle("实时调试").navigationBarTitleDisplayMode(.inline)
     }
 }

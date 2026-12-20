@@ -1,4 +1,95 @@
 import SwiftUI
+import Combine
+
+private nonisolated struct PlotInput: Sendable {
+    struct Key: Equatable, Sendable {
+        let size: PlotTransform.XY
+        let angle: Double
+        let scale: Double?
+        let low: Double
+        let high: Double
+        let count: Int
+        let firstTime: Double?
+        let lastID: Int?
+        let lastTime: Double?
+        let last: SIMD3<Double>?
+        let previousCount: Int
+        let priorStart: SIMD3<Double>?
+        let priorEnd: SIMD3<Double>?
+        let selectable: Bool
+    }
+    let key: Key
+    let points: [TrackingPoint]
+    let previous: [SIMD3<Double>]
+
+    func prepare() -> PlotFrame {
+        let route = points.map { PlotGeometry.Sample(SIMD3($0.x,$0.y,$0.z),gap:($0.gapSeconds ?? 0)>0) }
+        let geometry = PlotGeometry(route:route,past:previous,size:key.size,angle:key.angle,
+                                    manualScale:key.scale,low:key.low,high:key.high)
+        return PlotFrame(geometry:geometry,points:key.selectable ? points : [])
+    }
+}
+
+private nonisolated struct PlotFrame: Sendable {
+    let geometry: PlotGeometry
+    let points: [TrackingPoint]
+}
+
+@MainActor private final class PlotPreparation: ObservableObject {
+    @Published private(set) var frame: PlotFrame?
+    private var work: Task<Void,Never>?
+    private var pending: PlotInput?
+    private var held: PlotFrame?
+    private var interacting = false
+    private var epoch = 0
+
+    func submit(_ input:PlotInput) {
+        guard input.key.count+input.key.previousCount > 0 else {
+            stop()
+            frame = nil
+            return
+        }
+        guard work == nil,!interacting else { pending = input; return }
+        let generation = epoch
+        work = Task.detached(priority:.userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = input.prepare()
+            guard !Task.isCancelled else { return }
+            await self?.finished(result,generation:generation)
+        }
+    }
+
+    private func finished(_ result:PlotFrame,generation:Int) {
+        guard generation == epoch else { return }
+        work = nil
+        if interacting { held = result; return }
+        frame = result
+        drain()
+    }
+
+    func setInteraction(_ active:Bool) {
+        interacting = active
+        guard !active else { return }
+        if let held,pending == nil { frame = held }
+        held = nil
+        drain()
+    }
+
+    private func drain() {
+        guard work == nil,let latest = pending else { return }
+        pending = nil
+        submit(latest)
+    }
+
+    func stop() {
+        epoch &+= 1
+        work?.cancel()
+        work = nil
+        pending = nil
+        held = nil
+        interacting = false
+    }
+}
 
 struct TrajectoryCanvas: View {
     typealias XY = PlotTransform.XY
@@ -9,8 +100,9 @@ struct TrajectoryCanvas: View {
     var heading: Double? = nil
     var northAngle = 0.0
     @AppStorage("autoRotateCanvas") private var followHeading = true
+    @StateObject private var preparation = PlotPreparation()
     @State private var manual: PlotTransform?
-    @State private var selected: Int?
+    @State private var selected: XY?
     @GestureState private var pan = CGSize.zero
     @GestureState private var magnification: CGFloat = 1
     @GestureState private var rotation: Angle = .zero
@@ -21,36 +113,53 @@ struct TrajectoryCanvas: View {
         Color(red:0.84,green:0.94,blue:0.56),
         Color(red:1,green:0.62,blue:0.29)
     ]
+    private static let palette = (0..<24).map { i -> Color in
+        let fraction = Double(i)*3/23
+        let base = min(2,Int(fraction))
+        return colors[base].mix(with:colors[base+1],by:fraction-Double(base))
+    }
     private var bearing: Double { heading ?? points.last?.heading ?? 0 }
+    private var interacting: Bool { pan != .zero || magnification != 1 || rotation != .zero }
     private func reset() { manual = nil; selected = nil }
 
     var body: some View {
-        let past = previous.map { XY($0.x,$0.y) }
-        let route = points.map { XY($0.x,$0.y) }
-        let low = min(bounds.minZ,previous.lazy.map(\.z).min() ?? bounds.minZ)
-        let high = max(bounds.maxZ,previous.lazy.map(\.z).max() ?? bounds.maxZ)
         GeometryReader { geo in
             let compact = geo.size.height<190
-            let xy = XY(geo.size.width,max(1,geo.size.height-(compact ? 38 : 83)))
-            let auto = PlotTransform.fit(past+route,size:xy,angle:followHeading ? -bearing * .pi/180 : northAngle)
-            let view = adjusted(manual ?? auto)
+            let size = XY(max(1,geo.size.width),max(1,geo.size.height-(compact ? 38 : 83)))
+            let angle = manual?.angle ?? (followHeading ? -bearing * .pi/180 : northAngle)
+            let key = PlotInput.Key(size:size,angle:angle,scale:manual?.scale,
+                                    low:bounds.minZ,high:bounds.maxZ,count:points.count,firstTime:points.first?.timestamp,
+                                    lastID:points.last?.id,lastTime:points.last?.timestamp,
+                                    last:points.last.map { SIMD3($0.x,$0.y,$0.z) },
+                                    previousCount:previous.count,priorStart:previous.first,priorEnd:previous.last,
+                                    selectable:onPointSelected != nil)
+            let frame = preparation.frame
+            let geometry = frame?.geometry
+            let fit = geometry?.fit ?? PlotTransform.fit([],size:size,angle:angle)
+            let view = adjusted(manual ?? fit)
             VStack(spacing:0) {
                 if !compact { tools(view) }
-                plot(view,size:xy,route:route,past:past,low:low,high:high)
-                    .frame(width:xy.x,height:xy.y).clipped()
+                plot(view,size:size,geometry:geometry)
+                    .frame(width:size.x,height:size.y).clipped()
                     .contentShape(Rectangle())
                     .onTapGesture(count:2) { reset() }
                     .onTapGesture { pos in
-                        guard let onPointSelected else { return }
-                        let touch = view.unproject(XY(pos.x,pos.y),size:xy)
-                        func distance(_ p: TrackingPoint) -> Double { hypot(p.x-touch.x,p.y-touch.y) }
-                        guard let nearest = points.min(by:{ distance($0)<distance($1) }) else { return }
-                        selected = nearest.id
-                        onPointSelected(nearest)
+                        guard let onPointSelected,let frame else { return }
+                        let touch = view.unproject(XY(pos.x,pos.y),size:size)
+                        guard let index = frame.geometry.nearest(touch),frame.points.indices.contains(index) else { return }
+                        let point = frame.points[index]
+                        selected = XY(point.x,point.y)
+                        onPointSelected(point)
                     }
-                    .gesture(gestures(auto))
-                legend(view,low:low,high:high).frame(height:38)
+                    .gesture(gestures(fit))
+                legend(view,low:geometry?.low ?? bounds.minZ,high:geometry?.high ?? bounds.maxZ).frame(height:38)
             }
+            .onChange(of:interacting) { _,active in preparation.setInteraction(active) }
+            .onChange(of:key,initial:true) { _,next in
+                preparation.submit(PlotInput(key:next,points:points,previous:previous))
+            }
+            .onChange(of:points.first?.timestamp) { _,_ in reset() }
+            .onDisappear { preparation.stop() }
         }
     }
 
@@ -134,63 +243,63 @@ struct TrajectoryCanvas: View {
             .padding(.horizontal,12)
     }
 
-    private func plot(_ t: PlotTransform,size: XY,route: [XY],past: [XY],low: Double,high: Double) -> some View {
-        func project(_ p: XY) -> CGPoint {
-            let q = t.project(p,size:size)
-            return CGPoint(x:q.x,y:q.y)
+    private func plot(_ t:PlotTransform,size:XY,geometry:PlotGeometry?) -> some View {
+        let palette = Self.palette
+        let selected = self.selected
+        let headingAngle = t.angle+bearing * .pi/180
+        return Canvas(rendersAsynchronously:true) { ctx,canvas in
+            func project(_ xy:XY) -> CGPoint {
+                let s = t.project(xy,size:size)
+                return CGPoint(x:s.x,y:s.y)
+            }
+            let spacing = t.ruler*t.scale
+            let origin = project(.zero)
+            var grid = Path()
+            for x in stride(from:origin.x.truncatingRemainder(dividingBy:spacing),through:canvas.width,by:spacing) {
+                grid.move(to:CGPoint(x:x,y:0))
+                grid.addLine(to:CGPoint(x:x,y:canvas.height))
+            }
+            for y in stride(from:origin.y.truncatingRemainder(dividingBy:spacing),through:canvas.height,by:spacing) {
+                grid.move(to:CGPoint(x:0,y:y))
+                grid.addLine(to:CGPoint(x:canvas.width,y:y))
+            }
+            ctx.stroke(grid,with:.color(.white.opacity(0.075)),lineWidth:0.7)
+            guard let geometry else { return }
+            let center = project(geometry.fit.center)
+            let factor = t.scale/geometry.scale
+            var lines = ctx
+            lines.translateBy(x:center.x,y:center.y)
+            lines.rotate(by:.radians(t.angle))
+            lines.scaleBy(x:factor,y:factor)
+            if let history = geometry.history {
+                lines.stroke(Path(history),with:.color(.white.opacity(0.58)),
+                             style:StrokeStyle(lineWidth:2/factor,dash:[5/factor,5/factor]))
+            }
+            let style = StrokeStyle(lineWidth:4.2/factor,lineCap:.round,lineJoin:.round)
+            for layer in geometry.layers {
+                lines.stroke(Path(layer.path),with:.color(palette[layer.index]),style:style)
+            }
+            if let start = geometry.start,let flag = ctx.resolveSymbol(id:0) {
+                ctx.draw(flag,at:project(start))
+            }
+            if let end = geometry.end,let arrow = ctx.resolveSymbol(id:1) {
+                var pin = ctx
+                let p = project(end)
+                pin.translateBy(x:p.x,y:p.y)
+                pin.rotate(by:.radians(headingAngle))
+                pin.draw(arrow,at:.zero)
+            }
+            if let selected,let marker = ctx.resolveSymbol(id:2) {
+                ctx.draw(marker,at:project(selected))
+            }
+        } symbols: {
+            Image(systemName:"flag.circle.fill").symbolRenderingMode(.palette)
+                .foregroundStyle(.black,.white).font(.title2).accessibilityLabel("起点").tag(0)
+            Image(systemName:"location.north.circle.fill").symbolRenderingMode(.palette)
+                .foregroundStyle(.black,.mint).font(.title).accessibilityLabel("当前航向").tag(1)
+            Image(systemName:"scope").font(.title).foregroundStyle(.yellow)
+                .accessibilityLabel("选中的轨迹点").tag(2)
         }
-        return ZStack {
-            Canvas { ctx,canvas in
-                let spacing = t.ruler*t.scale
-                let origin = project(.zero)
-                var grid = Path()
-                for x in stride(from:origin.x.truncatingRemainder(dividingBy:spacing),through:canvas.width,by:spacing) {
-                    grid.move(to:CGPoint(x:x,y:0))
-                    grid.addLine(to:CGPoint(x:x,y:canvas.height))
-                }
-                for y in stride(from:origin.y.truncatingRemainder(dividingBy:spacing),through:canvas.height,by:spacing) {
-                    grid.move(to:CGPoint(x:0,y:y))
-                    grid.addLine(to:CGPoint(x:canvas.width,y:y))
-                }
-                ctx.stroke(grid,with:.color(.white.opacity(0.075)),lineWidth:0.7)
-                if !past.isEmpty {
-                    var history = Path()
-                    history.addLines(past.map(project))
-                    ctx.stroke(history,with:.color(.white.opacity(0.58)),style:StrokeStyle(lineWidth:2,dash:[5,5]))
-                }
-                guard var last = route.first.map(project) else { return }
-                var paths = Array(repeating:Path(),count:24)
-                for i in route.indices.dropFirst() {
-                    let p = project(route[i])
-                    if (points[i].gapSeconds ?? 0)>0 { last = p; continue }
-                    if hypot(p.x-last.x,p.y-last.y)<1.25 && i != route.count-1 { continue }
-                    let fraction = high-low<0.05 ? 0.33 : min(1,max(0,(points[i].z-low)/(high-low)))
-                    let index = Int(fraction*23)
-                    paths[index].move(to:last)
-                    paths[index].addLine(to:p)
-                    last = p
-                }
-                for (i,path) in paths.enumerated() where !path.isEmpty {
-                    let f = Double(i)*3/23
-                    let base = min(2,Int(f))
-                    let color = Self.colors[base].mix(with:Self.colors[base+1],by:f-Double(base))
-                    ctx.stroke(path,with:.color(color),style:StrokeStyle(lineWidth:4.2,lineCap:.round,lineJoin:.round))
-                }
-            }
-            if let start = past.first ?? route.first, past.count+route.count>1 {
-                Image(systemName:"flag.circle.fill").symbolRenderingMode(.palette)
-                    .foregroundStyle(.black,.white).font(.title2).position(project(start)).accessibilityLabel("起点")
-            }
-            if let end = route.last ?? past.last {
-                Image(systemName:"location.north.circle.fill").symbolRenderingMode(.palette)
-                    .foregroundStyle(.black,.mint).font(.title).shadow(color:.mint.opacity(0.45),radius:7)
-                    .rotationEffect(.radians(t.angle+bearing * .pi/180)).position(project(end))
-                    .accessibilityLabel("当前航向")
-            }
-            if let selected,let i = points.firstIndex(where:{ $0.id==selected }) {
-                Image(systemName:"scope").font(.title).foregroundStyle(.yellow)
-                    .position(project(route[i])).accessibilityLabel("选中的轨迹点")
-            }
-        }
+        .accessibilityLabel("平面轨迹")
     }
 }

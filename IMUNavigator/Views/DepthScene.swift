@@ -43,39 +43,19 @@ private struct DepthViewport: UIViewRepresentable {
     static func dismantleUIView(_ view: DepthSurface, coordinator: ()) { view.stop() }
 }
 
-private nonisolated struct SurfaceTextures: @unchecked Sendable {
-    let depth: CVMetalTexture
-    let quality: CVMetalTexture
-}
-
 private final class DepthSurface: UIView, MTKViewDelegate {
-    private struct Camera {
-        var pose: simd_float4x4
-        var lens: SIMD4<Float>
-        var grid: SIMD4<UInt32>
-    }
-    private struct Orbit {
-        var origin: SIMD4<Float>
-        var right: SIMD4<Float>
-        var up: SIMD4<Float>
-        var back: SIMD4<Float>
-        var projection: SIMD4<Float>
-    }
-
-    private static let columns = 128
-    private static let rows = 96
-    private static let slices = 6
     private static var pipelineTask: Task<DepthPipelines?,Never>?
-    private let permit = DispatchSemaphore(value:1)
     private let metal = MTKView(frame:.zero,device:MTLCreateSystemDefaultDevice())
     private let message = UILabel()
     private let badge = UILabel()
     private weak var session: ARSession?
-    private var pipelines: DepthPipelines?
+    private var renderer: DepthRenderer?
     private var pipelineUnavailable = false
-    private var queue: MTLCommandQueue?
-    private var points: MTLBuffer?
-    private var cache: CVMetalTextureCache?
+    private var epoch: UInt64 = 0
+    private var inFlight = false
+    private var pendingPreview = false
+    private var reduced = false
+    private var slices: Int { reduced ? 3 : 6 }
     private var active = false
     private var preview = false
     private var sharingGPU = false
@@ -141,22 +121,29 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         NotificationCenter.default.addObserver(self,selector:#selector(environmentChanged),
             name:.NSProcessInfoPowerStateDidChange,object:nil)
         guard let device = metal.device else { pipelineUnavailable = true; show("Metal 不可用"); return }
-        points = device.makeBuffer(length:Self.columns*Self.rows*Self.slices*16,options:.storageModePrivate)
-        queue = device.makeCommandQueue()
-        CVMetalTextureCacheCreate(nil,nil,device,nil,&cache)
         show("正在准备点云")
         if Self.pipelineTask == nil {
             Self.pipelineTask = Task.detached(priority:.utility) { DepthPipelines(device:device) }
         }
+        guard let compilation = Self.pipelineTask else { return }
         Task { [weak self] in
-            let compiled = await DepthSurface.pipelineTask?.value
-            self?.pipelines = compiled
-            self?.pipelineUnavailable = compiled == nil
-            self?.updateActivity()
+            let renderer = await Task.detached(priority:.utility) { () -> DepthRenderer? in
+                guard let pipelines = await compilation.value else { return nil }
+                return DepthRenderer(device:device,pipelines:pipelines)
+            }.value
+            guard let self else { return }
+            self.renderer = renderer
+            self.pipelineUnavailable = renderer == nil
+            renderer?.invalidate(self.epoch)
+            self.updateActivity()
         }
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    override var isHidden: Bool {
+        didSet { if oldValue != isHidden { updateActivity() } }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -171,11 +158,13 @@ private final class DepthSurface: UIView, MTKViewDelegate {
 
     func configure(session: ARSession, active: Bool, preview: Bool, sharingGPU: Bool) {
         guard self.session !== session || self.active != active || self.preview != preview || self.sharingGPU != sharingGPU else { return }
-        if self.session !== session || self.preview != preview { clearCloud() }
+        let replaced = self.session !== session || self.preview != preview
+        if replaced { invalidate() }
         self.session = session
         self.active = active
         self.preview = preview
         self.sharingGPU = sharingGPU
+        if replaced && preview { metal.setNeedsDisplay() }
         badge.text = preview ? "模拟点云" : "LiDAR · 3D"
         updateActivity()
     }
@@ -194,24 +183,36 @@ private final class DepthSurface: UIView, MTKViewDelegate {
     private func updateActivity() {
         let state = ProcessInfo.processInfo
         let hot = state.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-        let ready = pipelines != nil && queue != nil && points != nil && (cache != nil || preview)
-        let start = active && window != nil && !hot && ready
-        let rate = sharingGPU || state.isLowPowerModeEnabled || state.thermalState == .fair ? 10 : 20
+        let ready = renderer != nil && (preview || renderer?.supportsDepth == true)
+        let start = active && window != nil && !isHidden && !hot && ready
+        let reduce = !preview && (sharingGPU || state.isLowPowerModeEnabled || state.thermalState == .fair)
+        if reduced != reduce {
+            reduced = reduce
+            if running && start { invalidate() }
+        }
+        let rate = reduced ? 10 : 20
         if metal.preferredFramesPerSecond != rate { metal.preferredFramesPerSecond = rate }
         if metal.enableSetNeedsDisplay != preview { metal.enableSetNeedsDisplay = preview }
         let paused = !start || preview
         if metal.isPaused != paused { metal.isPaused = paused }
         if !start {
-            if running {
-                clearCloud()
-                if let cache { CVMetalTextureCacheFlush(cache,0) }
-            }
-            show(!active ? "已暂停" : hot ? "温控暂停" : pipelineUnavailable ? "点云渲染不可用" : "等待点云")
+            if running { invalidate() }
+            let unavailable = pipelineUnavailable || (renderer != nil && !ready)
+            show(!active ? "已暂停" : hot ? "温控暂停" : unavailable ? "点云渲染不可用" : "等待点云")
         } else if !running {
             show("等待深度")
             if preview { metal.setNeedsDisplay() }
         }
         running = start
+    }
+
+    private func invalidate() {
+        epoch &+= 1
+        renderer?.invalidate(epoch)
+        pendingPreview = false
+        blockedUntil = -.infinity
+        forward = SIMD3(0,0,-1)
+        clearCloud()
     }
 
     private func clearCloud() {
@@ -249,17 +250,9 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         if preview { metal.setNeedsDisplay() }
     }
 
-    private func texture(_ pixelBuffer: CVPixelBuffer, format: MTLPixelFormat) -> CVMetalTexture? {
-        guard let cache else { return nil }
-        var result: CVMetalTexture?
-        let code = CVMetalTextureCacheCreateTextureFromImage(nil,cache,pixelBuffer,nil,format,
-            CVPixelBufferGetWidth(pixelBuffer),CVPixelBufferGetHeight(pixelBuffer),0,&result)
-        return code == kCVReturnSuccess ? result : nil
-    }
-
-    private func snapshot() -> (Camera,SurfaceTextures?,Double)? {
-        var camera = Camera(pose:matrix_identity_float4x4,lens:.zero,
-            grid:SIMD4(UInt32(Self.columns),UInt32(Self.rows),UInt32(cursor),UInt32(ARConfidenceLevel.high.rawValue)))
+    private func snapshot() -> (DepthCamera,DepthSource?,Double)? {
+        var camera = DepthCamera(pose:matrix_identity_float4x4,lens:.zero,
+            grid:SIMD4(reduced ? 96 : 128,reduced ? 72 : 96,UInt32(cursor),UInt32(ARConfidenceLevel.high.rawValue)))
         if preview {
             camera.pose.columns.3 = SIMD4(0,1.35,3,1)
             return (camera,nil,0)
@@ -281,8 +274,7 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         let h = CVPixelBufferGetHeight(depth)
         guard w>0,h>0,w==CVPixelBufferGetWidth(confidence),h==CVPixelBufferGetHeight(confidence),
               CVPixelBufferGetPixelFormatType(depth)==kCVPixelFormatType_DepthFloat32,
-              CVPixelBufferGetPixelFormatType(confidence)==kCVPixelFormatType_OneComponent8,
-              let z = texture(depth,format:.r32Float),let quality = texture(confidence,format:.r8Unorm) else {
+              CVPixelBufferGetPixelFormatType(confidence)==kCVPixelFormatType_OneComponent8 else {
             clearCloud()
             show("深度纹理不可用")
             return nil
@@ -300,13 +292,18 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         camera.grid.z = UInt32(cursor)
         let size = frame.camera.imageResolution
         let k = frame.camera.intrinsics
+        guard size.width>0,size.height>0,k[0].x>0,k[1].y>0 else {
+            clearCloud()
+            show("等待相机内参")
+            return nil
+        }
         let sx = Float(w)/Float(size.width)
         let sy = Float(h)/Float(size.height)
         camera.lens = SIMD4(k[0].x*sx,k[1].y*sy,k[2].x*sx,k[2].y*sy)
-        return (camera,SurfaceTextures(depth:z,quality:quality),frame.timestamp)
+        return (camera,DepthSource(depth:depth,quality:confidence),frame.timestamp)
     }
 
-    private func orbit(_ pose: simd_float4x4) -> Orbit {
+    private func orbit(_ pose: simd_float4x4) -> DepthOrbit {
         let horizontal = SIMD3(-pose.columns.2.x,0,-pose.columns.2.z)
         if length(horizontal)>0.25 { forward = normalize(horizontal) }
         let up = SIMD3<Float>(0,1,0)
@@ -318,66 +315,44 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         let size = metal.drawableSize
         let aspect = Float(size.width/max(1,size.height))
         let projection = SIMD4<Float>(1.60/max(0.1,aspect),1.60,radius,min(4,max(2,Float(size.height)*0.006)))
-        return Orbit(origin:origin,right:SIMD4(right,0),up:SIMD4(cross(direction,right),0),
+        return DepthOrbit(origin:origin,right:SIMD4(right,0),up:SIMD4(cross(direction,right),0),
                      back:SIMD4(direction,0),projection:projection)
     }
 
     func mtkView(_ view: MTKView,drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        guard running, view.window != nil, view.bounds.width>0, view.bounds.height>0,
-              let pipelines, let queue, let points, permit.wait(timeout:.now()) == .success else { return }
-        var sent = false
-        defer { if !sent { permit.signal() } }
-        guard let (capture,textures,time) = snapshot(),let command = queue.makeCommandBuffer(),
-              let pass = view.currentRenderPassDescriptor,let drawable = view.currentDrawable,
-              let compute = command.makeComputeCommandEncoder() else { return }
-        var camera = capture
-        let batch = Self.columns*Self.rows
-        let kernel = preview ? pipelines.fixture : pipelines.unpack
-        compute.setComputePipelineState(kernel)
-        if let textures {
-            compute.setTexture(CVMetalTextureGetTexture(textures.depth),index:0)
-            compute.setTexture(CVMetalTextureGetTexture(textures.quality),index:1)
-        }
-        compute.setBuffer(points,offset:cursor*batch*16,index:0)
-        compute.setBytes(&camera,length:MemoryLayout<Camera>.stride,index:1)
-        compute.dispatchThreadgroups(MTLSize(width:Self.columns/8,height:Self.rows/8,depth:1),
-                                    threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
-        compute.endEncoding()
-        guard let renderer = command.makeRenderCommandEncoder(descriptor:pass) else { return }
-        var eye = orbit(camera.pose)
-        count = preview ? 1 : min(Self.slices,count+1)
-        renderer.setRenderPipelineState(pipelines.project)
-        renderer.setDepthStencilState(pipelines.depth)
-        renderer.setVertexBuffer(points,offset:0,index:0)
-        renderer.setVertexBytes(&eye,length:MemoryLayout<Orbit>.stride,index:1)
-        renderer.drawPrimitives(type:.point,vertexStart:0,vertexCount:batch*count)
-        renderer.endEncoding()
-        command.present(drawable)
-        let tracker = permit
-        #if DEBUG && targetEnvironment(simulator)
-        if preview && !stamp.isFinite {
-            command.addCompletedHandler { completed in
-                guard completed.status == .completed else {
-                    let reason = completed.error?.localizedDescription ?? "Metal command incomplete"
-                    try? reason.write(to:URL.documentsDirectory.appendingPathComponent("depth.error"),
-                                      atomically:true,encoding:.utf8)
-                    return
-                }
-                let url = URL.documentsDirectory.appendingPathComponent("depth.ready")
-                try? Data("ready".utf8).write(to:url,options:.atomic)
+        guard running,view.window != nil,!isHidden,view.bounds.width>0,view.bounds.height>0,
+              let renderer else { return }
+        // Live draws sample the newest AR frame. A paused preview only needs one redraw token.
+        guard !inFlight else { pendingPreview = preview; return }
+        guard let (camera,source,time) = snapshot(),
+              let zBuffer = view.currentRenderPassDescriptor?.depthAttachment.texture,
+              let drawable = view.currentDrawable else { return }
+
+        let generation = epoch
+        let nextCount = preview ? 1 : min(slices,count+1)
+        let job = DepthJob(camera:camera,eye:orbit(camera.pose),source:source,drawable:drawable,
+                           zBuffer:zBuffer,count:nextCount,epoch:generation,firstPreview:preview && !stamp.isFinite)
+        inFlight = true
+        renderer.submit(job) { [weak self] failure in
+            guard let self else { return }
+            self.inFlight = false
+            defer {
+                if self.pendingPreview && self.running && self.preview { self.metal.setNeedsDisplay() }
+                self.pendingPreview = false
             }
+            guard self.running, self.epoch==generation else { return }
+            if let failure {
+                self.clearCloud()
+                self.show(failure)
+                return
+            }
+            self.previous = camera.pose
+            self.stamp = time
+            self.count = nextCount
+            self.cursor = self.preview ? 0 : (self.cursor+1)%self.slices
+            self.show(nil)
         }
-        #endif
-        command.addCompletedHandler { _ in
-            withExtendedLifetime(textures) { _ = tracker.signal() }
-        }
-        sent = true
-        command.commit()
-        previous = camera.pose
-        stamp = time
-        cursor = preview ? 0 : (cursor+1)%Self.slices
-        show(nil)
     }
 }

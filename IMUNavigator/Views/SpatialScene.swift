@@ -23,23 +23,35 @@ struct CameraFeed: UIViewRepresentable {
     let engine: SensorFusionEngine
     var revision: UInt64 = 0
 
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { CAMetalLayer.self }
+        weak var renderer: Renderer?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            renderer?.refresh()
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            renderer?.sizeChanged()
+        }
+    }
+
     func makeCoordinator() -> Renderer { Renderer(session) }
-    func makeUIView(context: Context) -> MTKView {
-        let view = MTKView(frame:.zero,device:context.coordinator.device)
-        view.framebufferOnly = false
-        view.preferredFramesPerSecond = 30
-        context.coordinator.trail.attach(to:view)
-        view.delegate = context.coordinator
+
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface(frame:.zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .black
+        view.renderer = context.coordinator
+        context.coordinator.start(view)
         return view
     }
 
-    func updateUIView(_ view: MTKView,context:Context) {
+    func updateUIView(_ view: Surface,context:Context) {
         configureHUD(view.layer,enabled:nativeHUD)
-        let paused = phase != .active
-        if view.isPaused != paused { view.isPaused = paused }
-        let rate = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? 15 : 30
-        if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
         let renderer = context.coordinator
+        renderer.active = phase == .active
+        renderer.refresh()
         let trail = renderer.trail
         trail.origin = engine.worldOrigin
         trail.worldYaw = engine.worldYaw
@@ -50,45 +62,107 @@ struct CameraFeed: UIViewRepresentable {
             trail.points = engine.trace
         }
     }
-    static func dismantleUIView(_ view: MTKView,coordinator:Renderer) { view.isPaused = true; view.delegate = nil }
 
-    final class Renderer: NSObject, MTKViewDelegate {
+    static func dismantleUIView(_ view: Surface,coordinator:Renderer) {
+        view.renderer = nil
+        coordinator.stop()
+    }
+
+    final class Renderer: NSObject {
         let trail = WorldTrail()
-        let device = MTLCreateSystemDefaultDevice()
-        lazy var queue = device?.makeCommandQueue()
-        lazy var ci = device.map { CIContext(mtlDevice:$0,options:[.cacheIntermediates:false]) }
-        let session: ARSession
+        private let session: ARSession
+        private weak var view: Surface?
+        private var worker: CameraFrameQueue?
+        private var link: CADisplayLink?
+        private var maxPixels: CGFloat = 1600
+        private var lastStamp = -Double.infinity
+        private var orientation: UIInterfaceOrientation?
         var revision: UInt64?
-        private let capacity = DispatchSemaphore(value:2)
-        private let rgb = CGColorSpaceCreateDeviceRGB()
+        var active = false
+
         init(_ session: ARSession) { self.session = session }
-        func mtkView(_ view: MTKView,drawableSizeWillChange size: CGSize) {}
-        func draw(in view: MTKView) {
-            guard view.window != nil, capacity.wait(timeout:.now()) == .success else { return }
-            var sent = false
-            defer { if !sent { capacity.signal() } }
-            guard let frame = session.currentFrame, let drawable = view.currentDrawable,
-                  let command = queue?.makeCommandBuffer(), let ci else { return }
-            let orientation: CGImagePropertyOrientation
-            let screen = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
-            trail.render(frame,view:view,orientation:screen)
-            switch screen {
-            case .landscapeLeft: orientation = .down
-            case .landscapeRight: orientation = .up
-            case .portraitUpsideDown: orientation = .left
-            default: orientation = .right
+
+        func start(_ view: Surface) {
+            guard let layer = view.layer as? CAMetalLayer,let device = MTLCreateSystemDefaultDevice() else { return }
+            self.view = view
+            layer.device = device
+            layer.framebufferOnly = false
+            layer.pixelFormat = .bgra8Unorm
+            worker = CameraFrameQueue(layer:layer,device:device)
+            trail.attach(to:view)
+            let timer = CADisplayLink(target:self,selector:#selector(capture))
+            timer.isPaused = true
+            timer.add(to:.main,forMode:.common)
+            link = timer
+            refresh()
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+            invalidate()
+            worker = nil
+            view = nil
+        }
+
+        private func invalidate() {
+            worker?.cancel()
+            trail.display(nil)
+            lastStamp = -.infinity
+        }
+
+        func refresh() {
+            guard let link else { return }
+            let paused = !active || view?.window == nil
+            if paused != link.isPaused {
+                link.isPaused = paused
+                if paused { invalidate() }
             }
-            let image = CIImage(cvPixelBuffer:frame.capturedImage).oriented(orientation)
-            let size = view.drawableSize
-            let scale = max(size.width/image.extent.width,size.height/image.extent.height)
-            let scaled = image.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
-            let crop = CGRect(x:scaled.extent.midX-size.width/2,y:scaled.extent.midY-size.height/2,width:size.width,height:size.height)
-            ci.render(scaled,to:drawable.texture,commandBuffer:command,bounds:crop,colorSpace:rgb)
-            command.present(drawable)
-            let gate = capacity
-            command.addCompletedHandler { _ in gate.signal() }
-            sent = true
-            command.commit()
+            let info = ProcessInfo.processInfo
+            let hot = info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+            let save = info.isLowPowerModeEnabled || info.thermalState == .fair
+            let rate = hot ? 12 : save ? 20 : 30
+            if link.preferredFramesPerSecond != rate { link.preferredFramesPerSecond = rate }
+            maxPixels = hot ? 960 : save ? 1280 : 1600
+            sizeChanged()
+        }
+
+        func sizeChanged() {
+            guard let view,let layer = view.layer as? CAMetalLayer else { return }
+            let bounds = view.bounds.size
+            guard min(bounds.width,bounds.height)>0 else { return }
+            let scale = min(view.traitCollection.displayScale,maxPixels/max(bounds.width,bounds.height))
+            let size = CGSize(width:(bounds.width*scale).rounded(),height:(bounds.height*scale).rounded())
+            let screen = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
+            if layer.drawableSize != size || orientation != screen {
+                invalidate()
+                layer.drawableSize = size
+                orientation = screen
+            }
+        }
+
+        @objc private func capture() {
+            guard active, let view,view.window != nil,let screen = orientation,let worker else { return }
+            guard let frame = session.currentFrame,abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.3 else {
+                if lastStamp.isFinite { invalidate() }
+                return
+            }
+            guard frame.timestamp>lastStamp else { return }
+            lastStamp = frame.timestamp
+            let imageOrientation: CGImagePropertyOrientation
+            switch screen {
+            case .landscapeLeft: imageOrientation = .down
+            case .landscapeRight: imageOrientation = .up
+            case .portraitUpsideDown: imageOrientation = .left
+            default: imageOrientation = .right
+            }
+            let projection = trail.snapshot(frame,size:view.bounds.size,orientation:screen)
+            let packet = CameraPacket(pixels:frame.capturedImage,orientation:imageOrientation,
+                                      projection:projection,timestamp:frame.timestamp) { [weak self] result in
+                guard let self,self.active,self.view?.window != nil else { return }
+                self.trail.display(self.trail.origin == nil ? nil : result)
+            }
+            worker.submit(packet)
         }
     }
 }
@@ -113,10 +187,12 @@ struct SpatialScene: UIViewRepresentable {
         private let guideMaterial = State.material(UIColor.systemMint.withAlphaComponent(0.32))
         private var pending: ([Vector],Bool)?
         private var last: ([Vector],Bool)?
+        private let meshQueue = DispatchQueue(label:"com.raysec.orbit.mesh",qos:.userInitiated)
         private var working = false
         private var attached = false
-        private var lineIndices = Data()
-        private var lineCapacity = 0
+        private var visible = false
+        private var active = false
+        private var generation: UInt64 = 0
 
         private static func material(_ color: UIColor) -> SCNMaterial {
             let material = SCNMaterial()
@@ -185,28 +261,48 @@ struct SpatialScene: UIViewRepresentable {
 
         func detach() {
             attached = false
+            generation &+= 1
             pending = nil
             last = nil
         }
 
-        func submit(_ path: [Vector], inset: Bool) {
-            if let last, last.1 == inset, last.0 == path { return }
-            last = (path,inset)
+        func setVisible(_ value: Bool) {
+            if visible == value { return }
+            visible = value
+            generation &+= 1
+            if visible && !working { next() }
+        }
+
+        func submit(_ path: [Vector], inset: Bool, foreground: Bool) {
+            if foreground != active {
+                active = foreground
+                generation &+= 1
+            }
             pending = (path,inset)
             if !working { next() }
         }
 
         private func next() {
-            guard attached, let (path,inset) = pending else { working = false; return }
+            guard attached,visible,active,let (path,inset) = pending else { working = false; return }
             working = true
             pending = nil
-            Task { @MainActor [weak self] in
-                let mesh = await Task.detached(priority:.userInitiated) {
-                    RouteMesh.build(path,inset:inset)
-                }.value
-                guard let self, self.attached else { return }
-                if self.pending == nil { self.install(mesh) }
-                self.next()
+            let token = generation
+            let prior = last
+            meshQueue.async { [weak self] in
+                let changed = prior?.1 != inset || prior?.0 != path
+                let mesh = changed ? RouteMesh.build(path,inset:inset) : nil
+                let count = (mesh?.guides.count ?? 0)/16
+                let indices = Array(0..<UInt32(count)).withUnsafeBytes { Data($0) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,self.attached else { return }
+                    if self.generation != token {
+                        if self.pending == nil { self.pending = (path,inset) }
+                    } else if let mesh, self.pending == nil {
+                        self.install(mesh,indices:indices)
+                        self.last = (path,inset)
+                    }
+                    self.next()
+                }
             }
         }
 
@@ -216,7 +312,7 @@ struct SpatialScene: UIViewRepresentable {
                               dataOffset:0,dataStride:16)
         }
 
-        private func install(_ mesh: RouteMesh) {
+        private func install(_ mesh: RouteMesh, indices: Data) {
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
             defer { SCNTransaction.commit() }
@@ -236,11 +332,7 @@ struct SpatialScene: UIViewRepresentable {
             geometry.materials = [tubeMaterial]
             tube.geometry = geometry
             let count = mesh.guides.count/16
-            if count>lineCapacity {
-                lineCapacity = max(count,lineCapacity*2)
-                lineIndices = Array(0..<UInt32(lineCapacity)).withUnsafeBytes { Data($0) }
-            }
-            let edges = SCNGeometryElement(data:lineIndices,primitiveType:.line,primitiveCount:count/2,bytesPerIndex:4)
+            let edges = SCNGeometryElement(data:indices,primitiveType:.line,primitiveCount:count/2,bytesPerIndex:4)
             let footprint = SCNGeometry(sources:[positions(mesh.guides)],elements:[edges])
             footprint.materials = [guideMaterial]
             guides.geometry = footprint
@@ -249,6 +341,10 @@ struct SpatialScene: UIViewRepresentable {
 
     private final class RouteSceneView: SCNView {
         weak var state: State?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            state?.setVisible(window != nil)
+        }
         override func layoutSubviews() {
             super.layoutSubviews()
             state?.fit(bounds.size)
@@ -273,7 +369,12 @@ struct SpatialScene: UIViewRepresentable {
         configureHUD(view.layer,enabled:nativeHUD && !inset)
         view.showsStatistics = hud
         view.isPlaying = false
-        if phase == .active { context.coordinator.submit(path,inset:inset) }
+        let info = ProcessInfo.processInfo
+        let hot = info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        let limited = info.isLowPowerModeEnabled || info.thermalState == .fair
+        let rate = hot ? 15 : (limited || inset ? 30 : 60)
+        if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
+        context.coordinator.submit(path,inset:inset,foreground:phase == .active)
     }
 
     static func dismantleUIView(_ view: SCNView,coordinator:State) {
