@@ -34,8 +34,8 @@ class AppSettings: ObservableObject {
     
     @AppStorage("dampingX") var dampingX: Double = 0.5
     @AppStorage("dampingY") var dampingY: Double = 0.5
-    @AppStorage("driftCompX") var driftCompX: Double = 0.0
-    @AppStorage("driftCompY") var driftCompY: Double = 0.0
+    @AppStorage("residualBiasX") var driftCompX: Double = 0.0
+    @AppStorage("residualBiasY") var driftCompY: Double = 0.0
     
     @AppStorage("enableDynamicCalibration") var enableDynamicCalibration: Bool = false
     @AppStorage("autoRotateCanvas") var autoRotateCanvas: Bool = true

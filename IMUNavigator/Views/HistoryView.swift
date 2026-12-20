@@ -5,7 +5,7 @@ import Charts
 struct HistoryView: View {
     @State private var files: [URL] = []
     var body: some View {
-        NavigationView {
+        NavigationStack {
             List {
                 ForEach(files, id: \.self) { url in
                     NavigationLink(destination: SessionDetailView(fileURL: url, onDeleted: { loadFiles() })) {
@@ -15,7 +15,7 @@ struct HistoryView: View {
                         }
                     }
                 }.onDelete(perform: deleteFiles)
-            }.navigationTitle("Storage").onAppear(perform: loadFiles)
+            }.navigationTitle("轨迹库").onAppear(perform: loadFiles)
         }
     }
     func loadFiles() {

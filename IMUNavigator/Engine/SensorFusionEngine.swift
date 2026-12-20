@@ -452,7 +452,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let angle = heading * .pi/180
         let direction = Vector(sin(angle),cos(angle),0)
         let bias = Vector(settings.manualBiasX,settings.manualBiasY,settings.manualBiasZ)
-        let base = raw-bias
+        let base = raw-bias-Vector(settings.driftCompX,settings.driftCompY,0)
         if settings.enableAutoAlignment && walking && nav.usedVisual && length(nav.visualVelocity)>0.65 && dt<0.2 {
             let offset = atan2(nav.visualVelocity.y,nav.visualVelocity.x)-atan2(direction.y,direction.x)
             let diff = offset-headingCorrection

@@ -90,7 +90,7 @@ struct SettingsFormContent: View, Equatable {
     let syncTimer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
                 Section(header: Text(l("Core Routing Engine", "核心路由引擎"))) {
                     VStack(alignment: .leading, spacing: 5) {
@@ -120,7 +120,7 @@ struct SettingsFormContent: View, Equatable {
                     
                     Toggle(l("Enable SLAM Position Correction", "启用 SLAM 位置修正"), isOn: $enableSLAM)
                         .onChange(of: enableSLAM) { _, newValue in AppSettings.shared.enableSLAMCorrection = newValue }
-                    Toggle(l("Enable Dynamic Calibration (VIO)", "启用动态校准 (VIO)"), isOn: $enableDynamicCalib)
+                    Toggle(l("Online static bias learning", "静止时在线学习零偏"), isOn: $enableDynamicCalib)
                         .onChange(of: enableDynamicCalib) { _, newValue in AppSettings.shared.enableDynamicCalibration = newValue }
                 }
                 
@@ -137,12 +137,12 @@ struct SettingsFormContent: View, Equatable {
                     }
                     
                     HStack {
-                        Label(l("Global X Drift (m/s)", "全局 X 轴漂移 (m/s)"), systemImage: "move.3d")
+                        Label(l("X residual bias (m/s²)", "X 残余零偏 (m/s²)"), systemImage: "move.3d")
                         Spacer()
                         TextField("X", text: $driftXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftXStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.driftCompX = d } }
                     }
                     HStack {
-                        Label(l("Global Y Drift (m/s)", "全局 Y 轴漂移 (m/s)"), systemImage: "move.3d")
+                        Label(l("Y residual bias (m/s²)", "Y 残余零偏 (m/s²)"), systemImage: "move.3d")
                         Spacer()
                         TextField("Y", text: $driftYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftYStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.driftCompY = d } }
                     }
@@ -259,7 +259,7 @@ struct SettingsFormContent: View, Equatable {
                         
                         Divider()
                         
-                        Link(destination: URL(string: "https://github.com/nalaniflynns/imunavigator")!) {
+                        Link(destination: URL(string: "https://github.com/raycsec/imunavigator")!) {
                             HStack {
                                 Image(systemName: "curlybraces")
                                     .frame(width: 24)
@@ -273,7 +273,7 @@ struct SettingsFormContent: View, Equatable {
                         }
                         .padding(.vertical, 4)
                         
-                        Link(destination: URL(string: "https://github.com/nalaniflynns/imunavigator/issues")!) {
+                        Link(destination: URL(string: "https://github.com/raycsec/imunavigator/issues")!) {
                             HStack {
                                 Image(systemName: "ladybug")
                                     .frame(width: 24)
@@ -357,7 +357,7 @@ struct SettingsFormContent: View, Equatable {
     
     private func checkForUpdates(manual: Bool = false, retryCount: Int = 3) {
         if manual { updateStatus = l("Checking...", "检查中...") }
-        let url = URL(string: "https://api.github.com/repos/NalaniFlynns/IMUNavigator/releases/latest")!
+        let url = URL(string: "https://api.github.com/repos/raycsec/IMUNavigator/releases/latest")!
         URLSession.shared.dataTask(with: url) { data, _, error in
             if let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -464,7 +464,7 @@ struct SponsorView: View {
             return
         }
         
-        let urlStr = "https://raw.githubusercontent.com/NalaniFlynns/IMUNavigator/main/IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg"
+        let urlStr = "https://raw.githubusercontent.com/raycsec/IMUNavigator/main/IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg"
         guard let url = URL(string: urlStr) else { return }
         
         URLSession.shared.dataTask(with: url) { data, _, error in
