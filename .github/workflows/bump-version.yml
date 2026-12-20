@@ -21,33 +21,22 @@ jobs:
       pull-requests: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0 
 
-      - name: Update and Print Versions
+      - name: Update version
+        env:
+          VERSION: ${{ inputs.version }}
+          BUILD: ${{ inputs.build }}
         run: |
-          CURRENT_VERSION=$(xcrun agvtool what-marketing-version -terse1)
-          CURRENT_BUILD=$(xcrun agvtool what-version -terse)
-          
-          echo "========================================"
-          echo "Current Marketing Version: $CURRENT_VERSION"
-          echo "Current Build Number: $CURRENT_BUILD"
-          echo "========================================"
-          
-          xcrun agvtool new-marketing-version ${{ inputs.version }}
-          xcrun agvtool new-version -all ${{ inputs.build }}
-          
-          NEW_VERSION=$(xcrun agvtool what-marketing-version -terse1)
-          NEW_BUILD=$(xcrun agvtool what-version -terse)
-          
-          echo "========================================"
-          echo "New Marketing Version: $NEW_VERSION"
-          echo "New Build Number: $NEW_BUILD"
-          echo "========================================"
+          [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          [[ "$BUILD" =~ ^[0-9]+$ ]]
+          sed -i '' -E "s/MARKETING_VERSION = [^;]+;/MARKETING_VERSION = $VERSION;/g; s/CURRENT_PROJECT_VERSION = [^;]+;/CURRENT_PROJECT_VERSION = $BUILD;/g" IMUNavigator.xcodeproj/project.pbxproj
+          xcodebuild -list -project IMUNavigator.xcodeproj
 
       - name: Create Pull Request
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           commit-message: "chore: bump version to ${{ inputs.version }} (build ${{ inputs.build }})"

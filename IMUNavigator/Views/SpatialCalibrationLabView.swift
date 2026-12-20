@@ -45,7 +45,7 @@ struct SpatialLabContent: View, Equatable {
                         Text("Manual Yaw"); 
                         // 滑块实时应用
                         Slider(value: $localYawOffset, in: -180...180)
-                            .onChange(of: localYawOffset) { val in settings.imuYawOffset = val }
+                            .onChange(of: localYawOffset) { _, val in settings.imuYawOffset = val }
                         Text(String(format: "%.1f°", localYawOffset)).frame(width: 50) 
                     }
                 }

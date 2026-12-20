@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 
-nonisolated final class SessionWriter {
+nonisolated final class SessionWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.raysec.archive", qos: .utility)
     let url: URL
     private let json: Bool

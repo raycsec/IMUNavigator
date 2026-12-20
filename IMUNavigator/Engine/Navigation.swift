@@ -36,6 +36,13 @@ struct Navigation {
     var last = -Double.infinity
     var bias = BiasLearner()
     var variance = 0.2
+    private var covariance = 0.0
+    private var biasVariance = 0.0025
+    private var residualBias = Vector.zero
+    private var appliedVisual = -Double.infinity
+    private var appliedFix = -Double.infinity
+    private var wasRiding = false
+    private var pdrActive = false
     var previous: Vector?
     var visualAnchor: Vector?
     var visualTime = -Double.infinity
@@ -54,6 +61,7 @@ struct Navigation {
     }
 
     mutating func disconnect() {
+        appliedVisual = -.infinity
         visualAnchor = nil
         visualTime = -.infinity
         usedVisual = false
@@ -83,15 +91,33 @@ struct Navigation {
         visualPosition += delta
     }
 
+    private mutating func correct(_ measurement: Vector, noise: Double, learn: Bool) {
+        residual = measurement-velocity
+        let innovation = variance + noise
+        let robust = max(1,length(residual)/(4*sqrt(innovation)))
+        let denominator = variance + noise*robust*robust
+        let gain = variance/denominator
+        velocity += gain*residual
+        if learn && robust == 1 {
+            residualBias += residual*(covariance/denominator)
+            residualBias *= min(1,0.15/max(1e-9,length(residualBias)))
+            biasVariance = max(1e-7,biasVariance-covariance*covariance/denominator)
+        }
+        covariance *= 1-gain
+        variance *= 1-gain
+    }
+
     mutating func tick(time: Double, acceleration: Vector, gravity: Vector, quiet: Bool,
                        vehicle: Bool, walking: Bool, gnss: Vector?, steps: Vector?,
-                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector) -> Double {
+                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector, fixTime: Double = 0, fixSigma: Double = 0.5) -> Double {
         guard time > last, time.isFinite, length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
         guard dt <= 0.2 else {
             velocity = .zero
             previous = nil
+            variance = 4
+            covariance = 0
             quietTime = 0
             stopped = false
             disconnect()
@@ -99,6 +125,11 @@ struct Navigation {
         }
         if vehicle || (gnss.map { length($0) > 3.5 } ?? false) { vehicleUntil = time+15 }
         let riding = time < vehicleUntil
+        if riding != wasRiding {
+            disconnect()
+            wasRiding = riding
+            if riding { variance = 16 }
+        }
         usedVisual = !riding && abs(time-visualTime) < 0.12 && visualAnchor != nil
         let moving = riding || walking || steps != nil || (gnss.map { length($0) > 0.6 } ?? false)
             || (usedVisual && length(visualVelocity) > 0.10)
@@ -111,28 +142,39 @@ struct Navigation {
         if stopped {
             velocity = .zero
             variance = 0.01
+            covariance = 0
+            pdrActive = false
             visualPosition = position
             return dt
         }
+        if pdrActive && steps == nil && !usedVisual && !riding {
+            velocity.x = 0
+            velocity.y = 0
+        }
+        pdrActive = false
         let old = velocity
-        velocity += ((previous ?? corrected)+corrected)*(0.5*dt)
-        variance += 0.08*dt
+        let averaged = ((previous ?? corrected)+corrected)*0.5
+        velocity += (averaged-residualBias)*dt
+        variance += dt*(0.08-2*covariance+dt*biasVariance)
+        covariance -= dt*biasVariance
+        biasVariance = min(0.01,biasVariance+0.000001*dt)
         if !riding && !usedVisual {
             velocity.x *= pow(max(0.01,damping.x),dt)
             velocity.y *= pow(max(0.01,damping.y),dt)
         }
         velocity.z *= exp(-dt*1.8)
-        if let measurement = usedVisual ? visualVelocity : gnss {
-            residual = measurement-velocity
-            let noise = usedVisual ? 0.004 : 0.18
-            let gain = variance/(variance+noise/dt)
-            velocity += residual*gain
-            variance *= 1-gain
-        } else { residual = .zero }
+        if usedVisual && visualTime > appliedVisual {
+            appliedVisual = visualTime
+            correct(visualVelocity,noise:0.025,learn:learn)
+        } else if !usedVisual, let gnss, fixTime > appliedFix {
+            appliedFix = fixTime
+            correct(gnss,noise:max(0.04,fixSigma*fixSigma),learn:false)
+        } else if !usedVisual && gnss == nil { residual = .zero }
         var delta = (old+velocity)*(0.5*dt)
         if usedVisual {
             delta += (visualPosition-position-delta)*(1-exp(-dt*8))
         } else if walking && !riding, let steps {
+            pdrActive = true
             delta.x = steps.x
             delta.y = steps.y
             velocity.x = steps.x/dt
@@ -141,8 +183,9 @@ struct Navigation {
         if !usedVisual, let altitude, abs(altitude-position.z) < 8 {
             delta.z += (altitude-position.z)*(1-exp(-dt/3))
         }
+        let travelled = usedVisual ? length(visualVelocity)*dt : length(delta)
         position += delta
-        distance += length(delta)
+        distance += travelled
         return dt
     }
 }

@@ -112,6 +112,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     @Published var cameraActive = false
     @Published var archiveError: String?
     let localization = Relocalization()
+    private var recoveredName: String?
     private var prefixPath = [Vector]()
     var trace: [Vector] { prefixPath + renderPoints.map { Vector($0.x,$0.y,$0.z) } }
 
@@ -132,7 +133,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private let location = CLLocationManager()
     private let barometer = CMAltimeter()
     private let pedometer = CMPedometer()
-    private let bleScanner = BluetoothScanner()
+    private lazy var bleScanner = BluetoothScanner()
     private var liveActivity: Activity<INSActivityAttributes>?
     private var nav = Navigation()
     private var currentGNSS: CLLocation?
@@ -224,6 +225,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastError = 0
         secondError = 0
         errorTime = started
+        recoveredName = nil
         prefixPath = []
         localization.backtrack([])
         renderPoints = []
@@ -315,7 +317,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         RoNINModelWrapper.shared.switchToBackgroundMode(false)
         if isRecording {
             switchNavMode(to:AppSettings.shared.coreNavMode)
-            if localization.belongs(to:epoch) { findCheckpoint() }
+            if localization.belongs(to:epoch) || recoveredName != nil { findCheckpoint() }
         }
     }
 
@@ -348,7 +350,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             let t = frame.camera.transform.columns.3
             let camera = Vector(Double(t.x),-Double(t.z),Double(t.y))
             guard let (checkpoint,point) = localization.match(frame,position:camera) else { return }
-            if checkpoint.epoch != epoch {
+            if checkpoint.epoch != epoch && recoveredName != checkpoint.name {
+                recoveredName = checkpoint.name
                 prefixPath = checkpoint.path
                 renderPoints = []
                 nav.distance = checkpoint.distance
@@ -477,7 +480,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                                vehicle:vehicle,walking:walking,gnss:gps,steps:step,
                                altitude:settings.recordBarometer ? currentBaroAlt : nil,
                                learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
-                               damping:Vector(settings.dampingX,settings.dampingY,1))
+                               damping:Vector(settings.dampingX,settings.dampingY,1),
+                               fixTime:currentGNSS?.timestamp.timeIntervalSince1970 ?? 0,
+                               fixSigma:currentGNSS?.speedAccuracy ?? 1)
         guard elapsed > 0 else { return }
         if nav.stopped { blindV = .zero }
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }

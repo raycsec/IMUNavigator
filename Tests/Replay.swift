@@ -22,6 +22,20 @@ import simd
             precondition(n.visualPosition == p)
             print("PASS", hz, n.distance)
         }
+        var train = Navigation()
+        for i in 0...1000 {
+            _ = train.tick(time:Double(i)/100,acceleration:.zero,gravity:.zero,quiet:true,
+                           vehicle:false,walking:false,gnss:i<150 ? Vector(12,0,0) : nil,steps:nil,
+                           altitude:nil,learn:true,zupt:true,damping:.zero,fixTime:1)
+        }
+        precondition(!train.stopped && train.distance > 110 && train.distance < 121)
+        var walk = Navigation()
+        for i in 0...200 {
+            let step: Vector? = i <= 100 ? Vector(0.015,0,0) : nil
+            _ = walk.tick(time:Double(i)/100,acceleration:.zero,gravity:.zero,quiet:true,vehicle:false,walking:true,gnss:nil,steps:step,altitude:nil,learn:false,zupt:true,damping:.zero)
+            precondition(length(walk.velocity) < 1.51)
+        }
+        precondition(abs(walk.distance-1.5)<1e-6)
         var gate = LockGate()
         for i in 0..<30 {
             let matched = gate.accept(Vector(i < 10 ? 0 : 20,0,0),time:Double(i)/30)

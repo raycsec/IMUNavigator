@@ -59,7 +59,7 @@ struct SpatialScene: UIViewRepresentable {
     }
     func makeCoordinator() -> State { State() }
     func makeUIView(context: Context) -> SCNView {
-        let view = SCNView(frame:.zero,options:[.preferredRenderingAPI:SCNRenderingAPI.metal.rawValue])
+        let view = SCNView(frame:.zero,options:nil)
         view.backgroundColor = .clear
         view.isOpaque = false
         view.antialiasingMode = .multisampling4X

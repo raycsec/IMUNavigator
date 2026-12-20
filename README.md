@@ -1,91 +1,39 @@
-# IMUNavigator
+# IMUNavigator · Raysec 4
 
-[License: MIT](LICENSE) | Platform: iOS 16.0+ | Swift 5.9
+iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
-[English Version](#english-version) | [中文版](#中文版)
+[架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
----
+## 使用
 
-<a id="english-version"></a>
-## English Version
+- **融合**　选择融合模式，点击开始。相机预览与三维轨迹同时显示。选择 3D 可旋转和缩放，2D 可看平面轨迹。左上角显示实际 IMU 到达频率，波形按钮打开诊断。
+- **建点**　在纹理丰富、光线稳定的固定场景缓慢转身。进度满足后在右上菜单保存定位点。本机仅保留一个点，新点替换旧点。地图含环境空间特征，可从菜单清除。
+- **接续**　回到同一地点开始融合记录，选择重扫并接续。成功后恢复保存时的坐标、累计距离与回溯预览，后续数据写入新记录。同一记录回前台优先尝试已保存的本次地图。识别超时保留惯导坐标，不宣称闭环。
+- **回溯**　选择沿轨迹回溯，根据箭头和距离返回上一个轨迹节点。路径来自抽样点，不能判断障碍物或通行安全。
+- **地铁与汽车**　自动判断失效时，在启动车辆前打开乘车模式。模式会抑制零速误判与车厢相对运动，停车后手动关闭。无卫星信号、无初始速度且匀速时，IMU 不能恢复真实车速。
+- **调试**　渲染统计仅显示三维视图统计。使用 Xcode 的 Raysec Metal HUD 共享方案启动可打开系统 Metal Performance HUD。
 
-An advanced iOS sensor fusion engine demo integrating ARKit (VIO), Pedestrian Dead Reckoning (PDR), and RoNIN Neural Inertial Navigation. IMUNavigator provides a robust, real-time trajectory plotting and spatial alignment laboratory.
+## 算法与限制
 
-### Core Features
+请求 200 Hz，以硬件回调的单调时钟积分。实际频率依设备和系统负载变化。界面约 10 Hz 刷新，预览目标 30 FPS。记录间隔设为零可记录每个运动采样点，静止段使用心跳。后台依赖系统位置权限与调度，无法承诺锁屏或被挂起时持续采样。无相机时使用惯导、可用的定位速度及计步约束。
 
-* Cascade Sensor Fusion Engine: Seamlessly integrates Visual Inertial Odometry (ARKit), PDR, and Neural Network Dead Reckoning (RoNIN) for stable tracking.
-* Blind Mode (Pure IMU): Works entirely without camera input, relying solely on PDR and Neural Dead Reckoning with strict spatial alignment.
-* Real-time Trajectory Canvas: Auto-scaling bounds and live rendering of your moving path.
-* ZUPT (Zero Velocity Update): Intelligently detects physical stationary states to eliminate neural network drift.
-* Spatial Alignment Lab: Real-time velocity vector alignment (Auto Yaw) and manual calibration for pure IMU modes.
-* Dynamic Drift Compensation: Independent X/Y axis damping controls and manual drift compensation.
-* Live Activities & Background Mode: Track your metrics from the lock screen and continue logging in the background.
+使用速度与偏置协方差、残差降权和连续静止检测。静止在线学习为可选功能，训练限制在本次记录。原有 RoNIN 模型在行走时旁路推理，未将未经标定的输出作为位移真值。内部不确定度仅供调试。模型来源与适配限制见架构文档。
 
-### Technology Stack
+## 存储
 
-* Language: Swift
-* UI Framework: SwiftUI & Canvas
-* Sensors & Core API: CoreMotion, ARKit, CoreLocation
-* Machine Learning: CoreML (RoNIN implementation)
+SQLite 按序保存 LZFSE 压缩的会话块，最多每 256 点或约 3 秒提交。中断后可读取已提交块。历史页抽样预览，分享原文件可保留全部已提交点。兼容旧版单块 SQLite 和 JSON。JSON 流式写入并在正常停止时封尾，异常退出可能留下未完成文件。分享前核对定位和蓝牙数据。更换包名会创建独立沙盒，请先从旧版导出记录。
 
-### 💖 Support the Project
-IMUNavigator is an open-source initiative. If you find this project helpful for your research or daily use, consider buying the developer a coffee to support continuous development and ML model training!
-<br>
-<img src="IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg" width="250" alt="Sponsor Code"/>
+## 构建
 
-*(You can also support directly inside the App's Settings -> About & Support)*
+用 Xcode 26 打开 IMUNavigator.xcodeproj，真机运行需配置自己的签名团队。GitHub Actions 的 Navigation verification 在推送后执行数值回放、SQLite/JSON 往返、设备编译和模拟器启动检查。手动运行时勾选 package 才会在验证后输出 raysec-unsigned。无签名 IPA 需要重新签名后才能在常规 iPhone 上安装。
 
-### Installation
+本地 macOS 数值回放
 
-1. Clone the repository:
-   git clone https://github.com/NalaniFlynns/IMUNavigator.git
-2. Open IMUNavigator.xcodeproj in Xcode.
-3. Select your physical iOS device.
-4. Build and Run.
+```sh
+swiftc -O IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
+/tmp/replay
+```
 
-### License
-This project is licensed under the MIT License.
+## 支持
 
-
----
-
-<a id="中文版"></a>
-## 中文版
-
-一款先进的 iOS 传感器融合引擎demo，深度集成了 ARKit 视觉惯性里程计 (VIO)、行人航位推算 (PDR) 以及 RoNIN 神经网络惯性导航技术。IMUNavigator 提供了强大的实时轨迹绘制与空间对齐实验功能。
-
-### 核心功能
-
-* 级联传感器融合引擎: 无缝集成视觉惯性导航 (ARKit)、PDR 和神经网络航位推算 (RoNIN)，提供高稳定性的追踪。
-* 盲推模式 (纯 IMU): 完全脱离摄像头输入，仅依靠 PDR 和神经网络运行，并支持严格的空间对齐。
-* 实时轨迹画布: 支持包围盒自动缩放机制，实时渲染平滑的运动轨迹。
-* 零速修正 (ZUPT): 智能检测物理静止状态，彻底消除神经网络的静态漂移幻觉。
-* 空间对齐实验室: 支持基于实时速度矢量的自动偏航角对齐 (Auto Yaw) 和纯 IMU 模式下的手动校准补偿。
-* 动态漂移补偿: 提供独立的 X 轴/Y 轴阻尼控制与手动漂移常数补偿。
-* 实时活动与后台模式: 支持锁屏灵动岛 (Live Activities) 数据监控与纯后台持续记录。
-
-### 技术栈
-
-* 开发语言: Swift
-* UI 框架: SwiftUI 与原生 Canvas 渲染
-* 底层框架: CoreMotion, ARKit, CoreLocation
-* 机器学习: CoreML (基于 RoNIN 架构的模型部署)
-
-### 💖 赞赏与支持
-IMUNavigator 是一款个人开源项目。如果您觉得这个项目对您的课题研究或日常使用有帮助，欢迎请开发者喝杯咖啡，您的支持将用于维持项目的持续开发与机器学习模型的训练优化！
-<br>
-<img src="IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg" width="250" alt="赞赏码"/>
-
-*（您也可以直接在 App 内部的「Settings -> About & Support」中扫码进行赞赏）*
-
-### 安装指南
-
-1. 克隆本仓库到本地:
-   git clone https://github.com/NalaniFlynns/IMUNavigator.git
-2. 在 Xcode 中打开 IMUNavigator.xcodeproj 文件。
-3. 选择你的 iOS 真机设备。
-4. 编译并运行。
-
-### 开源协议
-本项目基于 MIT 协议开源。
-
+保留原项目的[开发者赞赏入口](IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg)。
