@@ -4,9 +4,40 @@ import Charts
 
 struct HistoryView: View {
     @EnvironmentObject var engine: SensorFusionEngine
+    var onNavigate: (() -> Void)? = nil
+
     var body: some View {
-        ArchiveList(recording:engine.isRecording, current:engine.currentArchive, finishing:engine.finishingArchives)
-            .equatable()
+        ArchiveList(recording:engine.isRecording,current:engine.currentArchive,
+                    finishing:engine.finishingArchives,onNavigate:onNavigate).equatable()
+    }
+}
+
+private nonisolated struct ArchiveFile: Identifiable, Sendable {
+    let id: URL
+    let date: Date
+    let size: Int
+    let name: String?
+    var format: String { id.pathExtension == "sqlite" ? "SQLite" : "JSON" }
+
+    static func title(_ url:URL) -> String? {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let fields = stem.split(separator:"_")
+        guard fields.count == 3,fields[0] == "INS",Int(fields[1]) != nil,
+              UUID(uuidString:String(fields[2])) != nil else { return stem }
+        return nil
+    }
+
+    static func read() throws -> [Self] {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey,.fileSizeKey,.creationDateKey,.contentModificationDateKey]
+        let urls = try FileManager.default.contentsOfDirectory(at:.documentsDirectory,
+                                                              includingPropertiesForKeys:Array(keys),
+                                                              options:.skipsHiddenFiles)
+        return urls.compactMap { url -> Self? in
+            guard ["sqlite","json"].contains(url.pathExtension),
+                  let info = try? url.resourceValues(forKeys:keys),info.isRegularFile == true else { return nil }
+            return Self(id:url,date:info.creationDate ?? info.contentModificationDate ?? .distantPast,
+                        size:info.fileSize ?? 0,name:title(url))
+        }.sorted { $0.date > $1.date }
     }
 }
 
@@ -14,149 +45,329 @@ private struct ArchiveList: View, Equatable {
     let recording: Bool
     let current: URL?
     let finishing: Set<URL>
-    @State private var files: [URL] = []
+    let onNavigate: (() -> Void)?
+    @State private var files = [ArchiveFile]()
+    @State private var pendingDelete: ArchiveFile?
+    @State private var refresh = 0
+    @State private var ready = false
+    @State private var failure = ""
+    @State private var query = ""
 
-    static func == (lhs: ArchiveList, rhs: ArchiveList) -> Bool {
+    static func == (lhs:Self,rhs:Self) -> Bool {
         lhs.recording == rhs.recording && lhs.current == rhs.current && lhs.finishing == rhs.finishing
     }
 
-    private var visible: [URL] {
-        var reserved = Set(finishing.map(\.lastPathComponent))
-        if let current { reserved.insert(current.lastPathComponent) }
-        return files.filter { !reserved.contains($0.lastPathComponent) }
+    private func reserved(_ url:URL) -> Bool {
+        current?.lastPathComponent == url.lastPathComponent || finishing.contains { $0.lastPathComponent == url.lastPathComponent }
     }
 
     var body: some View {
+        let visible = files.filter { !reserved($0.id) }
         NavigationStack {
-            List {
-                ForEach(visible, id: \.self) { url in
-                    NavigationLink(destination: SessionDetailView(fileURL: url, onDeleted: { loadFiles() })) {
-                        HStack {
-                            Image(systemName: url.pathExtension == "json" ? "doc.text.fill" : "externaldrive.fill").foregroundColor(.blue)
-                            VStack(alignment: .leading) { Text(url.deletingPathExtension().lastPathComponent).font(.headline); Text(fileSize(url: url)).font(.caption).foregroundColor(.gray) }
+            Group {
+                if !ready { ProgressView("正在读取轨迹库…") }
+                else if visible.isEmpty { empty }
+                else { library(visible) }
+            }
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(InspectorBackground()).tint(.mint)
+            .navigationTitle("轨迹库")
+            .task(id:refresh) { await load() }
+            .onChange(of:recording) { _,_ in refresh += 1 }
+            .onChange(of:finishing) { _,_ in refresh += 1 }
+            .alert("操作失败",isPresented:Binding(get:{ !failure.isEmpty },set:{ if !$0 { failure = "" } })) {
+                Button("知道了",role:.cancel) {}
+            } message: { Text(failure) }
+            .confirmationDialog("永久删除这条轨迹？",isPresented:Binding(
+                get:{ pendingDelete != nil },set:{ if !$0 { pendingDelete = nil } }
+            ),titleVisibility:.visible,presenting:pendingDelete) { file in
+                Button("删除",role:.destructive) {
+                    guard !reserved(file.id) else { return }
+                    do { try FileManager.default.removeItem(at:file.id); refresh += 1 }
+                    catch { failure = error.localizedDescription }
+                }
+                Button("取消",role:.cancel) {}
+            }
+        }
+    }
+
+    private var empty: some View {
+        ScrollView {
+            VStack(spacing:24) {
+                Image(systemName:recording ? "record.circle" : "map.fill")
+                    .font(.system(size:52,weight:.light)).symbolRenderingMode(.hierarchical).foregroundStyle(.mint)
+                    .frame(width:104,height:104).glassEffect(.regular,in:.circle)
+                    .accessibilityHidden(true)
+                VStack(spacing:10) {
+                    Text(recording ? "正在记录轨迹" : finishing.isEmpty ? "尚无轨迹" : "正在保存轨迹")
+                        .font(.title2.bold())
+                    Text(recording ? "结束记录后，可在这里回看和导出轨迹。" : finishing.isEmpty ? "在导航页开始一次记录。完成后，轨迹会自动保存在此设备上。" : "正在写入最后一批记录，完成后会自动显示。")
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .frame(maxWidth:300)
+                }
+                if let onNavigate {
+                    Button(action:onNavigate) {
+                        Label(recording ? "返回导航" : "前往导航",systemImage:"location.north.line.fill")
+                            .padding(.horizontal,16)
+                    }.buttonStyle(.glassProminent).controlSize(.large)
+                }
+                HStack {
+                    Label("三维回看",systemImage:"cube")
+                    Spacer()
+                    Label("逐点查看",systemImage:"scope")
+                    Spacer()
+                    Label("原始数据",systemImage:"square.and.arrow.up")
+                }
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.horizontal,14).padding(.vertical,16)
+                .background(.thinMaterial,in:.rect(cornerRadius:18))
+                .padding(.top,10)
+            }.padding(.horizontal,20).padding(.vertical,44)
+        }.refreshable { await load() }
+    }
+
+    private func library(_ visible:[ArchiveFile]) -> some View {
+        let matching = query.isEmpty ? visible : visible.filter {
+            let label = ($0.name ?? "")+" "+$0.format+" "+$0.date.formatted(date:.numeric,time:.shortened)
+            return label.localizedCaseInsensitiveContains(query)
+        }
+        let bytes = visible.reduce(Int64.zero) { $0 + Int64($1.size) }
+        return List {
+            Section {
+                HStack {
+                    Label("\(visible.count) 条轨迹",systemImage:"map").foregroundStyle(.mint)
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)).monospacedDigit()
+                }.font(.headline)
+                if recording || !finishing.isEmpty {
+                    Label(recording ? "当前记录结束后自动收录" : "正在完成最后一次写入",systemImage:"clock.arrow.circlepath")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if matching.isEmpty {
+                ContentUnavailableView.search(text:query)
+            } else {
+                Section("按创建时间排列") {
+                    ForEach(matching) { file in
+                        NavigationLink {
+                            SessionDetailView(fileURL:file.id,onDeleted:{ refresh += 1 })
+                        } label: {
+                            archiveRow(file)
+                        }
+                        .swipeActions(allowsFullSwipe:false) {
+                            Button(role:.destructive) { pendingDelete = file } label: {
+                                Label("删除",systemImage:"trash")
+                            }
+                            ShareLink(item:file.id) { Label("导出",systemImage:"square.and.arrow.up") }.tint(.teal)
                         }
                     }
-                }.onDelete(perform: deleteFiles)
-            }.navigationTitle("轨迹库").onAppear(perform: loadFiles)
-                .onChange(of:recording) { _,_ in loadFiles() }
-                .onChange(of:finishing) { _,_ in loadFiles() }
+                }
+            }
         }
+        .scrollContentBackground(.hidden)
+        .searchable(text:$query,prompt:"搜索名称、日期或格式")
+        .refreshable { await load() }
     }
-    func loadFiles() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        if let urls = try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.fileSizeKey]) {
-            files = urls.filter { $0.pathExtension == "json" || $0.pathExtension == "sqlite" }
-                .sorted { $0.lastPathComponent > $1.lastPathComponent }
+
+    private func archiveRow(_ file:ArchiveFile) -> some View {
+        let date = file.date.formatted(date:.numeric,time:.standard)
+        return HStack(spacing:12) {
+            Image(systemName:file.format == "SQLite" ? "externaldrive.fill" : "doc.text.fill")
+                .font(.body).foregroundStyle(.mint).frame(width:36,height:36)
+                .background(.mint.opacity(0.1),in:.rect(cornerRadius:11))
+            VStack(alignment:.leading,spacing:5) {
+                Text(file.name ?? date).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                let size = ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)
+                Text([file.name == nil ? nil : date,file.format,size].compactMap { $0 }.joined(separator:" · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical,5)
+    }
+
+    private func load() async {
+        do {
+            let updated = try await Task.detached(priority:.utility) { try ArchiveFile.read() }.value
+            guard !Task.isCancelled else { return }
+            files = updated
+        } catch {
+            guard !Task.isCancelled else { return }
+            failure = error.localizedDescription
         }
+        ready = true
     }
-    func deleteFiles(at offsets: IndexSet) {
-        let visibleFiles = visible
-        for index in offsets where visibleFiles.indices.contains(index) {
-            try? FileManager.default.removeItem(at:visibleFiles[index])
-        }
-        loadFiles()
-    }
-    func fileSize(url: URL) -> String { guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path), let size = attrs[.size] as? Int64 else { return "Unknown" }; return String(format: "%.2f MB", Double(size) / 1024.0 / 1024.0) }
 }
 
+
 struct SessionDetailView: View {
-    @State var currentURL: URL; let onDeleted: () -> Void
+    @State private var currentURL: URL
+    let onDeleted: () -> Void
     @State private var display = 0
     @AppStorage("recordGNSS") private var recordGNSS = true
+    @AppStorage("sceneHUD") private var hud = false
+    @AppStorage("showAltitudeChart") private var altitude = true
+    @AppStorage("showErrorChart") private var errorChart = true
     @State private var session: TrackingSession?
-    @State private var renderPoints: [TrackingPoint] = []; @State private var chartPoints: [TrackingPoint] = []
+    @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
-    @State private var selectedPoint: TrackingPoint?; @State private var isLoading = true
+    @State private var route = [Vector]()
+    @State private var selectedPoint: TrackingPoint?
+    @State private var isLoading = true
+    @State private var requested = false
     @State private var exportOnly = false
-    @State private var showRenameAlert = false; @State private var newName = ""
-    @Environment(\.presentationMode) var presentationMode
-    
-    init(fileURL: URL, onDeleted: @escaping () -> Void) { self._currentURL = State(initialValue: fileURL); self.onDeleted = onDeleted }
+    @State private var showRenameAlert = false
+    @State private var showDeleteAlert = false
+    @State private var showCharts = false
+    @State private var newName = ""
+    @State private var failure = ""
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var sizeClass
 
-    private func route(_ data: TrackingSession) -> [Vector] {
-        (data.prefixPath ?? []) + data.points.map { Vector($0.x,$0.y,$0.z) }
+    init(fileURL:URL,onDeleted:@escaping () -> Void) {
+        _currentURL = State(initialValue:fileURL)
+        self.onDeleted = onDeleted
     }
-    
+
     var body: some View {
-        VStack {
+        Group {
             if isLoading { ProgressView("正在读取轨迹…") }
             else if exportOnly {
                 ContentUnavailableView {
-                    Label("记录过大，无法整段预览",systemImage:"doc.text")
+                    Label("文件过大，无法整段预览",systemImage:"doc.text")
                 } description: {
-                    Text("JSON 或旧版数据库的单条记录超过 32 MiB。可导出完整文件查看。")
+                    Text("JSON 或旧版数据库的单条记录超过 32 MiB，可导出原文件查看。")
                 } actions: {
                     ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
                 }
             } else if let data = session {
-                HStack { Text("里程 \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) 个预览点").foregroundColor(.gray) }.padding().glassEffect(.regular,in:.rect(cornerRadius:22)).padding(.horizontal)
-                Picker("轨迹",selection:$display) {
-                    Image(systemName:"cube").accessibilityLabel("三维轨迹").tag(0)
-                    Image(systemName:"square.grid.2x2").accessibilityLabel("平面轨迹与选点").tag(1)
-                    if recordGNSS && data.geoReference != nil { Image(systemName:"map").accessibilityLabel("地图").tag(2) }
-                }.pickerStyle(.segmented).padding(.horizontal)
-                if display == 2,recordGNSS,let reference = data.geoReference {
-                    WorldMapView(reference:reference,points:route(data),target:nil)
-                        .equatable().frame(minHeight:200,maxHeight:.infinity).padding(.horizontal)
-                } else if display == 0 {
-                    SpatialScene(path:route(data),hud:false)
-                        .frame(minHeight:200,maxHeight:.infinity).glassEffect(.clear,in:.rect(cornerRadius:24)).padding(.horizontal)
-                } else {
-                    TrajectoryCanvas(points: renderPoints, bounds: renderBounds, onPointSelected: { pt in selectedPoint = pt }).frame(minHeight: 200, maxHeight: .infinity).background(Color.black.opacity(0.05)).cornerRadius(12).padding(.horizontal)
-                }
-                VStack(alignment: .leading) {
-                    let firstTime = chartPoints.first?.timestamp ?? 0
-                    if AppSettings.shared.showAltitudeChart {
-                        Chart(chartPoints) { point in LineMark(x: .value("T", point.timestamp - firstTime), y: .value("A", point.z)).foregroundStyle(.blue) }.chartXAxis(.hidden).frame(height: 40)
-                    }
-                    if AppSettings.shared.showErrorChart {
-                        Chart(chartPoints) { point in
-                            let yVal = AppSettings.shared.errorChartMode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
-                            AreaMark(x: .value("T", point.timestamp - firstTime), y: .value("E", yVal)).foregroundStyle(.red.opacity(0.3))
-                        }.chartXAxis(.hidden).frame(height: 40)
-                    }
-                }.padding(.horizontal)
-                
-                if display == 1,let pt = selectedPoint {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let meters = pt.recoveredDistance { Text(String(format:"计步补记 %.2f 米 · 无方向",meters)).foregroundStyle(.cyan) }
-                            if let seconds = pt.gapSeconds { Text(String(format:"传感器断档 %.2f 秒",seconds)).foregroundStyle(.orange) }
-                            Text("Point ID: \(pt.id) [\(pt.source.rawValue)]").font(.headline)
-                            let t = Date(timeIntervalSince1970: pt.timestamp).formatted(date: .omitted, time: .standard)
-                            Text("Time: \(t)  |  ZUPT: \(pt.isZUPTActive ? "YES" : "NO")")
-                            Text(String(format: "XYZ: (%.2f, %.2f, %.2f)m", pt.x, pt.y, pt.z))
-                            Text(String(format: "Spd: %.2fm/s | Res: %.3fm", pt.speed, pt.residual))
-                            Divider()
-                            if let lat = pt.latitude, let lon = pt.longitude { Text(String(format: "GNSS LatLon: %.5f, %.5f", lat, lon)) } else { Text("GNSS LatLon: N/A") }
-                            if let gAcc = pt.gnssAccuracy, let gAlt = pt.gnssAltitude { Text(String(format: "GNSS: Acc %.1fm | Alt %.1fm", gAcc, gAlt)) } else { Text("GNSS Acc/Alt: N/A") }
-                            if let bAlt = pt.barometerAltitude { Text(String(format: "Baro Alt: %.2fm", bAlt)) } else { Text("Baro: N/A") }
-                            if let acc = pt.acceleration { Text(String(format: "Accel XYZ: (%.2f, %.2f, %.2f)", acc.x, acc.y, acc.z)) } else { Text("Accel: N/A") }
-                        }.font(.system(.footnote, design: .monospaced)).padding().frame(maxWidth: .infinity, alignment: .leading).background(Color(UIColor.secondarySystemBackground)).cornerRadius(12).padding(.horizontal)
-                    }.frame(height: 140)
-                } else if display != 2 {
-                    Text(display == 1 ? "点选轨迹查看记录" : "切换到二维视图可点选采样记录").font(.caption).foregroundColor(.gray).padding()
-                }
-            } else { Text("无法读取记录").foregroundColor(.red) }
-        }
-        .navigationTitle(currentURL.deletingPathExtension().lastPathComponent).navigationBarTitleDisplayMode(.inline)
-        .onChange(of:recordGNSS) { _,enabled in
-            if !enabled && display == 2 { display = 0 }
-        }
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button(action: { newName = currentURL.deletingPathExtension().lastPathComponent; showRenameAlert = true }) { Label("Rename", systemImage: "pencil") }
-                        .disabled(isLoading)
-                    ShareLink(item: currentURL) { Label("Export", systemImage: "square.and.arrow.up") }
-                    Button(role: .destructive, action: deleteFile) { Label("Delete", systemImage: "trash") }
-                } label: { Image(systemName: "ellipsis.circle") }
+                preview(data)
+            } else {
+                ContentUnavailableView("无法读取轨迹",systemImage:"exclamationmark.triangle",
+                                       description:Text("请检查文件格式，也可以从右上角导出原文件。"))
             }
-        }.onAppear { loadSessionDataAsync() }
-        .alert("Rename File", isPresented: $showRenameAlert) { TextField("New Name", text: $newName); Button("Cancel", role: .cancel) { }; Button("Save") { let newURL = currentURL.deletingLastPathComponent().appendingPathComponent("\(newName).\(currentURL.pathExtension)"); if (try? FileManager.default.moveItem(at: currentURL, to: newURL)) != nil { currentURL = newURL; onDeleted() } } }
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background(InspectorBackground()).tint(.mint)
+        .navigationTitle(ArchiveFile.title(currentURL) ?? session?.metadata.startTime.formatted(date:.numeric,time:.shortened) ?? "轨迹详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of:recordGNSS) { _,enabled in if !enabled && display == 2 { display = 0 } }
+        .toolbar {
+            ToolbarItem(placement:.topBarTrailing) { actions }
+        }
+        .onAppear {
+            guard !requested else { return }
+            requested = true
+            loadSessionDataAsync()
+        }
+        .alert("重命名轨迹",isPresented:$showRenameAlert) {
+            TextField("新名称",text:$newName)
+            Button("取消",role:.cancel) {}
+            Button("保存") { rename() }
+        }
+        .confirmationDialog("永久删除这条轨迹？",isPresented:$showDeleteAlert,titleVisibility:.visible) {
+            Button("删除",role:.destructive) {
+                do {
+                    try FileManager.default.removeItem(at:currentURL)
+                    dismiss()
+                    onDeleted()
+                } catch { failure = error.localizedDescription }
+            }
+            Button("取消",role:.cancel) {}
+        }
+        .alert("操作失败",isPresented:Binding(get:{ !failure.isEmpty },set:{ if !$0 { failure = "" } })) {
+            Button("知道了",role:.cancel) {}
+        } message: { Text(failure) }
+        .sheet(item:$selectedPoint) { point in
+            HistoryPointInspector(point:point).presentationDetents([.medium,.large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented:$showCharts) {
+            HistoryCharts(points:chartPoints).presentationDetents([.medium,.large])
+                .presentationDragIndicator(.visible)
+        }
     }
-    
-    func loadSessionDataAsync() {
+
+    private var actions: some View {
+        Menu {
+            Button {
+                newName = ArchiveFile.title(currentURL) ?? ""
+                showRenameAlert = true
+            } label: { Label("重命名",systemImage:"pencil") }
+            ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
+            Button(role:.destructive) { showDeleteAlert = true } label: { Label("删除",systemImage:"trash") }
+        } label: {
+            Image(systemName:"ellipsis.circle")
+        }.disabled(isLoading).accessibilityLabel("管理轨迹")
+    }
+
+    private func preview(_ data:TrackingSession) -> some View {
+        let compact = sizeClass == .compact
+        return VStack(spacing:compact ? 5 : 12) {
+            if !compact {
+                HStack {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(String(format:"%.1f m",data.totalDistance)).font(.title2.weight(.semibold))
+                        Text("\(data.points.count) 个预览点").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if altitude || errorChart {
+                        Button { showCharts = true } label: {
+                            Label("曲线",systemImage:"chart.xyaxis.line")
+                        }.buttonStyle(.glass)
+                    }
+                }.monospacedDigit()
+            }
+            HStack(spacing:12) {
+                if compact { Text(String(format:"%.1f m",data.totalDistance)).font(.subheadline.monospacedDigit()) }
+                Picker("轨迹视图",selection:$display) {
+                    Text("三维").tag(0)
+                    Text("平面").tag(1)
+                    if recordGNSS && data.geoReference != nil { Text("地图").tag(2) }
+                }.pickerStyle(.segmented)
+                if compact && (altitude || errorChart) {
+                    Button { showCharts = true } label: {
+                        Image(systemName:"chart.xyaxis.line")
+                    }.buttonStyle(.glass).accessibilityLabel("显示曲线")
+                }
+            }
+            Group {
+                if display == 2,recordGNSS,let reference = data.geoReference {
+                    WorldMapView(reference:reference,points:route,target:nil).equatable()
+                } else if display == 0 {
+                    SpatialScene(path:route,hud:hud)
+                } else {
+                    TrajectoryCanvas(points:data.points,bounds:renderBounds,onPointSelected:{ selectedPoint = $0 },
+                                     previous:data.prefixPath ?? [],northAngle:data.geoReference?.sessionYaw ?? 0)
+                        .padding(.horizontal,6)
+                }
+            }
+            .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
+            .background(.black.opacity(0.26)).clipShape(.rect(cornerRadius:20))
+            if !compact && display != 2 {
+                Label(display == 1 ? "轻点轨迹查看采样数据" : "切换到平面视图可逐点查看",
+                      systemImage:display == 1 ? "hand.tap" : "square.grid.2x2")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
+    }
+
+    private func rename() {
+        let name = newName.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty,!name.hasPrefix("."),!name.contains("/"),!name.contains(":"),
+              name.rangeOfCharacter(from:.controlCharacters) == nil else {
+            failure = "请输入有效名称，避免使用斜杠、冒号或以点开头。"
+            return
+        }
+        let destination = currentURL.deletingLastPathComponent().appendingPathComponent(name,isDirectory:false)
+            .appendingPathExtension(currentURL.pathExtension)
+        guard destination != currentURL else { return }
+        do {
+            try FileManager.default.moveItem(at:currentURL,to:destination)
+            currentURL = destination
+            onDeleted()
+        } catch { failure = error.localizedDescription }
+    }
+
+    private func loadSessionDataAsync() {
         isLoading = true
         exportOnly = false
         let url = currentURL
@@ -202,7 +413,7 @@ struct SessionDetailView: View {
                     }
                 }
             }
-            
+
             guard var session = loadedSession else {
                 let export = tooLarge
                 DispatchQueue.main.async {
@@ -213,7 +424,7 @@ struct SessionDetailView: View {
                 }
                 return
             }
-            
+
             var rPts: [TrackingPoint] = []; var last: TrackingPoint? = nil
             let skip = max(1,(session.points.count+4095)/4096)
             for index in stride(from:0,to:session.points.count,by:skip) {
@@ -223,24 +434,114 @@ struct SessionDetailView: View {
                     if d > 0.2 || a > 5.0 || p.gapSeconds != nil || p.recoveredDistance != nil { rPts.append(p); last = p }
                 } else { rPts.append(p); last = p }
             }
-            
+
             if let p = session.points.last, p.id != last?.id { rPts.append(session.preview(p)) }
             let xs = rPts.map { $0.x }; let ys = rPts.map { $0.y }; let zs = rPts.map { $0.z }
             let minX = xs.min() ?? 0; let maxX = xs.max() ?? 0
             let minY = ys.min() ?? 0; let maxY = ys.max() ?? 0
             let minZ = zs.min() ?? 0; let maxZ = zs.max() ?? 0
-            let bounds = RenderBounds(center: CGPoint(x: (minX + maxX)/2, y: (minY + maxY)/2), maxRange: CGFloat(max(maxX - minX, maxY - minY, 1.0)), minZ: minZ, maxZ: maxZ)
-            
-            let step = max(1, rPts.count / 200)
-            let cPoints = stride(from: 0, to: rPts.count, by: step).map { rPts[$0] }
-            
+            let bounds = RenderBounds(center: CGPoint(x: (minX + maxX)/2, y: (minY + maxY)/2), maxRange: CGFloat(max(hypot(maxX - minX,maxY - minY),1.0)), minZ: minZ, maxZ: maxZ)
+
+            let step = max(1,(rPts.count+199)/200)
+            var samples = stride(from:0,to:rPts.count,by:step).map { rPts[$0] }
+            if let last = rPts.last,last.id != samples.last?.id { samples.append(last) }
+            let cPoints = samples
+            let route = (session.prefixPath ?? []) + rPts.map { Vector($0.x,$0.y,$0.z) }
+
             session.points = rPts
             let preview = session
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
-                self.session = preview; self.renderPoints = preview.points; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
+                self.session = preview; self.route = route; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
             }
         }
     }
-    func deleteFile() { try? FileManager.default.removeItem(at: currentURL); presentationMode.wrappedValue.dismiss(); onDeleted() }
+}
+
+
+private struct HistoryPointInspector: View {
+    let point: TrackingPoint
+    @AppStorage("recordGNSS") private var gnss = true
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing:16) {
+                HStack {
+                    Label("采样点 \(point.id)",systemImage:"scope").font(.headline)
+                    Spacer()
+                    Text(Date(timeIntervalSince1970:point.timestamp),format:.dateTime.hour().minute().second())
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }.padding(.top,8)
+                if let meters = point.recoveredDistance {
+                    Label(String(format:"计步补记 %.2f m · 无方向",meters),systemImage:"figure.walk")
+                        .foregroundStyle(.cyan)
+                }
+                if let seconds = point.gapSeconds {
+                    Label(String(format:"传感器断档 %.2f s",seconds),systemImage:"clock.badge.exclamationmark")
+                        .foregroundStyle(.orange)
+                }
+                InstrumentCard(title:"运动状态",icon:"location.north.line") {
+                    LabeledContent("定位来源",value:point.source.rawValue)
+                    LabeledContent("零速修正",value:point.isZUPTActive ? "已触发" : "未触发")
+                    LabeledContent("位置 · m",value:String(format:"%.2f, %.2f, %.2f",point.x,point.y,point.z))
+                    LabeledContent("航向",value:String(format:"%.1f°",point.heading))
+                    LabeledContent("速度",value:String(format:"%.2f m/s",point.speed))
+                    LabeledContent("速度残差",value:String(format:"%.3f m/s",point.residual))
+                }
+                InstrumentCard(title:"传感器观测",icon:"waveform.path.ecg") {
+                    if gnss {
+                        if let lat = point.latitude,let lon = point.longitude {
+                            LabeledContent("经纬度",value:String(format:"%.5f, %.5f",lon,lat))
+                        } else { LabeledContent("经纬度",value:"—") }
+                        LabeledContent("水平精度",value:meters(point.gnssAccuracy))
+                        LabeledContent("GNSS 海拔",value:meters(point.gnssAltitude))
+                    }
+                    LabeledContent("气压高度",value:meters(point.barometerAltitude))
+                    LabeledContent("加速度 · g",value:vector(point.acceleration))
+                    LabeledContent("角速度 · rad/s",value:vector(point.rotationRate))
+                }
+            }.font(.subheadline.monospacedDigit()).padding()
+        }.background(InspectorBackground())
+    }
+
+    private func meters(_ value:Double?) -> String {
+        value.map { String(format:"%.2f m",$0) } ?? "—"
+    }
+
+    private func vector(_ value:Vector?) -> String {
+        value.map { String(format:"%.2f, %.2f, %.2f",$0.x,$0.y,$0.z) } ?? "—"
+    }
+}
+
+private struct HistoryCharts: View {
+    let points: [TrackingPoint]
+    @AppStorage("showAltitudeChart") private var altitude = true
+    @AppStorage("showErrorChart") private var errorChart = true
+    @AppStorage("errorChartMode") private var mode: ErrorChartMode = .cumulative
+
+    var body: some View {
+        let first = points.first?.timestamp ?? 0
+        ScrollView {
+            VStack(spacing:16) {
+                if altitude {
+                    InstrumentCard(title:"相对高度 · m",icon:"mountain.2") {
+                        Chart(points) { point in
+                            LineMark(x:.value("秒",point.timestamp-first),y:.value("高度",point.z))
+                                .foregroundStyle(.mint)
+                        }.chartXAxisLabel("秒").frame(height:140)
+                    }
+                }
+                if errorChart {
+                    InstrumentCard(title:mode == .cumulative ? "累计位置不确定度 · m" : "近一秒位置不确定度 · m",
+                                   icon:"chart.line.uptrend.xyaxis") {
+                        Chart(points) { point in
+                            let value = mode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
+                            AreaMark(x:.value("秒",point.timestamp-first),y:.value("误差估计",value))
+                                .foregroundStyle(.orange.opacity(0.35))
+                        }.chartXAxisLabel("秒").frame(height:140)
+                    }
+                }
+            }.padding().padding(.top,8)
+        }.background(InspectorBackground())
+    }
 }

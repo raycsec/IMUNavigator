@@ -263,6 +263,24 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         startMotion()
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--verify-handoff") { startLifecycleProbe() }
+        if ProcessInfo.processInfo.arguments.contains("--stress-ui") {
+            Task { @MainActor [weak self] in
+                for tick in 1...9000 {
+                    guard let self else { return }
+                    self.objectWillChange.send()
+                    self.debugState.imuFPS = 180+Double(tick%20)
+                    self.autoAlignValueDisplay = sin(Double(tick)/60)*5
+                    let t = Double(tick)/60
+                    self.windowAR.append((t,Vector(t,sin(t),0)))
+                    self.windowBlind.append((t,Vector(t,sin(t*1.02),0)))
+                    if self.windowAR.count>300 { self.windowAR.removeFirst(); self.windowBlind.removeFirst() }
+                    if tick%30==0 {
+                        try? String(tick).write(to:URL.documentsDirectory.appendingPathComponent("ui-stress.count"),atomically:true,encoding:.utf8)
+                    }
+                    try? await Task.sleep(for:.milliseconds(16))
+                }
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-route") {
             statusText = "模拟轨迹"
             let route = [Vector(0,0,0),Vector(6,4,0.2),Vector(6,14,1.6),Vector(13,16,2.6),

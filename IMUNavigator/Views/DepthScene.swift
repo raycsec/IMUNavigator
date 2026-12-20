@@ -371,7 +371,7 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         }
         #endif
         command.addCompletedHandler { _ in
-            withExtendedLifetime(textures) { tracker.signal() }
+            withExtendedLifetime(textures) { _ = tracker.signal() }
         }
         sent = true
         command.commit()

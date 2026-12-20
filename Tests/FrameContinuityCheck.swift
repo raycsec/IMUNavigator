@@ -78,6 +78,51 @@ import simd
         precondition(!bridge.ready)
     }
 
+    static func checkDropouts() {
+        var bridge = FrameContinuity()
+        bridge.begin(at:0,reset:true)
+        for i in 0...10 {
+            let t = Double(i)/50
+            pose(&bridge,t:t,yaw:0)
+            image(&bridge,t:t,yaw:0,frame:0.2)
+        }
+        precondition(bridge.ready)
+        var repeated = bridge
+        var highRate = bridge
+        precondition(!image(&bridge,t:0.24,yaw:0,frame:0.2) && bridge.ready)
+        pose(&bridge,t:0.25,yaw:0)
+        precondition(image(&bridge,t:0.25,yaw:0,frame:0.2))
+        checkAngle(bridge.cameraYaw,0.2)
+        precondition(!image(&repeated,t:0.24,yaw:0,frame:0.2) && repeated.ready)
+        precondition(!image(&repeated,t:0.26,yaw:0,frame:0.2) && !repeated.ready)
+        pose(&highRate,t:0.22,yaw:0,rate:3)
+        precondition(!image(&highRate,t:0.22,yaw:0,frame:0.2) && !highRate.ready)
+        pose(&bridge,t:0.27,yaw:0)
+        precondition(!bridge.fit(time:0.27,x:Vector(1,0,0),y:Vector(0,1,0),z:up))
+        precondition(!bridge.ready)
+    }
+
+    static func checkBiasAndCompass() {
+        var bridge = FrameContinuity()
+        for i in 0...24_000 {
+            pose(&bridge,t:Double(i)/200,yaw:0,rate:0.01)
+        }
+        precondition(abs(bridge.angle)<0.02)
+        pose(&bridge,t:120.005,yaw:0,offset:.pi,rate:0.01)
+        checkAngle(bridge.angle,.pi,tolerance:0.02)
+
+        var tracker = HeadingTracker()
+        _ = tracker.update(measured:359,turn:0,dt:0,magnetic:true)
+        for _ in 0..<3_000 {
+            let value = tracker.update(measured:179,turn:0,dt:0.01,magnetic:true)
+            precondition(abs(value-359)<1e-8)
+        }
+        let turned = tracker.update(measured:180,turn:0.4,dt:0.1,magnetic:true)
+        precondition(turned>1 && turned<2)
+        for _ in 0..<300 { _ = tracker.update(measured:5,turn:0,dt:0.01,magnetic:true) }
+        precondition(abs((tracker.degrees ?? 0)-5)<0.05)
+    }
+
     static func checkMap() {
         var bridge = FrameContinuity()
         bridge.begin(at:0,reset:true)
@@ -149,6 +194,8 @@ import simd
     static func main() {
         checkRotationAndResume()
         checkConfidence()
+        checkDropouts()
+        checkBiasAndCompass()
         checkMap()
         checkSatellite()
         print("PASS session frames, gyro discontinuity, AR resume, pinned map, overlay and GPS axes")

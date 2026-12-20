@@ -13,6 +13,8 @@ nonisolated struct FrameContinuity {
     private var poses = [Pose]()
     private var start = -Double.infinity
     private var lastFrame = -Double.infinity
+    private var missedPair = false
+    private var shortDrift = 0.0
     private var pinned = false
     private var priorYaw: Double?
     private var beforeGap: simd_quatd?
@@ -44,6 +46,7 @@ nonisolated struct FrameContinuity {
         if ready { priorYaw = cameraYaw }
         start = time
         lastFrame = -.infinity
+        missedPair = false
         didRestoreHeading = false
         ready = false
         count = 0
@@ -57,6 +60,7 @@ nonisolated struct FrameContinuity {
         cameraYaw = Self.wrap(savedYaw)
         priorYaw = cameraYaw
         pinned = true
+        shortDrift = 0
         didRestoreHeading = false
         return delta
     }
@@ -65,6 +69,8 @@ nonisolated struct FrameContinuity {
         if ready { priorYaw = cameraYaw }
         if let last = poses.last { beforeGap = last.session }
         possibleShift = nil
+        shortDrift = 0
+        missedPair = false
         poses.removeAll(keepingCapacity:true)
         ready = false
         count = 0
@@ -89,7 +95,16 @@ nonisolated struct FrameContinuity {
                 let difference = predicted * raw.inverse
                 if hypot(difference.imag.x,difference.imag.y)<0.05 {
                     let correction = Self.wrap(2*atan2(difference.imag.z,difference.real))
-                    if abs(correction)>0.005*dt { angle = Self.wrap(angle+correction) }
+                    if abs(correction)>0.10 {
+                        angle = Self.wrap(angle+correction)
+                        shortDrift = 0
+                    } else {
+                        // A persistent gyro bias must not rotate the session indefinitely.
+                        let prior = shortDrift
+                        let updated = prior*exp(-dt/1.5)+correction
+                        shortDrift = max(-0.08,min(0.08,updated))
+                        angle = Self.wrap(angle+shortDrift-prior)
+                    }
                 }
             }
         }
@@ -104,17 +119,18 @@ nonisolated struct FrameContinuity {
         if poses.count>80 { poses.removeFirst(16) }
     }
 
-    private func matched(_ time: Double) -> simd_double3x3? {
+    private func matched(_ time: Double) -> (basis: simd_double3x3, rate: Double)? {
         guard let i = poses.lastIndex(where:{ $0.time<=time }) else { return nil }
         let before = poses[i]
         let dt = time-before.time
-        guard dt<=0.035, length(before.rate)<2.8 else { return nil }
+        guard dt<=0.035 else { return nil }
         if i+1<poses.count {
             let after = poses[i+1], span = after.time-before.time
-            guard span<0.055, length(after.rate)<2.8 else { return nil }
-            return simd_double3x3(simd_slerp(before.session,after.session,dt/span))
+            guard span<0.055 else { return nil }
+            let basis = simd_double3x3(simd_slerp(before.session,after.session,dt/span))
+            return (basis,max(length(before.rate),length(after.rate)))
         }
-        return simd_double3x3(before.session * Self.increment(before.rate,dt))
+        return (simd_double3x3(before.session * Self.increment(before.rate,dt)),length(before.rate))
     }
 
     // A tilted sample disambiguates the image-plane axes without assuming a UI orientation.
@@ -153,7 +169,17 @@ nonisolated struct FrameContinuity {
         guard time.isFinite, time>=start, time>lastFrame else { return false }
         let dt = time-lastFrame
         lastFrame = time
-        guard let device = matched(time), let yaw = alignment(device:device,x:x,y:y,z:z) else {
+        guard let device = matched(time) else {
+            if ready && !missedPair && dt<=0.075 {
+                missedPair = true
+                return false
+            }
+            count = 0
+            ready = false
+            return false
+        }
+        missedPair = false
+        guard device.rate<2.8, let yaw = alignment(device:device.basis,x:x,y:y,z:z) else {
             count = 0
             ready = false
             return false

@@ -325,15 +325,19 @@ struct Stillness {
 
 struct HeadingTracker {
     private(set) var degrees: Double?
+    private var disturbed = false
+
     mutating func update(measured: Double, turn: Double, dt: Double, magnetic: Bool) -> Double {
-        let value = (measured+360).truncatingRemainder(dividingBy:360)
+        guard measured.isFinite,turn.isFinite else { return degrees ?? 0 }
+        let value = (measured.truncatingRemainder(dividingBy:360)+360).truncatingRemainder(dividingBy:360)
         guard let last = degrees else { degrees = value; return value }
         guard dt>0,dt<0.2 else { return last }
-        let predicted = last+turn*dt*180 / .pi
-        let diff = (value-predicted+540).truncatingRemainder(dividingBy:360)-180
-        let gain = magnetic ? 1-exp(-dt/0.55) : 0
+        let predicted = last+(turn*dt*180 / .pi).truncatingRemainder(dividingBy:360)
+        let diff = (value-predicted+900).truncatingRemainder(dividingBy:360)-180
+        if magnetic { disturbed = abs(diff) > (disturbed ? 12 : 25) }
+        let gain = magnetic && !disturbed ? 1-exp(-dt/0.55) : 0
         let correction = max(-dt*12,min(dt*12,diff*gain))
-        let next = (predicted+correction+360).truncatingRemainder(dividingBy:360)
+        let next = (predicted+correction+720).truncatingRemainder(dividingBy:360)
         degrees = next
         return next
     }

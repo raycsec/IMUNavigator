@@ -17,7 +17,7 @@ struct MainView: View {
                 DashboardView(isVisible:selection == 0 && phase == .active)
             }
             Tab("轨迹",systemImage:"point.topleft.down.to.point.bottomright.curvepath.fill",value:1) {
-                HistoryView()
+                HistoryView(onNavigate:{ selection = 0 })
             }
             Tab("设置",systemImage:"gearshape.fill",value:2) {
                 SettingsView()

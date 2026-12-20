@@ -347,6 +347,7 @@ private struct RecordingSettings: View {
 }
 
 private struct DisplaySettings: View {
+    @AppStorage("showDepthInset") private var depth = true
     @AppStorage("autoRotateCanvas") private var rotate = true
     @AppStorage("showAltitudeChart") private var altitude = true
     @AppStorage("showErrorChart") private var error = true
@@ -355,6 +356,11 @@ private struct DisplaySettings: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube.transparent") }
+            } header: { Text("相机预览") } footer: {
+                Text("配备 LiDAR 的设备开启相机后可显示深度场景，乘车期间暂停。")
+            }
             Section("平面轨迹") {
                 Toggle(isOn:$rotate) { Label("航向朝上",systemImage:"location.north.line") }
             }
