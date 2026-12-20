@@ -190,7 +190,7 @@ final class VelocityFusion {
             let xy = SIMD2(v.x,v.y)
             return length(xy)>0.4 && length(xy)<4 ? xy : nil
         }
-        guard let fix, fix.time>prior, time-groundArrival<0.65, fix.sigma<=0.6,
+        guard let fix, fix.time>prior, time-groundArrival<=1, fix.sigma<=0.6,
               fix.speed>0.45, fix.speed<3.8, let velocity = fix.velocity else { return nil }
         return SIMD2(velocity.x,velocity.y)
     }
@@ -265,8 +265,10 @@ final class VelocityFusion {
             if let tail = shortWindow.last, time-tail.timestamp>0.08 { shortWindow.removeAll(keepingCapacity:true) }
             shortWindow.append(MLBufferData(timestamp:time,acc:specific,gyro:globalRate))
             if shortWindow.count>320 { shortWindow.removeFirst(64) }
-            let cadence = diagnosticWindow ? 1.0 : background ? 0.5 : 0.2
-            if mode != .idle, fresh, !short.busy, time-lastShortRequest>=cadence,
+            let calibrated = shortGate.valid(at:time)
+            let cadence = diagnosticWindow ? 1.0 : ((background || (!calibrated && !useVisual)) ? 0.5 : 0.2)
+            let supervised = groundTeacher && groundStamp>short.lastFix && time-groundArrival<=1 && time-lastTurn>=1
+            if mode != .idle, fresh, !short.busy, !background || supervised || calibrated, time-lastShortRequest>=cadence,
                let first = shortWindow.first, time-first.timestamp>=0.995 {
                 lastShortRequest = time
                 let ref = teacher(time:time,visual:useVisual,fix:fix,prior:short.lastFix)
@@ -295,7 +297,8 @@ final class VelocityFusion {
                 window = Array(samples.suffix(1))
                 let attitude = simd_slerp(windowRotation ?? rotation,rotation,0.5)
                 windowRotation = rotation
-                if mode != .idle && fresh && !sequence.busy {
+                let supervised = groundTeacher && groundStamp>sequence.lastFix && time-groundArrival<=1 && time-lastTurn>=1
+                if mode != .idle && fresh && !sequence.busy && (!background || supervised || sequenceGate.valid(at:time)) {
                     let ref = teacher(time:time,visual:useVisual,fix:fix,prior:sequence.lastFix)
                     if ref != nil, !useVisual, let fix { sequence.lastFix = fix.time }
                     sequence.busy = true

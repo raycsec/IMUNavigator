@@ -305,6 +305,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             startReturnFromCheckpoint()
         } else if !returnRequested && !localization.searching {
             localization.backtrack(trace)
+            manualReturn = false
             localization.advance(nav.position)
             updateLiveActivity()
             Diagnostics.shared.event(localization.returning ? "return.begin" : "return.end")
@@ -1468,7 +1469,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         debugState.walkingConfidence = walkingAlignment.confidence
         debugState.vehicleUncertainty = nav.vehicleUncertainty
         updateModelInfo(applied:nav.usedLearned)
-        if !riding && !returnRequested && !localization.searching { localization.advance(nav.position) }
+        if !riding && !returnRequested && !localization.searching {
+            localization.advance(nav.position)
+            if !localization.returning && pendingManualPath == nil { manualReturn = false }
+        }
         totalDistance = nav.distance
         currentSpeed = speedMag
         currentPoint = point
