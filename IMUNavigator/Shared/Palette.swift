@@ -13,6 +13,10 @@ extension Color {
 }
 
 extension View {
+    func rayPanel(_ radius: CGFloat = 22) -> some View {
+        glassEffect(.regular.tint(Color.rayCard.opacity(0.74)),in:.rect(cornerRadius:radius))
+    }
+
     func rayPrimary() -> some View {
         buttonStyle(.glassProminent).tint(Color.rayAction)
     }

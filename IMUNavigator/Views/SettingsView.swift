@@ -122,13 +122,10 @@ struct NavigationControls: View {
         } label: {
             Label(L(title),systemImage:icon)
                 .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.74)
-                .frame(maxWidth:.infinity,minHeight:46)
+                .frame(maxWidth:.infinity,minHeight:36)
                 .foregroundStyle(selected ? Color.rayInk : Color.white)
-                .background(selected ? Color.rayAction : Color.rayInset,in:Capsule())
-                .glassEffect(.regular.tint(selected ? Color.rayAction : Color.rayInset).interactive())
-                .overlay { Capsule().strokeBorder(Color.rayStroke.opacity(selected ? 0 : 0.55),lineWidth:1) }
-                .contentShape(Capsule())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.glassProminent)
+            .tint(selected ? Color.rayAction : Color.rayInset)
             .accessibilityIdentifier(id+(selected ? ".selected" : ".option"))
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -219,7 +216,7 @@ private struct SettingsFormContent: View, Equatable {
                         }
                     }
                     .padding(.horizontal,16).buttonStyle(.plain)
-                    .background(Color.rayCard,in:.rect(cornerRadius:22))
+                    .rayPanel()
                 }.padding(.horizontal,16).padding(.vertical,12)
             }
             .background(InspectorBackground()).tint(Color.rayAccent)
@@ -270,7 +267,7 @@ private struct SettingsFormContent: View, Equatable {
                 .controlSize(.regular)
         }
         .padding(16)
-        .background(Color.rayCard,in:.rect(cornerRadius:22))
+        .rayPanel()
     }
 
     private var shortcuts: some View {
@@ -656,7 +653,7 @@ struct InstrumentCard<Content: View>: View {
             content
         }
         .padding(16).frame(maxWidth:.infinity,alignment:.leading)
-        .background(Color.rayCard,in:.rect(cornerRadius:22))
+        .rayPanel()
     }
 }
 
@@ -770,7 +767,7 @@ private struct ModelInspector: View {
                             Label(L(signal.rawValue),systemImage:enabled.contains(signal) ? "checkmark.circle.fill" : "circle")
                                 .font(.caption.weight(.medium)).foregroundStyle(enabled.contains(signal) ? signal.color : .secondary)
                                 .frame(maxWidth:.infinity,minHeight:30)
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.glass).controlSize(.small)
                     }
                 }
                 SignalPlot(engine:engine,signals:Signal.allCases.filter { $0.group == group && enabled.contains($0) },

@@ -143,7 +143,8 @@ private struct NavigationWorkspace: View, Equatable {
     }
 
     private var readings: some View {
-        Readings(engine:engine).onTapGesture { showDetails = true }.accessibilityHint("轻点查看完整数据")
+        Button { showDetails = true } label: { Readings(engine:engine) }
+            .buttonStyle(.plain).accessibilityHint("轻点查看完整数据")
     }
 
     private var stage: some View {
@@ -237,7 +238,8 @@ private struct Readings: View {
             }
             value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m",estimated:engine.heightUncertain)
         }.padding(.horizontal,17).padding(.vertical,15)
-            .background(Color.rayCard,in:.rect(cornerRadius:24)).contentShape(Rectangle())
+            .glassEffect(.regular.tint(Color.rayCard.opacity(0.74)).interactive(),in:.rect(cornerRadius:24))
+            .contentShape(.rect(cornerRadius:24))
     }
 }
 
@@ -481,7 +483,7 @@ private struct RouteGuidance: View {
                 Spacer()
                 Text((engine.heightUncertain ? "≈" : "")+LF("高差 %+.1f m",d.z))
             }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
-                .background(Color.rayCard,in:.rect(cornerRadius:20))
+                .rayPanel(20)
                 .accessibilityElement(children:.contain)
         } else if !engine.isRecording && map.endpointAvailable && !engine.renderPoints.isEmpty {
             Button { engine.startReturnFromCheckpoint() } label: {
@@ -509,7 +511,7 @@ private struct RouteGuidance: View {
                             .lineLimit(1).minimumScaleFactor(0.75)
                     }
                 }
-            }.padding(13).background(Color.rayCard,in:.rect(cornerRadius:20))
+            }.padding(13).rayPanel(20)
         } else if engine.isRecording && engine.interruptedSamples {
             Label("采样恢复中",systemImage:"clock.fill").font(.caption).foregroundStyle(Color.rayWarm)
         }

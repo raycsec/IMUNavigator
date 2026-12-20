@@ -103,7 +103,7 @@ private struct SpatialPreview: View {
             .background(Color.rayInset,in:.rect(cornerRadius:18))
             .clipShape(.rect(cornerRadius:18)).contentShape(Rectangle())
             .gesture(manipulation)
-        }.padding(14).background(Color.rayCard,in:.rect(cornerRadius:24))
+        }.padding(14).rayPanel(24)
     }
 
     private func clamp(_ value:CGFloat) -> CGFloat { min(30,max(0.1,value)) }

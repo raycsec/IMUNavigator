@@ -96,7 +96,7 @@ private struct ArchiveList: View, Equatable {
             VStack(spacing:24) {
                 Image(systemName:recording ? "record.circle" : "map.fill")
                     .font(.system(size:42,weight:.light)).symbolRenderingMode(.monochrome).foregroundStyle(Color.rayAccent)
-                    .frame(width:96,height:96).background(Color.rayCard,in:.circle)
+                    .frame(width:96,height:96).glassEffect(.regular.tint(Color.rayCard.opacity(0.74)),in:.circle)
                     .accessibilityHidden(true)
                 Text(L(recording ? "正在记录" : finishing.isEmpty ? "暂无轨迹" : "正在保存"))
                     .font(.title2.bold())
