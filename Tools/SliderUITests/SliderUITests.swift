@@ -74,6 +74,26 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
+    func testHistoryAlignment() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments = ["--preview-archive","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let action = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@",
+                                                        "history.retrace","Retrace from Endpoint")).firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout:20),app.debugDescription)
+        action.tap()
+        let dialog = app.alerts.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout:10),app.debugDescription)
+        XCTAssertTrue(dialog.buttons["Aligned, Start"].exists,dialog.debugDescription)
+        dialog.buttons["Cancel"].tap()
+        XCTAssertTrue(dialog.waitForNonExistence(timeout:8))
+        XCTAssertTrue(action.exists)
+        print("PASS history retrace requires explicit alignment without a matching map")
+    }
+
+    @MainActor
     func testModeSwitchPreservesRetrace() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")

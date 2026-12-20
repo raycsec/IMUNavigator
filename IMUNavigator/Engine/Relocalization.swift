@@ -1,6 +1,7 @@
 import ARKit
 import Combine
 import Foundation
+import os
 import simd
 
 nonisolated struct Checkpoint: Codable {
@@ -24,14 +25,97 @@ nonisolated struct Checkpoint: Codable {
     }
 }
 
+private nonisolated enum EndpointFiles {
+    private struct State: Sendable {
+        var pending = [UUID:UUID]()
+        var newest: UUID?
+    }
+    private static let state = OSAllocatedUnfairLock(initialState:State())
+    private static let cleanup = DispatchQueue(label:"com.raysec.map.cleanup",qos:.utility)
+    private static let folder = URL.applicationSupportDirectory.appendingPathComponent("ReturnEndpoints",isDirectory:true)
+    static let limit = 128 * 1024 * 1024
+
+    static func url(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString+".plist") }
+
+    static func reserve(_ id: UUID, token: UUID) {
+        state.withLock { $0.pending[id] = token }
+    }
+
+    static func cancel(_ token: UUID) {
+        state.withLock { state in
+            if let id = state.pending.first(where:{ $0.value == token })?.key { state.pending[id] = nil }
+        }
+    }
+
+    static func remove(_ id: UUID) {
+        state.withLock { state in
+            state.pending[id] = nil
+            try? FileManager.default.removeItem(at:url(id))
+        }
+    }
+
+    static func publish(_ staged: URL, to destination: URL, archive: UUID?, token: UUID) throws {
+        let fm = FileManager.default
+        try state.withLock { state in
+            if let archive, state.pending[archive] != token { throw CocoaError(.userCancelled) }
+            if fm.fileExists(atPath:destination.path) {
+                _ = try fm.replaceItemAt(destination,withItemAt:staged,options:.usingNewMetadataOnly)
+            } else {
+                try fm.moveItem(at:staged,to:destination)
+            }
+            if let archive {
+                state.pending[archive] = nil
+                state.newest = token
+            }
+        }
+        if let archive { cleanup.async { prune(keeping:archive,token:token) } }
+    }
+
+    private static func prune(keeping newest: UUID, token: UUID) {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.fileSizeKey,.contentModificationDateKey,.isRegularFileKey]
+        guard let urls = try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:Array(keys)) else { return }
+        var entries = [(id:UUID,size:Int,date:Date)]()
+        for file in urls {
+            guard let info = try? file.resourceValues(forKeys:keys), info.isRegularFile == true else { continue }
+            if file.lastPathComponent.hasPrefix(".checkpoint-"),
+               let modified = info.contentModificationDate, modified.timeIntervalSinceNow < -3600 {
+                try? fm.removeItem(at:file)
+                continue
+            }
+            guard file.pathExtension == "plist", let size = info.fileSize,
+                  let id = UUID(uuidString:file.deletingPathExtension().lastPathComponent) else { continue }
+            entries.append((id,size,id == newest ? .distantFuture : info.contentModificationDate ?? .distantPast))
+        }
+        var bytes = 0
+        for (i,entry) in entries.sorted(by:{ $0.date>$1.date }).enumerated() {
+            bytes += entry.size
+            if entry.id != newest && (i>=16 || bytes>limit) {
+                state.withLock { state in
+                    if state.newest == token { try? fm.removeItem(at:url(entry.id)) }
+                }
+            }
+        }
+    }
+}
+
 final class Relocalization: ObservableObject {
+    nonisolated static func hasEndpoint(_ id: UUID) -> Bool {
+        let info = try? EndpointFiles.url(id).resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
+        return info?.isRegularFile == true && (1...EndpointFiles.limit).contains(info?.fileSize ?? 0)
+    }
+
+    nonisolated static func removeEndpoint(_ id: UUID) { EndpointFiles.remove(id) }
+
     @Published var message = "环视周围环境，建立定位点"
     @Published private(set) var available = FileManager.default.fileExists(atPath:Checkpoint.url.path)
     @Published private(set) var endpointAvailable = FileManager.default.fileExists(atPath:Checkpoint.endpointURL.path)
-    @Published private(set) var endpoint = false {
-        didSet { if oldValue != endpoint { resetTrip() } }
+    @Published private(set) var endpoint = false
+    private(set) var historyID: UUID?
+    var selectedAvailable: Bool {
+        if let historyID { return Self.hasEndpoint(historyID) }
+        return endpoint ? endpointAvailable : available
     }
-    var selectedAvailable: Bool { endpoint ? endpointAvailable : available }
     @Published var searching = false
     @Published var progress = 0.0
     @Published var returning = false
@@ -49,9 +133,10 @@ final class Relocalization: ObservableObject {
     private var scanCenter: SIMD3<Float>?
     private var scanTime = -Double.infinity
 
-    func beginTrip(endpoint: Bool) {
-        if self.endpoint == endpoint { resetTrip() }
-        else { self.endpoint = endpoint }
+    func beginTrip(endpoint: Bool, historyID: UUID? = nil) {
+        resetTrip()
+        self.historyID = historyID
+        self.endpoint = historyID != nil || endpoint
     }
 
     private func resetTrip() {
@@ -73,6 +158,7 @@ final class Relocalization: ObservableObject {
             if selectedAvailable { message = endpoint ? "回溯路线已保留" : "定位点已保留" }
             else { message = "环视周围环境，建立定位点" }
         }
+        EndpointFiles.cancel(request)
         request = UUID()
         runTime = .infinity
         deadline = 0
@@ -91,7 +177,7 @@ final class Relocalization: ObservableObject {
     }
 
     private func erase(endpoint slot: Bool) {
-        if endpoint == slot {
+        if historyID == nil && endpoint == slot {
             resetTrip()
             message = slot ? "回溯路线已清除" : "定位点已清除"
         }
@@ -109,7 +195,7 @@ final class Relocalization: ObservableObject {
                 self.deletions[slot] = nil
                 if exists {
                     self.setAvailable(true,endpoint:slot)
-                    if self.request == operation && self.endpoint == slot {
+                    if self.request == operation && self.historyID == nil && self.endpoint == slot {
                         self.message = slot ? "无法删除回溯路线" : "无法删除定位点"
                     }
                 }
@@ -161,18 +247,20 @@ final class Relocalization: ObservableObject {
             return
         }
         let slot = saveEndpoint
-        let url = slot ? Checkpoint.endpointURL : Checkpoint.url
+        let url = slot ? EndpointFiles.url(epoch) : Checkpoint.url
         let path = path.count<=3072 && path.last == position ? path : RouteRecovery.bounded(path,end:position)
         busy = true
         request = UUID()
         let id = request
+        if slot { EndpointFiles.reserve(epoch,token:id) }
         let name = UUID().uuidString
         let anchor = ARAnchor(name:name,transform:frame.camera.transform)
         let gravityOnly = session.configuration?.worldAlignment == .gravity
         message = "保存中"
         session.getCurrentWorldMap { [weak self] map,_ in
-            guard let self else { return }
+            guard let self else { EndpointFiles.cancel(id); return }
             guard let map else {
+                EndpointFiles.cancel(id)
                 DispatchQueue.main.async {
                     guard id == self.request, self.busy else { return }
                     self.busy = false
@@ -189,32 +277,32 @@ final class Relocalization: ObservableObject {
                     let encoder = PropertyListEncoder()
                     encoder.outputFormat = .binary
                     let bytes = try encoder.encode(record)
+                    if slot && bytes.count>EndpointFiles.limit { throw CocoaError(.fileWriteOutOfSpace) }
                     let folder = url.deletingLastPathComponent()
                     let staged = folder.appendingPathComponent(".checkpoint-" + id.uuidString)
                     try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
                     try bytes.write(to:staged,options:[.atomic,.completeFileProtection])
                     DispatchQueue.main.async {
                         let fm = FileManager.default
-                        defer { try? fm.removeItem(at:staged) }
+                        defer { EndpointFiles.cancel(id); try? fm.removeItem(at:staged) }
                         guard id == self.request, self.busy else { return }
                         self.busy = false
                         do {
-                            if fm.fileExists(atPath:url.path) {
-                                _ = try fm.replaceItemAt(url,withItemAt:staged,options:.usingNewMetadataOnly)
-                            } else {
-                                try fm.moveItem(at:staged,to:url)
+                            try EndpointFiles.publish(staged,to:url,archive:slot ? epoch : nil,token:id)
+                            if !slot {
+                                if !self.endpoint { self.saved = record }
+                                self.deletions[false] = nil
+                                self.available = true
                             }
-                            if self.endpoint == slot { self.saved = record }
-                            self.deletions[slot] = nil
-                            self.setAvailable(true,endpoint:slot)
                             self.message = slot ? "已保存回溯路线" : "已保存定位点"
                             completion()
                         } catch {
-                            self.setAvailable(fm.fileExists(atPath:url.path),endpoint:slot)
+                            if !slot { self.available = fm.fileExists(atPath:url.path) }
                             self.message = "无法替换定位点"
                         }
                     }
                 } catch {
+                    EndpointFiles.cancel(id)
                     DispatchQueue.main.async {
                         guard id == self.request, self.busy else { return }
                         self.busy = false
@@ -236,7 +324,8 @@ final class Relocalization: ObservableObject {
         guard selectedAvailable, !busy, !searching else { return false }
         cancel()
         let slot = endpoint
-        let url = slot ? Checkpoint.endpointURL : Checkpoint.url
+        let archive = historyID
+        let url = archive.map(EndpointFiles.url) ?? (slot ? Checkpoint.endpointURL : Checkpoint.url)
         searching = true
         busy = true
         deadline = ProcessInfo.processInfo.systemUptime+18
@@ -245,12 +334,21 @@ final class Relocalization: ObservableObject {
         queue.async {
             do {
                 let record = try PropertyListDecoder().decode(Checkpoint.self,from:Data(contentsOf:url))
-                guard record.valid(endpoint:slot),
+                guard archive == nil || archive == record.epoch, record.valid(endpoint:slot),
                       let map = try NSKeyedUnarchiver.unarchivedObject(ofClass:ARWorldMap.self,from:record.map),
                       map.anchors.contains(where:{ $0.name == record.name })
                 else { throw CocoaError(.fileReadCorruptFile) }
                 DispatchQueue.main.async {
-                    guard self.request == id, self.busy, self.searching, self.endpoint == slot else { return }
+                    guard self.request == id, self.busy, self.searching,
+                          self.endpoint == slot, self.historyID == archive else { return }
+                    guard archive == nil || Self.hasEndpoint(record.epoch) else {
+                        self.busy = false
+                        self.searching = false
+                        self.saved = nil
+                        self.message = "地图不可用，保留当前轨迹"
+                        completion(false)
+                        return
+                    }
                     self.saved = record
                     let config = SceneDepth.configuration(legacyHeading:record.gravityOnly != true)
                     config.initialWorldMap = map
@@ -263,11 +361,12 @@ final class Relocalization: ObservableObject {
             } catch {
                 let exists = FileManager.default.fileExists(atPath:url.path)
                 DispatchQueue.main.async {
-                    guard self.request == id, self.busy, self.searching, self.endpoint == slot else { return }
+                    guard self.request == id, self.busy, self.searching,
+                          self.endpoint == slot, self.historyID == archive else { return }
                     self.busy = false
                     self.searching = false
                     self.saved = nil
-                    self.setAvailable(exists,endpoint:slot)
+                    if archive == nil { self.setAvailable(exists,endpoint:slot) }
                     self.message = "地图不可用，保留当前轨迹"
                     completion(false)
                 }

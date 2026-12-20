@@ -101,10 +101,10 @@ jobs:
           done
           /tmp/verify-scene startup.png
           dir=$(dirname "$report")
-          for scene in ready 2d settings history activity depth return controls ready-en settings-en history-en return-en controls-en activity-en; do
+          for scene in ready 2d settings history activity depth return controls ready-en settings-en history-en return-en controls-en activity-en archive models archive-en models-en; do
             kind=${scene%-en}
             args=("--preview-$kind")
-            if [[ "$kind" == 2d || "$kind" == depth || "$kind" == return ]]; then args+=(--preview-route); fi
+            if [[ "$kind" == 2d || "$kind" == depth || "$kind" == return || "$kind" == archive ]]; then args+=(--preview-route); fi
             if [[ "$kind" == controls ]]; then args+=(--preview-route --preview-return); fi
             if [[ "$scene" == *-en ]]; then
               args+=(-AppleLanguages '(en)' -AppleLocale en_US)
@@ -113,9 +113,19 @@ jobs:
               args+=(-AppleLanguages '(zh-Hans)' -AppleLocale zh_CN)
               export SIMCTL_CHILD_RAYSEC_LANGUAGE=zh
             fi
-            rm -f "$dir/depth.ready" "$dir/depth.error"
+            rm -f "$dir/models.ready" "$dir/depth.ready" "$dir/depth.error"
             pid=$(xcrun simctl launch --terminate-running-process "$id" com.raysec.IMUNavigator "${args[@]}" | awk '{print $NF}')
             sleep 5
+            if [[ "$kind" == models ]]; then
+              for n in {1..24}; do
+                if test -s "$dir/models.ready"; then break; fi
+                kill -0 "$pid"
+                sleep 1
+              done
+              test -s "$dir/models.ready"
+              echo "PASS app diagnostics, both bundled models produced outputs: $(cat "$dir/models.ready")"
+              sleep 2
+            fi
             if [[ "$scene" == depth ]]; then
               for n in {1..30}; do
                 if test -f "$dir/depth.ready"; then break; fi
@@ -139,6 +149,10 @@ jobs:
             startup.png
             ready.png
             ready-en.png
+            archive.png
+            archive-en.png
+            models.png
+            models-en.png
             2d.png
             settings.png
             history.png
@@ -194,7 +208,7 @@ jobs:
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
 
           无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
-          简体中文 / English。统一深灰蓝外观与系统玻璃控件，精简导航和设置布局。支持自动出行识别、原路回溯与终点重定位。
+          简体中文 / English。更新深灰蓝界面与历史回溯。支持按记录重扫终点、手动对齐及双模型实测诊断。
           自动测试包含回放、Core ML、归档、设备编译和模拟器启动。实际性能依赖传感器与后台权限。
 
           Commit ${GITHUB_SHA}

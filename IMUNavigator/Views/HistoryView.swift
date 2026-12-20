@@ -7,7 +7,7 @@ struct HistoryView: View {
     var onNavigate: (() -> Void)? = nil
 
     var body: some View {
-        ArchiveList(recording:engine.isRecording,current:engine.currentArchive,
+        ArchiveList(engine:engine,recording:engine.isRecording,current:engine.currentArchive,
                     finishing:engine.finishingArchives,onNavigate:onNavigate).equatable()
     }
 }
@@ -27,6 +27,19 @@ private nonisolated struct ArchiveFile: Identifiable, Sendable {
         return nil
     }
 
+    static func delete(_ url:URL) async throws {
+        try await Task.detached(priority:.utility) {
+            let id = SessionWriter.archiveID(at:url)
+            try FileManager.default.removeItem(at:url)
+            if let id, Relocalization.hasEndpoint(id) {
+                let others = try ArchiveFile.read()
+                if !others.contains(where:{ SessionWriter.archiveID(at:$0.id)==id }) {
+                    Relocalization.removeEndpoint(id)
+                }
+            }
+        }.value
+    }
+
     static func read() throws -> [Self] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey,.fileSizeKey,.creationDateKey,.contentModificationDateKey]
         let urls = try FileManager.default.contentsOfDirectory(at:.documentsDirectory,
@@ -42,6 +55,7 @@ private nonisolated struct ArchiveFile: Identifiable, Sendable {
 }
 
 private struct ArchiveList: View, Equatable {
+    let engine: SensorFusionEngine
     let recording: Bool
     let current: URL?
     let finishing: Set<URL>
@@ -83,8 +97,13 @@ private struct ArchiveList: View, Equatable {
             ),titleVisibility:.visible,presenting:pendingDelete) { file in
                 Button("删除",role:.destructive) {
                     guard !reserved(file.id) else { return }
-                    do { try FileManager.default.removeItem(at:file.id); refresh += 1 }
-                    catch { failure = error.localizedDescription }
+                    let url = file.id
+                    Task {
+                        do {
+                            try await ArchiveFile.delete(url)
+                            refresh += 1
+                        } catch { failure = error.localizedDescription }
+                    }
                 }
                 Button("取消",role:.cancel) {}
             }
@@ -99,6 +118,7 @@ private struct ArchiveList: View, Equatable {
                     .accessibilityHidden(true)
                 Text(L(recording ? "正在记录" : finishing.isEmpty ? "暂无轨迹" : "正在保存"))
                     .font(.title2.bold())
+                legacyReturn
                 if let onNavigate {
                     Button(action:onNavigate) {
                         Label(L(recording ? "返回导航" : "前往导航"),systemImage:"location.fill")
@@ -107,6 +127,10 @@ private struct ArchiveList: View, Equatable {
                 }
             }.padding(.horizontal,20).padding(.vertical,58).frame(maxWidth:.infinity)
         }.refreshable { await load() }
+    }
+
+    private var legacyReturn: some View {
+        StoredReturn(engine:engine,map:engine.localization,onNavigate:onNavigate)
     }
 
     private func library(_ visible:[ArchiveFile]) -> some View {
@@ -127,13 +151,14 @@ private struct ArchiveList: View, Equatable {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.listRowBackground(Color.rayCard)
+            legacyReturn.listRowBackground(Color.rayCard)
             if matching.isEmpty {
                 ContentUnavailableView.search(text:query)
             } else {
                 Section {
                     ForEach(matching) { file in
                         NavigationLink {
-                            SessionDetailView(fileURL:file.id,onDeleted:{ refresh += 1 })
+                            SessionDetailView(fileURL:file.id,onDeleted:{ refresh += 1 },onNavigate:onNavigate)
                         } label: {
                             archiveRow(file)
                         }
@@ -181,7 +206,29 @@ private struct ArchiveList: View, Equatable {
 }
 
 
+private struct StoredReturn: View {
+    let engine: SensorFusionEngine
+    @ObservedObject var map: Relocalization
+    let onNavigate: (() -> Void)?
+
+    var body: some View {
+        if (map.endpointAvailable || map.available) && !engine.isRecording {
+            Button {
+                engine.startReturnFromCheckpoint()
+                onNavigate?()
+            } label: {
+                Label(L(map.endpointAvailable ? "从旧版终点回溯" : "从定位点回溯"),systemImage:"arrow.uturn.left")
+            }.raySecondary().disabled(engine.transit || map.busy)
+        }
+    }
+}
+
 struct SessionDetailView: View {
+    @EnvironmentObject private var engine: SensorFusionEngine
+    let onNavigate: (() -> Void)?
+    @State private var mapStored = false
+    @State private var confirmAlignment = false
+    @State private var deleteMap = false
     @State private var currentURL: URL
     let onDeleted: () -> Void
     @State private var display = 0
@@ -206,7 +253,8 @@ struct SessionDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var sizeClass
 
-    init(fileURL:URL,onDeleted:@escaping () -> Void) {
+    init(fileURL:URL,onDeleted:@escaping () -> Void,onNavigate:(() -> Void)? = nil) {
+        self.onNavigate = onNavigate
         _currentURL = State(initialValue:fileURL)
         self.onDeleted = onDeleted
     }
@@ -246,17 +294,31 @@ struct SessionDetailView: View {
         }
         .confirmationDialog("永久删除这条轨迹？",isPresented:$showDeleteAlert,titleVisibility:.visible) {
             Button("删除",role:.destructive) {
-                do {
-                    try FileManager.default.removeItem(at:currentURL)
-                    dismiss()
-                    onDeleted()
-                } catch { failure = error.localizedDescription }
+                let url = currentURL
+                Task {
+                    do {
+                        try await ArchiveFile.delete(url)
+                        dismiss()
+                        onDeleted()
+                    } catch { failure = error.localizedDescription }
+                }
             }
             Button("取消",role:.cancel) {}
         }
         .alert("操作失败",isPresented:Binding(get:{ !failure.isEmpty },set:{ if !$0 { failure = "" } })) {
             Button("知道了",role:.cancel) {}
         } message: { Text(failure) }
+        .alert("手动对齐终点",isPresented:$confirmAlignment) {
+            Button("取消",role:.cancel) {}
+            Button("已对准，开始") { retrace(manual:true) }
+        } message: { Text("站在这条轨迹的终点，将手机朝向返程第一段。位置和方向为估算值。") }
+        .confirmationDialog("删除终点地图？",isPresented:$deleteMap,titleVisibility:.visible) {
+            Button("删除",role:.destructive) {
+                guard let id = session?.id else { return }
+                Relocalization.removeEndpoint(id)
+                mapStored = Relocalization.hasEndpoint(id)
+            }
+        }
         .sheet(item:$selectedPoint) { point in
             HistoryPointInspector(point:point).presentationDetents([.medium,.large])
                 .presentationDragIndicator(.visible)
@@ -270,6 +332,12 @@ struct SessionDetailView: View {
 
     private var actions: some View {
         Menu {
+            if mapStored {
+                Button("手动对齐终点",systemImage:"scope") { confirmAlignment = true }
+                    .disabled(engine.isRecording || engine.transit)
+                Button("删除终点地图",systemImage:"trash",role:.destructive) { deleteMap = true }
+                    .disabled(engine.isRecording)
+            }
             Button {
                 newName = ArchiveFile.title(currentURL) ?? ""
                 showRenameAlert = true
@@ -279,6 +347,27 @@ struct SessionDetailView: View {
         } label: {
             Image(systemName:"ellipsis.circle")
         }.disabled(isLoading).accessibilityLabel("管理轨迹")
+    }
+
+    private func retrace(manual: Bool) {
+        guard let data = session, !engine.isRecording else { failure = L("请先结束当前记录"); return }
+        guard !engine.transit else { failure = L("乘车时无法步行回溯"); return }
+        if manual {
+            engine.startManualReturn(route)
+        } else {
+            guard Relocalization.hasEndpoint(data.id) else {
+                mapStored = false
+                confirmAlignment = true
+                return
+            }
+            engine.startReturnFromCheckpoint(historyID:data.id)
+        }
+        guard engine.isRecording else {
+            failure = engine.archiveError ?? L("无法开始记录")
+            return
+        }
+        dismiss()
+        onNavigate?()
     }
 
     private func preview(_ data:TrackingSession) -> some View {
@@ -323,7 +412,18 @@ struct SessionDetailView: View {
                 }
             }
             .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
-            .background(Color.rayInset).clipShape(.rect(cornerRadius:20))
+            .background(Color.rayCard).clipShape(.rect(cornerRadius:20))
+            if route.count>=2 {
+                Button {
+                    if engine.isRecording { failure = L("请先结束当前记录") }
+                    else if engine.transit { failure = L("乘车时无法步行回溯") }
+                    else if mapStored { retrace(manual:false) }
+                    else { confirmAlignment = true }
+                } label: {
+                    Label(L(mapStored ? "重扫终点并回溯" : "从终点回溯"),systemImage:"arrow.uturn.left")
+                        .font(.headline).foregroundStyle(Color.rayInk).frame(maxWidth:.infinity,minHeight:compact ? 26 : 36)
+                }.rayPrimary().accessibilityIdentifier("history.retrace")
+            }
         }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
     }
 
@@ -427,8 +527,10 @@ struct SessionDetailView: View {
 
             session.points = rPts
             let preview = session
+            let saved = Relocalization.hasEndpoint(session.id)
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
+                self.mapStored = saved
                 self.session = preview; self.route = route; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
             }
         }

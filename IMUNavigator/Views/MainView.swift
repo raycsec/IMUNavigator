@@ -15,7 +15,7 @@ struct MainView: View {
             Tab("导航",systemImage:"location.fill",value:0) {
                 DashboardView(isVisible:selection == 0)
             }
-            Tab("轨迹",systemImage:"map.fill",value:1) {
+            Tab("历史",systemImage:"clock",value:1) {
                 HistoryView(onNavigate:{ selection = 0 })
             }
             Tab("设置",systemImage:"gearshape",value:2) {

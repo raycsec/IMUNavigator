@@ -1,4 +1,5 @@
 import Foundation
+import Compression
 import SQLite3
 
 nonisolated final class SessionWriter: @unchecked Sendable {
@@ -6,7 +7,7 @@ nonisolated final class SessionWriter: @unchecked Sendable {
     let url: URL
     private let json: Bool
     private let metadata: SessionMetadata
-    private let id = UUID()
+    private let id: UUID
     var geoReference: GeoReference?
     var prefixPath: [SIMD3<Double>]?
     var rebase: RouteRebase?
@@ -16,7 +17,8 @@ nonisolated final class SessionWriter: @unchecked Sendable {
     private var failed = false
     var onError: ((String) -> Void)?
 
-    init(_ metadata: SessionMetadata, format: StorageFormat) {
+    init(_ metadata: SessionMetadata, format: StorageFormat, id: UUID = UUID()) {
+        self.id = id
         self.metadata = metadata
         json = format == .json
         let name = "INS_\(Int(metadata.startTime.timeIntervalSince1970))_\(id.uuidString)"
@@ -97,6 +99,70 @@ nonisolated final class SessionWriter: @unchecked Sendable {
               sqlite3_step(stmt) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
     }
 
+    private struct Header: Decodable { let id: UUID }
+
+    private static func chunk(_ stmt: OpaquePointer?, limit: Int) -> Data? {
+        let count = Int(sqlite3_column_bytes(stmt,0))
+        guard count>0, count<=limit, let blob = sqlite3_column_blob(stmt,0) else { return nil }
+        var capacity = min(limit+1,max(64*1024,count*4))
+        while true {
+            var data = Data(count:capacity)
+            let size = data.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
+                compression_decode_buffer(out.baseAddress!.assumingMemoryBound(to:UInt8.self),capacity,
+                                          blob.assumingMemoryBound(to:UInt8.self),count,nil,COMPRESSION_LZFSE)
+            }
+            guard size>0, size<=limit else { return nil }
+            if size<capacity {
+                data.count = size
+                return data
+            }
+            capacity = min(capacity*2,limit+1)
+        }
+    }
+
+    static func archiveID(at url: URL) -> UUID? {
+        let data: Data
+        switch url.pathExtension.lowercased() {
+        case "sqlite":
+            var db: OpaquePointer?
+            var stmt: OpaquePointer?
+            let limit = 8*1024*1024
+            defer { sqlite3_finalize(stmt); sqlite3_close(db) }
+            guard sqlite3_open_v2(url.path,&db,SQLITE_OPEN_READONLY,nil)==SQLITE_OK else { return nil }
+            _ = sqlite3_limit(db,SQLITE_LIMIT_LENGTH,Int32(limit))
+            guard sqlite3_prepare_v2(db,"SELECT payload FROM chunks ORDER BY rowid LIMIT 1",-1,&stmt,nil)==SQLITE_OK,
+                  sqlite3_step(stmt)==SQLITE_ROW, let first = chunk(stmt,limit:limit) else { return nil }
+            data = first
+        case "json":
+            guard let file = try? FileHandle(forReadingFrom:url) else { return nil }
+            defer { try? file.close() }
+            let limit = 64*1024
+            guard let head = try? file.read(upToCount:limit+1) else { return nil }
+            if head.count<=limit { data = head }
+            else {
+                // Close the last complete top-level field before the truncated points array.
+                var quoted = false, escaped = false, depth = 0
+                var end: Int?
+                for (i,byte) in head.enumerated() {
+                    if quoted {
+                        if escaped { escaped = false }
+                        else if byte == 92 { escaped = true }
+                        else if byte == 34 { quoted = false }
+                    } else if byte == 34 { quoted = true }
+                    else if byte == 123 || byte == 91 { depth += 1 }
+                    else if byte == 125 || byte == 93 { depth -= 1 }
+                    else if byte == 44 && depth == 1 { end = i }
+                }
+                guard let end else { return nil }
+                var prefix = Data(head.prefix(end))
+                prefix.append(125)
+                data = prefix
+            }
+        default: return nil
+        }
+        return try? JSONDecoder().decode(Header.self,from:data).id
+    }
+
     static func read(_ db: OpaquePointer?) -> TrackingSession? {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
@@ -109,10 +175,9 @@ nonisolated final class SessionWriter: @unchecked Sendable {
         while true {
             let code = sqlite3_step(stmt)
             if code == SQLITE_DONE { break }
-            guard code == SQLITE_ROW, let ptr = sqlite3_column_blob(stmt,0) else { return nil }
-            let data = NSData(bytes:ptr,length:Int(sqlite3_column_bytes(stmt,0)))
-            guard let raw = try? data.decompressed(using:.lzfse),
+            guard code == SQLITE_ROW, let raw = chunk(stmt,limit:32*1024*1024),
                   let batch = try? JSONDecoder().decode(TrackingSession.self,from:raw as Data) else { return nil }
+            if let result, result.id != batch.id { return nil }
             let prefix = batch.prefixPath ?? result?.prefixPath
             let rebase = batch.rebase ?? result?.rebase
             result = batch

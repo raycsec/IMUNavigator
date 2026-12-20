@@ -201,12 +201,13 @@ nonisolated final class RoNINModelWrapper: @unchecked Sendable {
         }
     }
 
-    func predictVelocity(currentTime: Double, completion: @escaping (simd_double2?,String) -> Void) {
+    func predictVelocity(currentTime: Double, samples: [MLBufferData]? = nil,
+                         completion: @escaping (simd_double2?,String) -> Void) {
         let ticket = runner.ticket
         queue.async {
             let start = ProcessInfo.processInfo.systemUptime
             guard self.runner.ticket == ticket else { completion(nil,L("过期窗口")); return }
-            guard MLBufferData.resample(self.buffer,end:currentTime,count:200,into:&self.features) else {
+            guard MLBufferData.resample(samples ?? self.buffer,end:currentTime,count:200,into:&self.features) else {
                 completion(nil,L("等待连续窗口")); return
             }
             let (output,status) = self.runner.run(self.features,background:false,started:start,ticket:ticket)

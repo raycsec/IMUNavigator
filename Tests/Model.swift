@@ -180,6 +180,80 @@ private final class PolicyProbe: @unchecked Sendable {
     }
 
 
+    @MainActor
+    private static func motionModes(shortURL: URL, sequenceURL: URL) async throws {
+        let cpu = ModelEnvironment(policy:{ .cpuOnly },hot:{ false })
+        var time = 0.0
+        let fusion = VelocityFusion(short:RoNINModelWrapper(url:shortURL,environment:cpu),
+                                    sequence:StreamingVelocity(url:sequenceURL,environment:cpu),clock:{ time })
+        let attitude = simd_quatd(angle:0,axis:Vector(0,0,1))
+        let force = Vector(0,0,MotionAxes.g)
+        func feed(walking: Bool = false, riding: Bool = false, camera: Bool = false,
+                  diagnostic: Bool = false, hz: Int = 100, moving: Bool = false, quietIMU: Bool = false) {
+            fusion.reset(calibration:true)
+            for i in 0...hz {
+                time = Double(i)/Double(hz)
+                if camera && i%2==0 {
+                    fusion.visual(time:time,point:Vector(moving ? 1.2*time : 0,0,0))
+                }
+                let active = force+Vector(moving && !quietIMU ? sin(time*13) : 0,0,0)
+                let value = fusion.tick(time:time,rotation:attitude,force:active,gyro:.zero,specific:active,
+                    globalRate:.zero,walking:walking,riding:riding,fix:nil,visual:camera,
+                    hot:false,yaw:0,diagnostics:diagnostic)
+                precondition(value == nil && fusion.choice=="旁路")
+            }
+        }
+        func expect(_ short: Int, _ sequence: Int) async throws {
+            for _ in 0..<200 where fusion.shortCount<short || fusion.sequenceCount<sequence {
+                try await Task.sleep(for:.milliseconds(25))
+            }
+            precondition(fusion.shortCount==short && fusion.sequenceCount==sequence)
+        }
+        feed(camera:true,moving:true)
+        try await expect(1,1)
+        precondition(fusion.shortPrediction != nil && fusion.sequencePrediction != nil)
+        precondition(fusion.shortReason==L("校准与验证中") && fusion.sequenceReason==L("校准与验证中"))
+        feed(walking:true)
+        try await expect(2,2)
+        precondition(fusion.shortReason==L("等待可靠参考速度") && fusion.sequenceReason==L("等待可靠参考速度"))
+        feed(riding:true)
+        try await expect(2,3)
+        precondition(fusion.shortPrediction==nil && fusion.sequencePrediction != nil)
+        precondition(fusion.shortReason==L("车载使用 TartanIMU"))
+        feed(diagnostic:true,hz:50)
+        try await expect(3,4)
+        precondition(fusion.shortPrediction != nil && fusion.sequencePrediction != nil)
+        precondition(fusion.shortReason==L("仅诊断，不参与融合") && fusion.sequenceReason==L("仅诊断，不参与融合"))
+        time += 2
+        precondition(fusion.shortPrediction==nil && fusion.sequencePrediction==nil)
+        feed(camera:true)
+        precondition(fusion.shortReason==L("静止待机") && fusion.sequenceReason==L("静止待机"))
+        fusion.setBackground(true)
+        feed(diagnostic:true)
+        precondition(fusion.shortReason==L("后台等待有效校准") && fusion.sequenceReason==L("后台等待有效校准"))
+        try await Task.sleep(for:.milliseconds(100))
+        try await expect(3,4)
+        fusion.setBackground(false)
+        feed(diagnostic:true)
+        try await expect(4,5)
+        fusion.reset(calibration:true)
+        for i in 0...100 {
+            time = Double(i)/100
+            let motion = (i/20).isMultiple(of:2)
+            fusion.visual(time:time,point:motion ? Vector(time,0,0) : nil)
+            let value = fusion.tick(time:time,rotation:attitude,force:force,gyro:.zero,specific:force,
+                globalRate:.zero,walking:motion,riding:false,fix:nil,visual:motion,hot:false,yaw:0,diagnostics:true)
+            precondition(value == nil && fusion.choice=="旁路")
+        }
+        try await expect(5,6)
+        precondition(fusion.shortReason==L("仅诊断，不参与融合") && fusion.sequenceReason==L("仅诊断，不参与融合"))
+        feed(camera:true,moving:true,quietIMU:true)
+        try await expect(6,7)
+        precondition(fusion.shortPrediction != nil && fusion.sequencePrediction != nil)
+        precondition(fusion.shortReason==L("等待可靠参考速度") && fusion.sequenceReason==L("等待可靠参考速度"))
+        print("PASS 100 Hz visual motion without activity, unlabelled walking, vehicle, 50 Hz preview and idle background")
+    }
+
     static func main() async throws {
         checkResampling()
         let path = URL(fileURLWithPath:"IMUNavigator/RoNIN_Navigation.mlmodel")
@@ -251,6 +325,7 @@ private final class PolicyProbe: @unchecked Sendable {
         precondition(resumed != nil && policy.attempted == [.cpuAndNeuralEngine,.cpuOnly,.all,.cpuOnly])
         try await backendSwitch(shortURL:compiled,sequenceURL:streamURL)
         try await integration(shortURL:compiled,sequenceURL:streamURL)
+        try await motionModes(shortURL:compiled,sequenceURL:streamURL)
         print("PASS model fallback, temperature, session and platform reset")
     }
 }

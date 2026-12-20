@@ -14,6 +14,7 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
   -derivedDataPath "$results/DerivedData" -resultBundlePath "$results/Slider.xcresult" \
   -only-testing:SliderUITests/SliderUITests/testYawUnderEngineUpdates \
+  -only-testing:SliderUITests/SliderUITests/testHistoryAlignment \
   -only-testing:SliderUITests/SliderUITests/testModeSwitchPreservesRetrace \
   CODE_SIGN_IDENTITY=-
 updates=$(cat "$counter")

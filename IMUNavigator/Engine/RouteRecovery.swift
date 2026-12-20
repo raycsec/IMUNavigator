@@ -9,6 +9,58 @@ struct RouteRecovery {
     private(set) var distanceLeft = 0.0
     private(set) var target: Vector?
 
+    static func manualPath(_ original: [Vector], facing degrees: Double) -> [Vector]? {
+        guard original.count>=2, let end = original.last,
+              degrees.isFinite, (0...360).contains(degrees) else { return nil }
+        var reverse = [Vector.zero]
+        reverse.reserveCapacity(min(original.count,3072))
+        for i in original.indices.dropLast().reversed() {
+            let p = original[i]-end
+            guard length_squared(p).isFinite else { return nil }
+            if length_squared(p-reverse[reverse.count-1]) >= 0.08*0.08 {
+                reverse.append(p)
+            } else if i==0 && reverse.count>1 {
+                reverse[reverse.count-1] = p
+            }
+        }
+
+        // Estimate the return tangent only up to the first bend or vertical transition.
+        var anchor = Vector.zero
+        var axis = Vector.zero
+        var reach = 0.0
+        for p in reverse.dropFirst() {
+            let delta = p-anchor
+            let travel = hypot(delta.x,delta.y)
+            guard abs(delta.z) <= max(0.08,1.5*travel) else { break }
+            let radius = hypot(p.x,p.y)
+            if reach==0 {
+                guard radius>=0.05 else { break }
+            } else {
+                guard travel>0 else { continue }
+                let along = dot(delta,axis)
+                if travel<0.16 && along<0.75*travel { continue }
+                guard along>=0.75*travel, radius>reach else { break }
+            }
+            anchor = p
+            axis = Vector(p.x/radius,p.y/radius,0)
+            reach = radius
+            if reach>=2 { break }
+        }
+        guard reach>=0.9 else { return nil }
+
+        let heading = degrees * .pi/180
+        let x = sin(heading), y = cos(heading)
+        let c = axis.x*x+axis.y*y
+        let s = axis.x*y-axis.y*x
+        if reverse.count>3072 {
+            let tail = reduce(Array(reverse.dropFirst(32)),limit:3040) { $0 }
+            reverse.replaceSubrange(32...,with:tail)
+        }
+        return reverse.reversed().map { p in
+            Vector(p.x*c-p.y*s,p.x*s+p.y*c,p.z)
+        }
+    }
+
     static func bounded(_ source: [Vector], end: Vector, limit: Int = 3072) -> [Vector] {
         guard limit>=2, !source.isEmpty else { return [end] }
         var points = reduce(source,limit:limit-1) { $0 }

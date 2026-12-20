@@ -31,6 +31,13 @@ struct IMUNavigatorApp: App {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("--preview-activity") {
                 ActivityGallery().preferredColorScheme(.dark)
+            } else if ProcessInfo.processInfo.arguments.contains("--preview-models") {
+                NavigationStack { DebugPanelView(engine:engine,initialTab:1) }
+                    .environmentObject(engine).preferredColorScheme(.dark)
+            } else if ProcessInfo.processInfo.arguments.contains("--preview-archive") {
+                NavigationStack {
+                    SessionDetailView(fileURL:URL.documentsDirectory.appendingPathComponent("IMUNavigator.json"),onDeleted:{})
+                }.environmentObject(engine).preferredColorScheme(.dark)
             } else {
                 MainView().environmentObject(engine).preferredColorScheme(.dark)
             }

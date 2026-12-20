@@ -103,6 +103,10 @@ private struct NavigationWorkspace: View, Equatable {
             if !on { expandDepth = false }
             else if engine.waitingForEndpoint { display = .camera }
         }
+        .onChange(of:visible && recording,initial:true) { _,active in
+            if active && engine.waitingForEndpoint { display = .camera }
+            else if active && engine.manualReturn { display = .plane }
+        }
         .onChange(of:display) { _,_ in expandDepth = false }
         .onChange(of:mode) { _,next in
             if next == .pureIMU && display == .camera { display = .orbit }
@@ -287,7 +291,7 @@ private struct RouteMenu: View {
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
             }
-            if recording || map.endpointAvailable || map.available {
+            if recording || map.endpointAvailable {
                 Section("回溯") {
                     if recording {
                         Button {
@@ -297,14 +301,8 @@ private struct RouteMenu: View {
                         }.disabled(!hasPath || map.busy || map.searching || engine.waitingForEndpoint || (vehicle && !map.returning))
                         Button("保存终点并停止",systemImage:"flag") { engine.saveEndpointAndStop() }
                             .disabled(!camera || map.busy || map.searching || vehicle || !hasPath || engine.waitingForEndpoint)
-                    } else {
-                        Button("从终点回溯",systemImage:"arrow.uturn.left") {
-                            display = .camera
-                            engine.startReturnFromCheckpoint()
-                        }.disabled(map.busy || vehicle)
-                        if map.endpointAvailable {
-                            Button("删除回溯路线",systemImage:"trash",role:.destructive) { eraseRoute = true }
-                        }
+                    } else if map.endpointAvailable {
+                        Button("删除旧版终点",systemImage:"trash",role:.destructive) { eraseRoute = true }
                     }
                 }
             }
@@ -485,12 +483,6 @@ private struct DepartureView: View {
                         }.frame(minHeight:54).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("navigation.controls")
                 }.padding(.horizontal,20).padding(.vertical,6).rayPanel(26)
-                if map.endpointAvailable || map.available {
-                    Button { display = .camera; engine.startReturnFromCheckpoint() } label: {
-                        Label("从终点回溯",systemImage:"arrow.uturn.left")
-                            .font(.headline).frame(maxWidth:.infinity,minHeight:38)
-                    }.raySecondary().disabled(map.busy || engine.transit)
-                }
                 if let error = engine.archiveError {
                     Label(error,systemImage:"exclamationmark.triangle.fill").font(.caption).foregroundStyle(Color.rayWarm)
                 }
@@ -537,7 +529,7 @@ private struct RouteGuidance: View {
                 } else { Image(systemName:"arrow.up.and.down") }
                 VStack(alignment:.leading,spacing:3) {
                     Text(leg?.instruction ?? L("回溯"))
-                    Text(LF("剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
+                    Text((engine.manualReturn ? "≈" : "")+LF("剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("navigation.remaining")
                 }
                 Spacer()
@@ -545,10 +537,6 @@ private struct RouteGuidance: View {
             }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
                 .rayPanel(20)
                 .accessibilityElement(children:.contain)
-        } else if !engine.isRecording && map.endpointAvailable && !engine.renderPoints.isEmpty {
-            Button { engine.startReturnFromCheckpoint() } label: {
-                Label("从终点回溯",systemImage:"arrow.uturn.left").foregroundStyle(Color.rayInk)
-            }.rayPrimary().disabled(engine.transit)
         } else if map.message == "已回到起点" && engine.isRecording {
             Label("已回到起点",systemImage:"flag.fill").foregroundStyle(Color.rayAccent)
         } else if engine.cameraActive && (display == .camera || map.busy || map.message != "环视周围环境，建立定位点") {

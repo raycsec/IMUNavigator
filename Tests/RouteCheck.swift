@@ -2,7 +2,72 @@ import Foundation
 import simd
 
 @main struct RouteCheck {
+    static func checkManualPath() {
+        let end = Vector(12,-4,7)
+        let corner = end+Vector(-0.8,0.6,-0.3)
+        let landing = corner+Vector(12,16,0)
+        let original = [landing+Vector(0,0,3.5),landing,corner,end]
+        let headings: [(Double,Vector)] = [
+            (0,Vector(0,1,0)),(90,Vector(1,0,0)),(180,Vector(0,-1,0)),
+            (270,Vector(-1,0,0)),(360,Vector(0,1,0))
+        ]
+        for (heading,axis) in headings {
+            let path = RouteRecovery.manualPath(original,facing:heading)!
+            precondition(path.count==original.count && path.last==Vector.zero)
+            precondition(length(path[2]-axis-Vector(0,0,-0.3))<1e-9)
+            for i in 0..<path.count-1 {
+                precondition(abs(path[i].z-(original[i].z-end.z))<1e-9)
+                precondition(abs(length(path[i+1]-path[i])-length(original[i+1]-original[i]))<1e-9)
+            }
+            var replay = RouteRecovery()
+            replay.begin(path)
+            replay.advance(to:.zero)
+            precondition(replay.target==path[2])
+            replay.advance(to:path[2])
+            replay.advance(to:path[1])
+            precondition(replay.target==path[0])
+            replay.advance(to:path[0])
+            precondition(replay.target==nil)
+        }
+
+        let sparse = RouteRecovery.manualPath([end+Vector(4,0,0),end],facing:45)!
+        precondition(length(sparse[0]-Vector(sqrt(8.0),sqrt(8.0),0))<1e-9)
+        let jitter = (0..<100).map { i in end+Vector(0.02*sin(Double(i)),0.015,0.01) }
+        let noisy = [end+Vector(0,6,0),end+Vector(0,1.3,0),end] + jitter + [end,end]
+        let clean = RouteRecovery.manualPath(noisy,facing:90)!
+        precondition(clean.count==3 && length(clean[0]-Vector(6,0,0))<1e-9)
+        let samples = (0...60).map { i -> Vector in
+            let d = Double(60-i)
+            return end+Vector(d/10,0.015*sin(d),0)
+        }
+        let filtered = RouteRecovery.manualPath(samples,facing:0)!
+        precondition(abs(filtered[0].x)<0.1 && filtered[0].y>5.9)
+        let dense = (0...6500).map { end+Vector(Double(6500-$0)/10,0,0) }
+        let reduced = RouteRecovery.manualPath(dense,facing:0)!
+        precondition(reduced.count<=3072 && length(reduced[0]-Vector(0,650,0))<1e-8)
+        precondition(reduced.last==Vector.zero)
+        var bounded = RouteRecovery()
+        bounded.begin(reduced)
+        precondition(abs(bounded.distanceLeft-650)<1e-7)
+
+        let invalid: [[Vector]] = [
+            [],[end],[end,end,end],jitter+[end],[end+Vector(0.5,0,0),end],
+            [end+Vector(8,0,3),end+Vector(0,0,3),end],
+            [end+Vector(8,0,0.2),end+Vector(0,0,0.2),end],
+            [end+Vector(8,0,0),end+Vector(0,0.1,0),end],
+            [end+Vector(8,0,0),end+Vector(0,0.4,0),end],
+            [end+Vector(-8,0,0),end+Vector(0.4,0,0),end],
+            [Vector(.nan,0,0),corner,end],[corner,Vector(0,.infinity,0)]
+        ]
+        for points in invalid { precondition(RouteRecovery.manualPath(points,facing:0)==nil) }
+        for deg in [Double.nan,.infinity,-1,361] {
+            precondition(RouteRecovery.manualPath(original,facing:deg)==nil)
+        }
+        print("PASS manual path: headings, floors, corners, noise, sparse/dense tracks and invalid inputs")
+    }
+
     static func main() {
+        checkManualPath()
         var route = RouteRecovery()
         let path = (0..<5000).map { Vector(Double($0)/10,0,0) }
         let end = Vector(500,0,0)

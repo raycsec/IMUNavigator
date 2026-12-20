@@ -31,7 +31,12 @@ struct SystemDebugState {
     var selectorStatus = L("旁路")
     var recurrentStatus = L("等待运动")
     var mlStatus: String = L("等待运动")
-    var mlVelocity: simd_double2 = .zero
+    var shortPrediction: SIMD2<Double>?
+    var sequencePrediction: SIMD2<Double>?
+    var shortReason = L("等待连续窗口")
+    var sequenceReason = L("等待连续窗口")
+    var shortCount = 0
+    var sequenceCount = 0
     var imuFPS: Double = 0.0
     var mlFPS: Double = 0.0
 }
@@ -190,6 +195,43 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var dashboardVisible = false
     private var awake = true
     private var previews = Set<UUID>()
+    private var modelPreviews = Set<UUID>()
+    private var initialShort = 0
+    private var initialSequence = 0
+    private var visualWalkSince: Double?
+    private var diagnosticsVisible: Bool { awake && !backgroundMode && !modelPreviews.isEmpty }
+
+    func previewModels(_ id: UUID, active: Bool) {
+        let wasVisible = !modelPreviews.isEmpty
+        if active { modelPreviews.insert(id) } else { modelPreviews.remove(id) }
+        guard wasVisible != !modelPreviews.isEmpty else { return }
+        if !isRecording {
+            modelFusion.reset(calibration:true)
+            resetModelCounters()
+        }
+        configureMotion()
+    }
+
+    private func resetModelCounters() {
+        initialShort = modelFusion.shortCount
+        initialSequence = modelFusion.sequenceCount
+        lastPredictions = initialShort+initialSequence
+        predictionRates.removeAll(keepingCapacity:true)
+        debugState.mlFPS = 0
+        updateModelInfo(applied:false)
+    }
+
+    private func updateModelInfo(applied: Bool) {
+        debugState.recurrentStatus = modelFusion.sequenceStatus
+        debugState.mlStatus = modelFusion.shortStatus
+        debugState.shortPrediction = modelFusion.shortPrediction
+        debugState.sequencePrediction = modelFusion.sequencePrediction
+        debugState.shortReason = modelFusion.shortReason
+        debugState.sequenceReason = modelFusion.sequenceReason
+        debugState.shortCount = max(0,modelFusion.shortCount-initialShort)
+        debugState.sequenceCount = max(0,modelFusion.sequenceCount-initialSequence)
+        debugState.selectorStatus = modelFusion.summary(applied:applied)
+    }
     private var lastSettings = -Double.infinity
     private var limited = false
     private var hot = false
@@ -215,9 +257,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func configureMotion() {
-        let needed = isRecording || (awake && (isCalibrating || !previews.isEmpty))
+        let needed = isRecording || (awake && (isCalibrating || !previews.isEmpty || !modelPreviews.isEmpty))
         if needed {
-            motion.deviceMotionUpdateInterval = isRecording ? 1/200.0 : 1/50.0
+            motion.deviceMotionUpdateInterval = isRecording ? 1/200.0 : diagnosticsVisible ? 1/100.0 : 1/50.0
             if !motion.isDeviceMotionActive { startMotion() }
         } else if motion.isDeviceMotionActive {
             pipeline.stop(motion)
@@ -235,6 +277,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var timeline = LocalTimeline()
     private var boundFixTime = -Double.infinity
     private var returnRequested = false
+    private var pendingManualPath: [Vector]?
+    private(set) var manualReturn = false
     private var retryRequired = false
     var waitingForEndpoint: Bool { returnRequested }
     var positionUnreliable: Bool { nav.coastExhausted || nav.reacquiring }
@@ -289,8 +333,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
     }
 
-    func startReturnFromCheckpoint() {
-        guard !isRecording, localization.endpointAvailable || localization.available else { return }
+    func startReturnFromCheckpoint(historyID: UUID? = nil) {
+        guard !isRecording else { return }
+        if let historyID {
+            guard Relocalization.hasEndpoint(historyID) else { archiveError = L("未识别终点"); return }
+        } else if !localization.endpointAvailable && !localization.available { return }
         guard !transit, motion.isDeviceMotionAvailable, ARWorldTrackingConfiguration.isSupported else {
             archiveError = L("当前无法恢复视觉定位")
             return
@@ -300,7 +347,19 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             archiveError = L("请允许访问相机")
             return
         }
-        startRecording(returning:true)
+        startRecording(returning:true,historyID:historyID)
+    }
+
+    func startManualReturn(_ path: [Vector]) {
+        guard !isRecording,!transit,motion.isDeviceMotionAvailable else {
+            archiveError = L("无法开始记录")
+            return
+        }
+        guard let aligned = RouteRecovery.manualPath(path,facing:0) else {
+            archiveError = L("路线过短或首段方向不明")
+            return
+        }
+        startRecording(manualPath:aligned)
     }
 
     func findCheckpoint() {
@@ -354,6 +413,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var stepUntil = 0.0
     private let modelFusion = VelocityFusion()
     private var lastPredictions = 0
+    private var predictionRates = [(elapsed:Double,successes:Int)]()
     private var sessionClock = SessionClock(uptime:0,wall:Date())
     private var stepLedger = StepLedger()
     private var ground: GroundObservation?
@@ -406,6 +466,24 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 }
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--preview-models") {
+            Task { @MainActor [weak self] in
+                let result = URL.documentsDirectory.appendingPathComponent("models.ready")
+                var confirmed = false
+                for _ in 0..<4000 {
+                    guard let self else { return }
+                    if self.diagnosticsVisible {
+                        self.replayMotion(at:ProcessInfo.processInfo.systemUptime)
+                        if !confirmed, self.debugState.shortCount>0, self.debugState.sequenceCount>0 {
+                            confirmed = true
+                            let counts = "\(self.debugState.shortCount) \(self.debugState.sequenceCount)"
+                            try? Data(counts.utf8).write(to:result,options:.atomic)
+                        }
+                    }
+                    try? await Task.sleep(for:.milliseconds(10))
+                }
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-route") {
             statusText = "模拟轨迹"
             let route = [Vector(0,0,0),Vector(6,4,0.2),Vector(6,14,1.6),Vector(13,16,2.6),
@@ -430,6 +508,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             chartPoints = Array(renderPoints.suffix(150))
             renderBounds.minZ = 0
             renderBounds.maxZ = 4.8
+            if ProcessInfo.processInfo.arguments.contains("--preview-archive") {
+                let url = URL.documentsDirectory.appendingPathComponent("IMUNavigator.json")
+                let meta = SessionMetadata(startTime:Date()-43,recordingMode:"preview",timeInterval:0,spaceInterval:0,
+                                           initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
+                let example = TrackingSession(id:UUID(),metadata:meta,endTime:Date(),points:renderPoints,totalDistance:totalDistance)
+                try! JSONEncoder().encode(example).write(to:url,options:.atomic)
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-return") {
                 isRecording = true
                 nav.position = trace.last!
@@ -478,14 +563,15 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
     }
 
-    func startRecording(returning: Bool = false) {
+    func startRecording(returning: Bool = false, historyID: UUID? = nil, manualPath: [Vector]? = nil) {
         guard !isRecording, motion.isDeviceMotionAvailable else { return }
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
         config = SamplingPolicy()
         modelFusion.setBackground(false)
         modelFusion.reset(calibration:true)
-        lastPredictions = modelFusion.shortCount+modelFusion.sequenceCount
+        resetModelCounters()
+        visualWalkSince = nil
         lastGround = nil
         ground = nil
         depthTime = -.infinity
@@ -547,10 +633,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         boundFixTime = -.infinity
         retryRequired = false
         returnRequested = returning
+        pendingManualPath = manualPath
+        manualReturn = manualPath != nil
         usingReturnCamera = returning
         recoveredName = nil
         prefixPath = []
-        localization.beginTrip(endpoint:returning && localization.endpointAvailable)
+        localization.beginTrip(endpoint:returning && (historyID != nil || localization.endpointAvailable),historyID:historyID)
         renderPoints = []
         renderBounds = RenderBounds()
         chartPoints = []
@@ -558,7 +646,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         windowBlind = []
         archiveError = nil
         let meta = SessionMetadata(startTime:Date(),recordingMode:s.recordingMode.rawValue,timeInterval:s.recordIntervalTime,spaceInterval:s.recordIntervalSpace,initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
-        writer = SessionWriter(meta,format:s.storageFormat)
+        writer = SessionWriter(meta,format:s.storageFormat,id:epoch)
         writer?.onError = { [weak self] message in
             guard let self else { return }
             Diagnostics.shared.event("storage.error",["record":token.uuidString],sync:true)
@@ -672,6 +760,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             fields["ronin"] = debugState.mlStatus
             fields["tartan"] = debugState.recurrentStatus
             fields["selection"] = debugState.selectorStatus
+            fields["ronin_count"] = String(debugState.shortCount)
+            fields["tartan_count"] = String(debugState.sequenceCount)
+            fields["ronin_gate"] = debugState.shortReason
+            fields["tartan_gate"] = debugState.sequenceReason
+            fields["velocity_applied"] = String(nav.usedLearned)
             fields["acc_residual"] = f(nav.accelerationResidual)
         }
         Diagnostics.shared.event(changed ? "state" : "sample",fields)
@@ -684,6 +777,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         recordTransition("record.stop")
         localization.backtrack([])
         returnRequested = false
+        pendingManualPath = nil
+        manualReturn = false
         usingReturnCamera = false
         isRecording = false
         travelMode = .automatic
@@ -822,6 +917,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private func releaseVisual() {
         nav.disconnect()
         walkingAlignment.interrupt()
+        visualWalkSince = nil
         modelFusion.visual(time:0,point:nil)
         stepLedger.setEnabled(!nav.isRiding && !transit,at:lastFrameDate ?? Date())
     }
@@ -1025,7 +1121,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 let shift = point-FrameContinuity.rotate(nav.position,by:delta)
                 let rebase = RouteRebase(lastID:pointCounter-1,shift:shift,yaw:delta)
                 prefixPath = checkpoint.path + trace.map(rebase.apply)
-                writer?.prefixPath = checkpoint.path
+                if !returnRequested { writer?.prefixPath = checkpoint.path }
                 writer?.rebase = rebase
                 localization.rebase(rebase.apply)
                 let ref = checkpoint.geoReference ?? geoReference?.rebased(shift:shift,angle:delta)
@@ -1103,13 +1199,17 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if time-fpsTime >= 1 {
             debugState.imuFPS = Double(frames)/(time-fpsTime)
             let predictions = modelFusion.shortCount+modelFusion.sequenceCount
-            debugState.mlFPS = Double(predictions-lastPredictions)/(time-fpsTime)
+            let span = time-fpsTime
+            if span>2 { predictionRates.removeAll(keepingCapacity:true) }
+            predictionRates.append((span,predictions-lastPredictions))
+            if predictionRates.count>4 { predictionRates.removeFirst() }
+            debugState.mlFPS = Double(predictionRates.reduce(0) { $0+$1.successes })/predictionRates.reduce(0.0) { $0+$1.elapsed }
             lastPredictions = predictions
             fpsTime = time
             frames = 0
         }
         let ui = time-lastUI >= (backgroundMode ? 0.25 : 0.097)
-        guard isRecording || isCalibrating || ui else { return }
+        guard isRecording || isCalibrating || diagnosticsVisible || ui else { return }
         let accDevice = data.device
         let gyroDevice = data.gyro
         let rotation = data.rotation
@@ -1136,6 +1236,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 completion = nil
                 configureMotion()
             }
+            return
+        }
+        if !isRecording && diagnosticsVisible {
+            if ui { hot = ProcessInfo.processInfo.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue }
+            _ = modelFusion.tick(time:time,rotation:rotation,force:data.bodyForce,gyro:gyroDevice,
+                specific:data.specificForce,globalRate:data.globalGyro,walking:false,riding:false,
+                fix:nil,visual:false,hot:hot,yaw:0,diagnostics:true)
+            if ui { updateModelInfo(applied:false) }
             return
         }
         guard isRecording, time >= started, time > nav.last else { return }
@@ -1213,7 +1321,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let teacher = (nav.isRiding && (nav.outageSeconds>3.5 || nav.reacquiring)) ? nil : groundFix
         let trusted = modelFusion.tick(time:time,rotation:rotation,force:data.bodyForce,gyro:gyroDevice,
             specific:data.specificForce,globalRate:data.globalGyro,walking:walking,riding:riding,fix:teacher,
-            visual:visual,hot:hot,yaw:alignedYaw)
+            visual:visual,hot:hot,yaw:alignedYaw,diagnostics:diagnosticsVisible)
         let right = MotionAxes.enu(Vector(1,0,0),attitude:rotation)
         let fallback: Double
         if hypot(right.x,right.y)>0.2 {
@@ -1226,14 +1334,27 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let gravity = data.gravity
         let heading = headingFilter.update(measured:observedHeading,turn:dot(gravity,gyroDevice),dt:dt,
                                            magnetic:data.heading >= 0 && data.magnetic)
+        if let path = pendingManualPath {
+            pendingManualPath = nil
+            prefixPath = path.map { FrameContinuity.rotate($0,by:-heading * .pi/180) }
+            localization.backtrack(prefixPath)
+            localization.advance(nav.position)
+            Diagnostics.shared.event("retrace.manual",["samples":String(prefixPath.count)])
+            publish([.stage,.signal,.readings])
+        }
         let angle = heading * .pi/180
         let direction = Vector(sin(angle),cos(angle),0)
         let bias = settings.deviceBias?.earth(rotation) ?? Vector(settings.manualBiasX,settings.manualBiasY,settings.manualBiasZ)
         let base = raw-bias-Vector(settings.driftCompX,settings.driftCompY,0)
         if settings.enableAutoAlignment && visual {
+            let pace = hypot(nav.visualVelocity.x,nav.visualVelocity.y)
+            if !cycling && (0.38...2.6).contains(pace) && rotationSpeed<1.2 && abs(nav.visualVelocity.z)<1.2 {
+                if visualWalkSince == nil { visualWalkSince = nav.visualTime }
+            } else { visualWalkSince = nil }
+            let sustained = nav.visualTime-(visualWalkSince ?? nav.visualTime)>0.65
             walkingAlignment.observe(time:nav.visualTime,point:nav.visualPosition,heading:heading,
-                                     rate:rotationSpeed,walking:walking && !nav.stopped)
-        }
+                                     rate:rotationSpeed,walking:(walking || sustained) && !nav.stopped)
+        } else { visualWalkSince = nil }
         let headingCorrection = walkingAlignment.correction(at:time)
         let yaw = settings.imuYawOffset * .pi/180
         func mapped(_ v: Vector, _ theta: Double) -> Vector {
@@ -1346,10 +1467,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         debugState.alignmentResidual = bridge.yawResidual.map { $0*180 / .pi }
         debugState.walkingConfidence = walkingAlignment.confidence
         debugState.vehicleUncertainty = nav.vehicleUncertainty
-        debugState.recurrentStatus = modelFusion.sequenceStatus
-        debugState.mlStatus = modelFusion.shortStatus
-        debugState.mlVelocity = modelFusion.shortVelocity
-        debugState.selectorStatus = modelFusion.summary(applied:nav.usedLearned)
+        updateModelInfo(applied:nav.usedLearned)
         if !riding && !returnRequested && !localization.searching { localization.advance(nav.position) }
         totalDistance = nav.distance
         currentSpeed = speedMag

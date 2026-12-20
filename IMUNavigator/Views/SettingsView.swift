@@ -719,6 +719,24 @@ private struct SensorSnapshot: View {
 
 private struct ModelInspector: View {
     let engine: SensorFusionEngine
+    @State private var observation = UUID()
+
+    private func model(_ name: String, count: Int, prediction: SIMD2<Double>?, status: String, reason: String) -> some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack {
+                Text(name).font(.headline)
+                Spacer()
+                Text(LF("已推理 %lld 次",Int64(count))).font(.caption.weight(.medium)).foregroundStyle(Color.rayAccent)
+            }
+            HStack {
+                Text(status).foregroundStyle(Color.rayMuted)
+                Spacer()
+                Text(prediction.map { String(format:"%.2f m/s",hypot($0.x,$0.y)) } ?? "—")
+                    .monospacedDigit()
+            }.font(.subheadline)
+            if reason != status { Text(reason).font(.caption).foregroundStyle(Color.rayMuted) }
+        }
+    }
     @State private var group = 0
     @State private var limited = true
     @State private var window = 30.0
@@ -730,13 +748,24 @@ private struct ModelInspector: View {
         VStack(spacing:16) {
             TimelineView(.periodic(from:.now,by:0.5)) { _ in
                 let debug = engine.debugState
-                InstrumentCard(title:"模型决策",icon:"chart.bar") {
-                    LabeledContent("速度 RMSE · T / R",value:debug.selectorStatus)
-                    LabeledContent("TartanIMU",value:debug.recurrentStatus)
-                    LabeledContent("RoNIN",value:debug.mlStatus)
-                    LabeledContent("RoNIN 速度 · m/s",value:String(format:"%.3f, %.3f",debug.mlVelocity.x,debug.mlVelocity.y))
-                    LabeledContent("合计推理频率",value:String(format:"%.1f Hz",debug.mlFPS))
-                }.font(.subheadline.monospacedDigit())
+                InstrumentCard(title:"模型运行",icon:"chart.bar") {
+                    HStack {
+                        Text(engine.isRecording ? L("导航采用")+" · "+engine.activeEngine : L("仅诊断，不参与融合"))
+                        Spacer()
+                        Text(String(format:"%.1f Hz",debug.mlFPS)).monospacedDigit()
+                    }.font(.subheadline).foregroundStyle(Color.rayMuted)
+                    Divider()
+                    model("TartanIMU",count:debug.sequenceCount,prediction:debug.sequencePrediction,
+                          status:debug.recurrentStatus,reason:debug.sequenceReason)
+                    Divider()
+                    model("RoNIN",count:debug.shortCount,prediction:debug.shortPrediction,
+                          status:debug.mlStatus,reason:debug.shortReason)
+                    if engine.isRecording {
+                        Divider()
+                        LabeledContent("速度 RMSE · T / R",value:debug.selectorStatus)
+                            .font(.caption.monospacedDigit())
+                    }
+                }
             }
             InstrumentCard(title:"实时曲线",icon:"chart.xyaxis.line") {
                 Picker("观测组",selection:$group) {
@@ -768,6 +797,8 @@ private struct ModelInspector: View {
                 }
             }
         }
+        .onAppear { engine.previewModels(observation,active:true) }
+        .onDisappear { engine.previewModels(observation,active:false) }
     }
 }
 
