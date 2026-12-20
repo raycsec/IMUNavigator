@@ -183,7 +183,7 @@ struct Navigation {
         let riding = self.riding(at:time,vehicle:vehicle,manualVehicle:manualVehicle,
                                  footActivity:footActivity,groundSpeed:speed)
         let newFix = speed != nil && fixTime.isFinite && fixTime>appliedFix
-        if !riding { vehicleUntil = -.infinity }
+        if !riding || manualVehicle || (speed ?? .infinity)<=0.25 { vehicleUntil = -.infinity }
         else if vehicle || (newFix && (speed ?? 0)>3.5) { vehicleUntil = time+15 }
         if riding != isRiding {
             disconnect()

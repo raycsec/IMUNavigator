@@ -683,16 +683,16 @@ struct MLInfoTabView: View {
         VStack(alignment: .leading, spacing: 15) {
             DebugRow(icon:"speedometer",title:"RMSE · T / R",value:engine.debugState.selectorStatus)
             DebugRow(icon:"cpu",title:"TartanIMU",value:engine.debugState.recurrentStatus)
-            DebugRow(icon: "cpu", title: l("NR Mode Status", "NR 模式状态"), value: engine.debugState.mlStatus)
-            DebugRow(icon: "move.3d", title: l("NR Predicted Vel", "NR 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
-            DebugRow(icon: "bolt.badge.clock", title: l("NR Processing FPS", "NR 处理帧率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)
+            DebugRow(icon: "cpu", title: l("RoNIN status", "RoNIN 状态"), value: engine.debugState.mlStatus)
+            DebugRow(icon: "move.3d", title: l("RoNIN velocity", "RoNIN 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
+            DebugRow(icon: "bolt.badge.clock", title: l("Combined model rate", "两模型合计推理频率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)
             
             Divider()
             
             VStack(alignment: .leading, spacing: 10) {
                 Text(l("Chart Configuration", "图表配置")).font(.headline).foregroundColor(.primary)
                 
-                UIKitSegmentedPicker(selection: $chartModeIndex, items: [l("IMU vs ML", "IMU 与 ML 对比"), l("NR vs AR", "NR 与 AR 对比")])
+                UIKitSegmentedPicker(selection: $chartModeIndex, items: [l("IMU and speed", "IMU 与融合速度"), l("Residuals", "速度残差")])
                     .frame(height: 32)
                 
                 UIKitSegmentedPicker(selection: $timeRangeMode, items: [l("Global History", "全局历史"), l("Time Window", "时间窗口")])
@@ -742,14 +742,14 @@ struct MLInfoTabView: View {
                     HStack {
                         ChartToggle(title: "Acc X", color: .green, isOn: $showAccX)
                         ChartToggle(title: "Acc Y", color: .yellow, isOn: $showAccY)
-                        ChartToggle(title: "ML Speed", color: .purple, isOn: $showSpeed)
+                        ChartToggle(title: "Fused m/s", color: .purple, isOn: $showSpeed)
                     }
                 }
                 .padding(.bottom, 5)
                 
-                let accX = engine.debugState.correctedAcc.x
-                let accY = engine.debugState.correctedAcc.y
-                let mlSpeed = hypot(engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y)
+                let accX = engine.currentPoint?.acceleration?.x ?? 0
+                let accY = engine.currentPoint?.acceleration?.y ?? 0
+                let fusedSpeed = engine.currentSpeed
                 
                 let avgAccX = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.acceleration?.x }.reduce(0, +) / Double(displayPoints.count)
                 let avgAccY = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.acceleration?.y }.reduce(0, +) / Double(displayPoints.count)
@@ -774,11 +774,11 @@ struct MLInfoTabView: View {
                 let c1Span = max(chart1Max - chart1Min, 0.01)
                 let c1Domain = (chart1Min - c1Span * 0.1)...(chart1Max + c1Span * 0.1)
                 
-                DebugRow(icon: "waveform.path", title: "IMU Accel X", value: String(format: "%.3f (Avg: %.3f)", accX, avgAccX))
+                DebugRow(icon: "waveform.path", title: "Device X (g)", value: String(format: "%.3f (Avg: %.3f)", accX, avgAccX))
                     .foregroundColor(showAccX ? .green : .gray.opacity(0.5))
-                DebugRow(icon: "waveform.path", title: "IMU Accel Y", value: String(format: "%.3f (Avg: %.3f)", accY, avgAccY))
+                DebugRow(icon: "waveform.path", title: "Device Y (g)", value: String(format: "%.3f (Avg: %.3f)", accY, avgAccY))
                     .foregroundColor(showAccY ? .yellow : .gray.opacity(0.5))
-                DebugRow(icon: "speedometer", title: "ML Output Speed", value: String(format: "%.3f (Avg: %.3f)", mlSpeed, avgSpeed))
+                DebugRow(icon: "speedometer", title: "Fused speed (m/s)", value: String(format: "%.3f (Avg: %.3f)", fusedSpeed, avgSpeed))
                     .foregroundColor(showSpeed ? .purple : .gray.opacity(0.5))
                 
                 if !engine.chartPoints.isEmpty {
@@ -807,7 +807,7 @@ struct MLInfoTabView: View {
                                     x: .value("Time", time),
                                     y: .value("Value", point.speed)
                                 )
-                                .foregroundStyle(by: .value("Metric", "ML Speed"))
+                                .foregroundStyle(by: .value("Metric", "Fused m/s"))
                             }
                         }
                         
@@ -830,7 +830,7 @@ struct MLInfoTabView: View {
                     .chartForegroundStyleScale([
                         "Acc X": .green,
                         "Acc Y": .yellow,
-                        "ML Speed": .purple
+                        "Fused m/s": .purple
                     ])
                     .chartXScale(domain: domainMin...domainMax)
                     .chartYScale(domain: c1Domain)

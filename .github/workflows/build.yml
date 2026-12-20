@@ -24,16 +24,16 @@ jobs:
           xcodebuild -version
       - name: Replay
         run: |
-          swiftc -O IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
           /tmp/replay
-          swiftc -O IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Handoff.swift -o /tmp/handoff
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Handoff.swift -o /tmp/handoff
           /tmp/handoff
           sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
-          swiftc -O /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
+          swiftc -Onone -g /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
           /tmp/archive
-          swiftc -O IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift IMUNavigator/Engine/VelocityFusion.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Model.swift -o /tmp/model
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift IMUNavigator/Engine/VelocityFusion.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Model.swift -o /tmp/model
           /tmp/model
-          swiftc -O IMUNavigator/Engine/Diagnostics.swift Tests/DiagnosticsCheck.swift -o /tmp/diagnostics
+          swiftc -Onone -g IMUNavigator/Engine/Diagnostics.swift Tests/DiagnosticsCheck.swift -o /tmp/diagnostics
           /tmp/diagnostics
       - name: Device
         run: |

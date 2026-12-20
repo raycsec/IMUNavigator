@@ -136,7 +136,7 @@ private extension Replay {
         sample(&nav,2.81,manual:true)
         precondition(nav.isRiding && !nav.stopped)
         sample(&nav,2.82)
-        precondition(!nav.isRiding && nav.velocity == .zero)
+        precondition(!nav.isRiding && nav.velocity == .zero,"manual vehicle hold persisted after exit")
         nav.velocity = Vector(0,0,3)
         sample(&nav,2.83,course:Vector(1,0,-100),stamp:6,quiet:false)
         precondition(abs(nav.velocity.z-3*exp(-0.018))<1e-8)
