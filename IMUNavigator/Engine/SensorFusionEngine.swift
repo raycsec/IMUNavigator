@@ -132,6 +132,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     let localization = Relocalization()
     private var recoveredName: String?
     private var prefixPath = [Vector]()
+    var previewHeight: Double { prefixPath.last?.z ?? 0 }
     var trace: [Vector] { prefixPath + renderPoints.map { Vector($0.x,$0.y,$0.z) } }
 
     func saveCheckpoint() {
@@ -156,6 +157,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var nav = Navigation()
     private var bridge = HeadingBridge()
     private var stillness = Stillness()
+    private var pressure = PressureAid()
+    private var satellite: SatelliteFix?
     private var currentGNSS: CLLocation?
     private var currentBaroAlt: Double?
     private var mode: CMMotionActivity?
@@ -256,6 +259,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         totalDistance = 0
         isZUPTActive = false
         currentGNSS = nil
+        pressure = PressureAid()
+        satellite = nil
         currentBaroAlt = nil
         mode = nil
         lastSteps = 0
@@ -288,7 +293,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         bleScanner.startScanning()
         if CMAltimeter.isRelativeAltitudeAvailable() {
             barometer.startRelativeAltitudeUpdates(to:.main) { [weak self] data,_ in
-                if self?.epoch == token { self?.currentBaroAlt = data?.relativeAltitude.doubleValue }
+                guard let self, self.epoch == token, let data else { return }
+                let altitude = data.relativeAltitude.doubleValue
+                self.currentBaroAlt = altitude
+                let constrained = self.transit || self.nav.last<self.nav.vehicleUntil || self.nav.usedVisual || self.nav.stopped
+                self.pressure.ingest(height:altitude,stamp:data.timestamp,z:self.nav.position.z,constrained:constrained)
             }
         }
         if CMMotionActivityManager.isActivityAvailable() {
@@ -420,6 +429,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 nav.distance = checkpoint.distance
             }
             nav.relock(point)
+            pressure = PressureAid()
             lastPoint = nil
             lastSave = -.infinity
             remaining = 0
@@ -450,7 +460,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard isRecording, let fix = locations.last, fix.horizontalAccuracy >= 0,
-              fix.horizontalAccuracy < 50 else { return }
+              fix.horizontalAccuracy < 50, abs(fix.timestamp.timeIntervalSinceNow)<2,
+              fix.timestamp > (currentGNSS?.timestamp ?? .distantPast) else { return }
+        satellite = SatelliteFix(time:fix.timestamp.timeIntervalSince1970,latitude:fix.coordinate.latitude,
+                                 longitude:fix.coordinate.longitude,accuracy:fix.horizontalAccuracy)
         currentGNSS = fix
     }
 
@@ -522,10 +535,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         rotationSpeed = length(gyroDevice)
         if rotationSpeed > 2.8 || length(raw)>12 { shakeUntil = time+0.35 }
-        if let fix = currentGNSS, abs(fix.timestamp.timeIntervalSinceNow)>2 { currentGNSS = nil }
+        if let fix = currentGNSS, abs(fix.timestamp.timeIntervalSinceNow)>2 { currentGNSS = nil; satellite = nil }
         var gps: Vector?
         if let fix = currentGNSS, fix.speed >= 0, fix.speedAccuracy >= 0, fix.speedAccuracy < 1.5,
-           fix.course >= 0 {
+           fix.course >= 0, fix.courseAccuracy >= 0, fix.courseAccuracy < 35, fix.speed < 130 {
             let angle = fix.course * .pi/180
             gps = Vector(sin(angle),cos(angle),0)*fix.speed
         }
@@ -561,11 +574,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let quiet = stillness.test(base,gyro:gyroDevice,dt:dt,accLimit:settings.zuptThreshold,gyroLimit:settings.zuptGyroThreshold)
         let elapsed = nav.tick(time:time,acceleration:mapped(base,yaw+(settings.enableAutoAlignment ? bridge.angle : 0)),gravity:gravity,quiet:quiet,
                                vehicle:vehicle,walking:walking,gnss:gps,steps:step,
-                               altitude:settings.recordBarometer ? currentBaroAlt : nil,
+                               altitude:settings.recordBarometer ? pressure.value(at:time) : nil,
                                learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
                                damping:Vector(settings.dampingX,settings.dampingY,1),
                                fixTime:currentGNSS?.timestamp.timeIntervalSince1970 ?? 0,
-                               fixSigma:currentGNSS?.speedAccuracy ?? 1)
+                               fixSigma:currentGNSS?.speedAccuracy ?? 1,fix:satellite)
         guard elapsed > 0 else { return }
         if nav.stopped { blindV = .zero }
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }

@@ -45,6 +45,9 @@ struct SettingsView: View {
 }
 
 struct SettingsFormContent: View, Equatable {
+    @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
+    @AppStorage("sceneHUD") var sceneHUD = false
+
     var engine: SensorFusionEngine
     
     static func == (lhs: SettingsFormContent, rhs: SettingsFormContent) -> Bool {
@@ -92,6 +95,14 @@ struct SettingsFormContent: View, Equatable {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("Metal Performance HUD",isOn:$nativeHUD)
+                    Toggle("三维渲染统计",isOn:$sceneHUD)
+                } header: {
+                    Text("GPU")
+                } footer: {
+                    Text("首次开启系统 HUD 后请重新启动应用。相机和三维视图共享主显示层，二维画布不显示 HUD。")
+                }
                 Section(header: Text(l("Core Routing Engine", "核心路由引擎"))) {
                     VStack(alignment: .leading, spacing: 5) {
                         UIKitSegmentedPicker(

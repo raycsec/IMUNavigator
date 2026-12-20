@@ -36,7 +36,7 @@ struct Cockpit: View {
                     if engine.cameraActive && display == 0 && height != .compact {
                         HStack {
                             Spacer()
-                            SpatialScene(path:engine.trace,hud:hud)
+                            SpatialScene(path:engine.trace,hud:hud,inset:true)
                                 .frame(width:165,height:155)
                                 .background(.black.opacity(0.3),in:.rect(cornerRadius:24))
                                 .glassEffect(.clear,in:.rect(cornerRadius:24))
@@ -91,7 +91,7 @@ struct Cockpit: View {
         HStack {
             metric("累计距离",engine.totalDistance,"m")
             metric("速度",engine.currentSpeed,"m/s")
-            metric("相对高度",engine.currentPoint?.z ?? 0,"m")
+            metric("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m")
         }.padding(16).glassEffect(.regular,in:.rect(cornerRadius:25))
     }
 

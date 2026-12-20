@@ -30,6 +30,7 @@ struct Navigation {
     var position = Vector.zero
     var velocity = Vector.zero
     var distance = 0.0
+    var positionAid = PositionAid()
     var stopped = false
     var quietTime = 0.0
     var vehicleUntil = -Double.infinity
@@ -56,6 +57,7 @@ struct Navigation {
 
     mutating func relock(_ point: Vector) {
         disconnect()
+        positionAid = PositionAid()
         position = point
         visualPosition = point
         previous = nil
@@ -110,7 +112,7 @@ struct Navigation {
 
     mutating func tick(time: Double, acceleration: Vector, gravity: Vector, quiet: Bool,
                        vehicle: Bool, walking: Bool, gnss: Vector?, steps: Vector?,
-                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector, fixTime: Double = 0, fixSigma: Double = 0.5) -> Double {
+                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector, fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil) -> Double {
         guard time > last, time.isFinite, length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
@@ -140,6 +142,10 @@ struct Navigation {
         corrected = acceleration
         if learn { corrected -= bias.estimate(gravity: gravity,target: target,dt: dt) }
         defer { previous = corrected }
+        if let fix {
+            let adjustment = positionAid.correction(fix,estimate:position,speed:length(velocity),visual:usedVisual || stopped)
+            position += adjustment
+        }
         if stopped {
             velocity = .zero
             variance = 0.01
@@ -181,10 +187,10 @@ struct Navigation {
             velocity.x = steps.x/dt
             velocity.y = steps.y/dt
         }
-        if !usedVisual, let altitude, abs(altitude-position.z) < 8 {
+        let travelled = usedVisual ? length(visualVelocity)*dt : length(delta)
+        if !usedVisual && !riding, let altitude, abs(altitude-position.z) < 8 {
             delta.z += (altitude-position.z)*(1-exp(-dt/3))
         }
-        let travelled = usedVisual ? length(visualVelocity)*dt : length(delta)
         position += delta
         distance += travelled
         return dt
@@ -265,5 +271,75 @@ struct HeadingTracker {
         let next = (predicted+correction+360).truncatingRemainder(dividingBy:360)
         degrees = next
         return next
+    }
+}
+
+struct SatelliteFix {
+    let time: Double
+    let latitude: Double
+    let longitude: Double
+    let accuracy: Double
+}
+
+struct PositionAid {
+    private var origin: SatelliteFix?
+    private var reference = Vector.zero
+    private var last = -Double.infinity
+    private var variance = 0.0
+    private var rejected = 0
+
+    mutating func correction(_ fix: SatelliteFix, estimate: Vector, speed: Double, visual: Bool) -> Vector {
+        guard fix.time > last, fix.accuracy > 0, fix.accuracy <= 20,
+              abs(fix.latitude)<=90, abs(fix.longitude)<=180 else { return .zero }
+        let dt = fix.time-last
+        last = fix.time
+        guard let base = origin, !visual, rejected<4 else {
+            origin = fix
+            reference = estimate
+            rejected = 0
+            variance = 0
+            return .zero
+        }
+        let rad = Double.pi/180
+        let lat = base.latitude*rad
+        let lon = (fix.longitude-base.longitude)*rad
+        let north = (fix.latitude-base.latitude)*rad*6371000
+        let east = atan2(sin(lon),cos(lon))*6371000*cos(lat)
+        var error = reference+Vector(east,north,0)-estimate
+        error.z = 0
+        variance = min(2500,variance+min(dt,60)*(0.25+0.08*speed))
+        let noise = base.accuracy*base.accuracy+fix.accuracy*fix.accuracy
+        guard length(error)<4*sqrt(variance+noise) else {
+            rejected += 1
+            return .zero
+        }
+        rejected = 0
+        let gain = variance/(noise+variance)
+        variance *= 1-gain
+        let limit = min(dt,1)*(speed>4 ? 2.0 : 0.4)
+        return error*min(gain,limit/max(0.001,length(error)))
+    }
+}
+
+struct PressureAid {
+    private var anchor: Double?
+    private var time = -Double.infinity
+    private var previous = 0.0
+    private var filtered = 0.0
+
+    mutating func ingest(height: Double, stamp: Double, z: Double, constrained: Bool) {
+        guard height.isFinite, stamp>time else { return }
+        let dt = stamp-time
+        defer { time = stamp; previous = height }
+        if constrained || anchor == nil || dt>5 || abs(height-previous)>max(1.5,dt*4) {
+            anchor = height-z
+            filtered = z
+            return
+        }
+        if let anchor { filtered += (height-anchor-filtered)*(1-exp(-dt/1.2)) }
+    }
+
+    func value(at now: Double) -> Double? {
+        now>=time && now-time<3 ? filtered : nil
     }
 }

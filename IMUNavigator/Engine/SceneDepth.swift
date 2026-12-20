@@ -1,4 +1,5 @@
 import ARKit
+import UIKit
 import simd
 
 enum SceneDepth {

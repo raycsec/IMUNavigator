@@ -6,7 +6,18 @@ import CoreImage
 import simd
 import ImageIO
 
+private func configureHUD(_ layer: CALayer, enabled: Bool) {
+    if let metal = layer as? CAMetalLayer {
+        let mode = enabled ? "main" : "disabled"
+        if metal.developerHUDProperties?["mode"] as? String != mode {
+            metal.developerHUDProperties = ["mode":mode,"logging":"disabled"]
+        }
+    }
+    layer.sublayers?.forEach { configureHUD($0,enabled:enabled) }
+}
+
 struct CameraFeed: UIViewRepresentable {
+    @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     let session: ARSession
     let engine: SensorFusionEngine
     func makeCoordinator() -> Renderer { Renderer(session) }
@@ -19,6 +30,7 @@ struct CameraFeed: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: MTKView,context:Context) {
+        configureHUD(view.layer,enabled:nativeHUD)
         let trail = context.coordinator.trail
         trail.origin = engine.worldOrigin
         trail.lastTime = engine.visualTimestamp
@@ -62,6 +74,8 @@ struct CameraFeed: UIViewRepresentable {
 struct SpatialScene: UIViewRepresentable {
     let path: [Vector]
     let hud: Bool
+    var inset = false
+    @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     final class State {
         let camera = SCNNode()
         let root = SCNNode()
@@ -91,6 +105,7 @@ struct SpatialScene: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: SCNView,context:Context) {
+        configureHUD(view.layer,enabled:nativeHUD && !inset)
         view.showsStatistics = hud
         let state = context.coordinator
         guard state.last != path.last || state.count != path.count else { return }
@@ -98,10 +113,16 @@ struct SpatialScene: UIViewRepresentable {
         state.count = path.count
         let root = state.root
         root.childNodes.forEach { $0.removeFromParentNode() }
-        let end = path.last ?? .zero
-        let span = max(2,path.reduce(0.0) { max($0,length($1-end)) })
+        var low = path.first ?? .zero
+        var high = low
+        for point in path {
+            low = simd_min(low,point)
+            high = simd_max(high,point)
+        }
+        let center = (low+high)*0.5
+        let span = max(1.5,path.reduce(0.0) { max($0,length($1-center)) }) * (inset ? 1.1 : 1.65)
         let pts = path.map { p -> SIMD3<Float> in
-            let v = (p-end)/span
+            let v = (p-center)/span
             return SIMD3<Float>(Float(v.x),Float(v.z),Float(-v.y))
         }
         func add(_ geometry: SCNGeometry,_ color: UIColor) -> SCNNode {
@@ -145,7 +166,7 @@ struct SpatialScene: UIViewRepresentable {
             _ = add(SCNGeometry(sources:[SCNGeometrySource(vertices:vertices)],elements:[faces]),.systemMint)
         }
         if let start = pts.first { add(SCNSphere(radius:0.021),.systemOrange).simdPosition = start }
-        _ = add(SCNSphere(radius:0.025),.white)
-        _ = add(SCNSphere(radius:0.052),UIColor.systemMint.withAlphaComponent(0.25))
+        add(SCNSphere(radius:0.025),.white).simdPosition = pts.last ?? .zero
+        add(SCNSphere(radius:0.052),UIColor.systemMint.withAlphaComponent(0.25)).simdPosition = pts.last ?? .zero
     }
 }
