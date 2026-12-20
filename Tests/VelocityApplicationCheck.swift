@@ -11,7 +11,8 @@ import simd
                 _ = nav.observe(Vector(t,0,0),time:t,rejectJumps:true)
             }
             _ = nav.tick(time:t,acceleration:.zero,gravity:Vector(0,0,-1),quiet:source == .rest,
-                         vehicle:false,walking:source != .rest,gnss:source == .gps ? Vector(1,0,0) : nil,
+                         vehicle:false,walking:source == .inertial || source == .steps || source == .gps,
+                         gnss:source == .gps ? Vector(1,0,0) : nil,
                          steps:source == .steps ? Vector(0.005,0,0) : nil,altitude:nil,learn:false,zupt:true,
                          damping:Vector(repeating:1),fixTime:t,fixSigma:0.2,learned:model,learnedConfidence:trust)
         }
@@ -31,7 +32,7 @@ import simd
             precondition(run(source,Vector(10,0,0),1).position==baseline.position)
             precondition(run(source,Vector(.nan,0,0),1).position==baseline.position)
             if source != .inertial {
-                precondition(run(source,Vector(-1,0,0),1).position==baseline.position)
+                precondition(run(source,Vector(-1,0,0),1).position==baseline.position,"opposite velocity during \(source)")
                 precondition(abs(fused.distance-2)<0.15)
             }
             print("PASS applied model correction",source,baseline.position.x,weak.position.x,fused.position.x)

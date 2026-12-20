@@ -438,6 +438,7 @@ struct Navigation {
         }
         if let learned, learnedConfidence.isFinite, learnedConfidence>0,
            !track.exhausted, track.scalar == nil, !track.reacquiring,
+           usedVisual || visualAnchor == nil || time-visualTime>=0.12,
            (walking || (usedVisual && !riding) || (riding && length(velocity)<3.5)),
            usedVisual || speed == nil || (!riding && course != nil && fixSigma>0.6) {
             let measured = SIMD2(learned.x,learned.y)
