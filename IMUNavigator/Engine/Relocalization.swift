@@ -11,6 +11,7 @@ nonisolated struct Checkpoint: Codable {
     let distance: Double
     let path: [Vector]
     var geoReference: GeoReference?
+    var frameYaw: Double?
 
     static let url = URL.applicationSupportDirectory.appendingPathComponent("LocalCheckpoint.plist")
 }
@@ -73,7 +74,7 @@ final class Relocalization: ObservableObject {
         if progress != score { progress = score }
     }
 
-    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector], reference: GeoReference?, completion: @escaping () -> Void) {
+    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector], reference: GeoReference?, frameYaw: Double, completion: @escaping () -> Void) {
         guard !busy, !searching, progress >= 1, let frame = session.currentFrame,
               case .normal = frame.camera.trackingState else { message = "缓慢环扫并等待建图完成"; return }
         busy = true
@@ -96,7 +97,7 @@ final class Relocalization: ObservableObject {
             self.queue.async {
                 do {
                     let data = try NSKeyedArchiver.archivedData(withRootObject:map,requiringSecureCoding:true)
-                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path,geoReference:reference)
+                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path,geoReference:reference,frameYaw:frameYaw)
                     let encoder = PropertyListEncoder()
                     encoder.outputFormat = .binary
                     let bytes = try encoder.encode(record)
@@ -146,7 +147,7 @@ final class Relocalization: ObservableObject {
         queue.async {
             do {
                 let record = try PropertyListDecoder().decode(Checkpoint.self,from:Data(contentsOf:Checkpoint.url))
-                guard record.distance.isFinite, record.distance >= 0, length(record.origin).isFinite,
+                guard record.distance.isFinite, (record.frameYaw ?? 0).isFinite, record.distance >= 0, length(record.origin).isFinite,
                       record.path.count <= 3072, record.path.allSatisfy({ length($0).isFinite }),
                       let map = try NSKeyedUnarchiver.unarchivedObject(ofClass:ARWorldMap.self,from:record.map),
                       map.anchors.contains(where:{ $0.name == record.name })
@@ -187,7 +188,7 @@ final class Relocalization: ObservableObject {
                                          anchor:Vector(Double(p.x),-Double(p.z),Double(p.y))) else { return nil }
         searching = false
         message = "已恢复原定位点坐标"
-        return (saved,aligned)
+        return (saved,saved.origin + FrameContinuity.rotate(aligned-saved.origin,by:saved.frameYaw ?? 0))
     }
 
     func backtrack(_ points: [Vector]) {

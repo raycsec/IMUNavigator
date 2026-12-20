@@ -65,6 +65,7 @@ final class WorldTrail {
     let target = UIImageView(image:UIImage(systemName:"scope"))
     var points = [Vector]()
     var destination: Vector?
+    var worldYaw = 0.0
     var origin: Vector?
     var lastTime = -Double.infinity
 
@@ -107,7 +108,7 @@ final class WorldTrail {
         let path = CGMutablePath()
         SceneDepth.inspect(frame) { sample in
             func project(_ point: Vector) -> CGPoint? {
-                let p = point-origin
+                let p = FrameContinuity.rotate(point-origin,by:-worldYaw)
                 let local = inverse * SIMD4<Float>(Float(p.x),Float(p.z),Float(-p.y),1)
                 let depth = -local.z
                 guard depth>0.15,depth<45 else { return nil }

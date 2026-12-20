@@ -2,995 +2,796 @@ import CoreMotion
 import SwiftUI
 import UIKit
 import Charts
-import Combine
+import Photos
 
-// --- 简易双语本地化支持 ---
-func l(_ en: String, _ zh: String) -> String {
-    let lang = Locale.current.language.languageCode?.identifier ?? "en"
-    return lang.hasPrefix("zh") ? zh : en
+struct InspectorBackground: View {
+    var body: some View {
+        LinearGradient(colors:[Color(red:0.05,green:0.17,blue:0.19),Color(red:0.025,green:0.06,blue:0.09),.black],
+                       startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
+    }
 }
 
 extension View {
-    func endTextEditing() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    func inspectorStyle() -> some View {
+        scrollContentBackground(.hidden).background(InspectorBackground()).tint(.mint)
     }
 }
 
-class ImageCache {
-    static let shared = ImageCache()
-    var cache: [String: UIImage] = [:]
+struct InspectorSlider: View {
+    let title: String
+    let symbol: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let digits: Int
+    var unit = ""
+    var preview: ((Double?) -> Void)? = nil
+    var editingChanged: (Bool) -> Void = { _ in }
+    @State private var draft: Double?
+    @State private var editing = false
+    @Environment(\.scenePhase) private var phase
+
+    private var displayed: Double { min(range.upperBound,max(range.lowerBound,draft ?? value)) }
+    private var text: String { String(format:"%.\(digits)f",displayed)+unit }
+
+    var body: some View {
+        VStack(spacing:6) {
+            HStack {
+                Label(title,systemImage:symbol).font(.subheadline)
+                Spacer()
+                Text(text).font(.subheadline.monospacedDigit().weight(.medium)).foregroundStyle(.mint)
+            }
+            Slider(value:Binding(get:{ displayed },set:{ draft = $0 }),in:range,step:step,onEditingChanged:{ active in
+                if active {
+                    editing = true
+                    if draft == nil { draft = displayed }
+                    editingChanged(true)
+                } else { finish() }
+            })
+            .accessibilityLabel(title).accessibilityValue(text)
+        }
+        .padding(.vertical,4)
+        .onChange(of:draft) { _,newValue in
+            preview?(newValue)
+            if newValue != nil && !editing { finish() }
+        }
+        .onChange(of:phase) { _,next in if next != .active { finish() } }
+        .onDisappear { finish() }
+    }
+
+    private func finish() {
+        if let draft, draft != value { value = draft }
+        draft = nil
+        preview?(nil)
+        if editing { editing = false; editingChanged(false) }
+    }
 }
 
-// --- 保存图片到相册的工具类 ---
-class ImageSaver: NSObject {
-    static let shared = ImageSaver()
-    var onComplete: (() -> Void)?
-    
-    func writeToPhotoAlbum(image: UIImage, completion: @escaping () -> Void) {
-        self.onComplete = completion
-        UIImageWriteToSavedPhotosAlbum(image, self, #selector(saveCompleted), nil)
+private struct ScalarInput: View {
+    let title: String
+    let unit: String
+    @Binding var value: Double
+    var signed = false
+    @State private var draft: String?
+    @FocusState private var focused: Bool
+
+    private var parsed: Double? {
+        guard let text = draft, let number = Double(text.replacingOccurrences(of:",",with:".")),
+              number.isFinite, abs(number)<100000, signed || number>=0 else { return nil }
+        return number
     }
-    
-    @objc func saveCompleted(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer) {
-        // 简单处理，完成即回调
-        onComplete?()
+
+    var body: some View {
+        HStack {
+            Text(title).font(.subheadline)
+            Spacer()
+            TextField(title,text:Binding(get:{ draft ?? String(value) },set:{ draft = $0 }))
+                .keyboardType(.numbersAndPunctuation).submitLabel(.done)
+                .focused($focused).multilineTextAlignment(.trailing)
+                .font(.body.monospacedDigit()).frame(minWidth:76,maxWidth:130)
+                .foregroundStyle(draft != nil && parsed == nil ? Color.orange : .mint)
+                .onSubmit { focused = false }
+                .onChange(of:focused) { _,active in if !active { commit() } }
+            Text(unit).font(.caption).foregroundStyle(.secondary).frame(minWidth:42,alignment:.trailing)
+        }.onDisappear { commit() }
+    }
+
+    private func commit() {
+        if let parsed, parsed != value { value = parsed }
+        draft = nil
     }
 }
 
 struct SettingsView: View {
     @EnvironmentObject var engine: SensorFusionEngine
-    
     var body: some View {
         SettingsFormContent(engine:engine, recording:engine.isRecording).equatable()
     }
 }
 
-struct SettingsFormContent: View, Equatable {
-    @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
-    @AppStorage("accelerometerBackup") var accelerometerBackup = false
-    @AppStorage("modelBackend") var modelBackend = "ane"
-    @AppStorage("sceneHUD") var sceneHUD = false
-
+private struct SettingsFormContent: View, Equatable {
     let engine: SensorFusionEngine
     let recording: Bool
-    
-    static func == (lhs: SettingsFormContent, rhs: SettingsFormContent) -> Bool {
+    @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
+    @AppStorage("enableBackgroundRecording") private var background = true
+    @State private var calibration = false
+    @State private var alignment = false
+
+    static func == (lhs: Self,rhs: Self) -> Bool {
         lhs.engine === rhs.engine && lhs.recording == rhs.recording
     }
-    
-    @State private var showCalibration = false
-    @State private var showAlignment = false
-    @FocusState private var isInputActive: Bool
-    
-    @State private var navModeIndex: Int = Array(CoreNavMode.allCases).firstIndex(of: AppSettings.shared.coreNavMode) ?? 0
-    @State private var recordingModeIndex: Int = AppSettings.shared.recordingMode == .time ? 0 : 1
-    @State private var errorChartModeIndex: Int = Array(ErrorChartMode.allCases).firstIndex(of: AppSettings.shared.errorChartMode) ?? 0
-    @State private var storageFormatIndex: Int = AppSettings.shared.storageFormat == .json ? 0 : 1
-    @State private var slamFilterModeIndex: Int = Array(SLAMFilterMode.allCases).firstIndex(of: AppSettings.shared.slamFilterMode) ?? 0
-    
-    @State private var dampingX: Double = AppSettings.shared.dampingX
-    @State private var dampingY: Double = AppSettings.shared.dampingY
-    @State private var enableSLAM: Bool = AppSettings.shared.enableSLAMCorrection
-    @State private var enableDynamicCalib: Bool = AppSettings.shared.enableDynamicCalibration
-    @State private var showAltitudeChart: Bool = AppSettings.shared.showAltitudeChart
-    @State private var showErrorChart: Bool = AppSettings.shared.showErrorChart
-    @State private var showResidualChart: Bool = AppSettings.shared.showResidualChart
-    @State private var enableBackgroundRecord: Bool = AppSettings.shared.enableBackgroundRecording
-    @State private var enableZUPT: Bool = AppSettings.shared.enableZUPT
-    @State private var autoRotateCanvas: Bool = AppSettings.shared.autoRotateCanvas
-    @State private var recordGNSS: Bool = AppSettings.shared.recordGNSS
-    @State private var recordBarometer: Bool = AppSettings.shared.recordBarometer
-    @State private var recordAcceleration: Bool = AppSettings.shared.recordAcceleration
-    
-    @State private var timeStr: String = ""
-    @State private var spaceStr: String = ""
-    @State private var biasXStr: String = ""
-    @State private var biasYStr: String = ""
-    @State private var biasZStr: String = ""
-    @State private var driftXStr: String = ""
-    @State private var driftYStr: String = ""
-    @State private var zuptAccStr: String = ""
-    @State private var zuptGyroStr: String = ""
-    
-    @State private var updateStatus: String = l("Check for Updates", "检查更新")
-    
-    let syncTimer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-    
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    NavigationLink { DiagnosticsView() } label: {
-                        Label("诊断日志",systemImage:"doc.text.magnifyingglass")
+            ScrollView {
+                VStack(spacing:20) {
+                    navigation
+                    shortcuts
+                    VStack(spacing:0) {
+                        NavigationLink { RecordingSettings() } label: {
+                            preference("采样与存储","时间、距离与传感器记录","externaldrive")
+                        }
+                        Divider().padding(.leading,46)
+                        NavigationLink { FilterSettings() } label: {
+                            preference("融合与校正","视觉跟踪、零速与漂移","slider.horizontal.3")
+                        }
+                        Divider().padding(.leading,46)
+                        NavigationLink { DisplaySettings() } label: {
+                            preference("轨迹显示","平面方向与诊断曲线","chart.xyaxis.line")
+                        }
+                        Divider().padding(.leading,46)
+                        NavigationLink { HardwareSettings() } label: {
+                            preference("性能与渲染","Core ML 与 Metal HUD","cpu")
+                        }
                     }
-                    if CMSensorRecorder.isAccelerometerRecordingAvailable() {
-                        Toggle(isOn:$accelerometerBackup) { Label("后台加速度备份",systemImage:"externaldrive") }
-                    }
-                } footer: {
-                    if accelerometerBackup {
-                        Text("进入后台时请求 30 分钟系统加速度记录，停止导航后系统仍可能采集至时限。只读取导航断档的运动强度，不恢复姿态。")
-                    }
-                }
-                Section {
-                    Picker(selection:$modelBackend) {
-                        Text("NPU + CPU").tag("ane")
-                        Text("自动").tag("auto")
-                        Text("CPU").tag("cpu")
+                    .padding(.horizontal,16).buttonStyle(.plain)
+                    .background(.thinMaterial,in:.rect(cornerRadius:22))
+                    NavigationLink {
+                        Form { AboutSettings() }.inspectorStyle()
+                            .navigationTitle("关于与支持").navigationBarTitleDisplayMode(.inline)
                     } label: {
-                        Label("Core ML",systemImage:"cpu")
-                    }.onChange(of:modelBackend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
-                    Toggle(isOn:$nativeHUD) { Label("Metal Performance HUD",systemImage:"speedometer") }
-                    Toggle(isOn:$sceneHUD) { Label("三维渲染统计",systemImage:"cube") }
-                } header: {
-                    Text("硬件加速")
-                } footer: {
-                    Text("显示相机或三维视图的 GPU 性能指标。")
-                }
-                Section(header: Text(l("Core Routing Engine", "核心路由引擎"))) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        UIKitSegmentedPicker(
-                            selection: $navModeIndex,
-                            items: CoreNavMode.allCases.map { $0.rawValue }
-                        )
-                        .frame(height: 32)
-                        .frame(maxWidth: .infinity)
-                        .onChange(of: navModeIndex) { _, newIndex in
-                            let selectedMode = Array(CoreNavMode.allCases)[newIndex]
-                            AppSettings.shared.coreNavMode = selectedMode
-                            engine.switchNavMode(to: selectedMode)
-                        }
-                    }
-                    
-                    Button { showCalibration = true } label: {
-                        Label(l("Static Bias Calibration", "静态偏置校准"),systemImage:"scope")
-                    }.disabled(recording).foregroundColor(.blue)
-                    Button { showAlignment = true } label: {
-                        Label(l("Spatial Alignment Lab", "空间对齐实验室"),systemImage:"rotate.3d")
-                    }.foregroundColor(.orange)
-                    
-                    NavigationLink(destination: DebugPanelView().environmentObject(engine)) {
-                        Label(l("System Debug Console", "系统调试控制台"),systemImage:"terminal")
-                    }.foregroundColor(.purple)
-                    
-                    HStack { Text(l("Bias X", "偏置 X")); Spacer(); TextField("X", text: $biasXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasX = d } } }
-                    HStack { Text(l("Bias Y", "偏置 Y")); Spacer(); TextField("Y", text: $biasYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasY = d } } }
-                    HStack { Text(l("Bias Z", "偏置 Z")); Spacer(); TextField("Z", text: $biasZStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasZStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasZ = d } } }
-                    
-                    Toggle(isOn:$enableSLAM) { Label(l("Enable SLAM Position Correction", "启用 SLAM 位置修正"),systemImage:"viewfinder") }
-                        .onChange(of: enableSLAM) { _, newValue in AppSettings.shared.enableSLAMCorrection = newValue }
-                    Toggle(isOn:$enableDynamicCalib) { Label(l("Online static bias learning", "静止时在线学习零偏"),systemImage:"brain.head.profile") }
-                        .onChange(of: enableDynamicCalib) { _, newValue in AppSettings.shared.enableDynamicCalibration = newValue }
-                }
-                
-                Section(header: Text(l("Drift Compensation & Damping", "漂移补偿与阻尼"))) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("\(l("X-Axis Damping:", "X轴阻尼:")) \(String(format: "%.2f", dampingX))").font(.caption).foregroundColor(.gray)
-                        UIKitSlider(value: $dampingX, range: 0.0...1.0)
-                            .onChange(of: dampingX) { _, newValue in AppSettings.shared.dampingX = newValue }
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("\(l("Y-Axis Damping:", "Y轴阻尼:")) \(String(format: "%.2f", dampingY))").font(.caption).foregroundColor(.gray)
-                        UIKitSlider(value: $dampingY, range: 0.0...1.0)
-                            .onChange(of: dampingY) { _, newValue in AppSettings.shared.dampingY = newValue }
-                    }
-                    
-                    HStack {
-                        Label(l("X residual bias (m/s²)", "X 残余零偏 (m/s²)"), systemImage: "rotate.3d")
-                        Spacer()
-                        TextField("X", text: $driftXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompX = d } }
-                    }
-                    HStack {
-                        Label(l("Y residual bias (m/s²)", "Y 残余零偏 (m/s²)"), systemImage: "rotate.3d")
-                        Spacer()
-                        TextField("Y", text: $driftYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompY = d } }
-                    }
-                }
-                
-                Section(header: Text(l("Recording Mode", "记录模式"))) {
-                    UIKitSegmentedPicker(
-                        selection: $recordingModeIndex,
-                        items: [l("By Time", "按时间"), l("By Distance", "按距离")]
-                    )
-                    .frame(height: 32).frame(maxWidth: .infinity)
-                    .onChange(of: recordingModeIndex) { _, newIndex in
-                        let mode: RecordingMode = newIndex == 0 ? .time : .distance
-                        AppSettings.shared.recordingMode = mode
-                    }
-                    
-                    if recordingModeIndex == 0 {
-                        HStack { Label(l("Time Interval (s)", "时间间隔 (秒)"), systemImage: "clock"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $timeStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: timeStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.recordIntervalTime = d } } }
-                    } else {
-                        HStack { Label(l("Space Interval (m)", "距离间隔 (米)"), systemImage: "ruler"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $spaceStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: spaceStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.recordIntervalSpace = d } } }
-                    }
-                }
-                
-                Section(header: Text(l("Charts Display", "图表显示"))) {
-                    Toggle(isOn:$showAltitudeChart) { Label(l("Show Altitude Chart", "显示高度图表"),systemImage:"mountain.2") }
-                        .onChange(of: showAltitudeChart) { _, newValue in AppSettings.shared.showAltitudeChart = newValue }
-                    Toggle(isOn:$showErrorChart) { Label(l("Show Error Chart", "显示误差图表"),systemImage:"chart.line.uptrend.xyaxis") }
-                        .onChange(of: showErrorChart) { _, newValue in AppSettings.shared.showErrorChart = newValue }
-                    
-                    if showErrorChart {
-                        UIKitSegmentedPicker(
-                            selection: $errorChartModeIndex,
-                            items: ErrorChartMode.allCases.map { $0.rawValue }
-                        )
-                        .frame(height: 32).frame(maxWidth: .infinity)
-                        .onChange(of: errorChartModeIndex) { _, newIndex in
-                            let mode = Array(ErrorChartMode.allCases)[newIndex]
-                            AppSettings.shared.errorChartMode = mode
-                        }
-                    }
-                    
-                    Toggle(isOn:$showResidualChart) { Label(l("Show Residual Chart", "显示残差图表"),systemImage:"waveform.path.ecg") }
-                        .onChange(of: showResidualChart) { _, newValue in AppSettings.shared.showResidualChart = newValue }
-                }
-                
-                Section(header: Text(l("Storage & Background", "存储与后台"))) {
-                    UIKitSegmentedPicker(
-                        selection: $storageFormatIndex,
-                        items: [l("JSON File", "JSON 文件"), l("SQLite Database", "SQLite 数据库")]
-                    )
-                    .frame(height: 32).frame(maxWidth: .infinity)
-                    .onChange(of: storageFormatIndex) { _, newIndex in
-                        let fmt: StorageFormat = newIndex == 0 ? .json : .sqlite
-                        AppSettings.shared.storageFormat = fmt
-                    }
-                    
-                    Toggle(isOn:$enableBackgroundRecord) { Label(l("Enable Background Logging", "启用后台记录"),systemImage:"clock.arrow.circlepath") }
-                        .onChange(of: enableBackgroundRecord) { _, enabled in
-                            engine.setBackgroundEnabled(enabled)
-                        }
-                }
-                
-                Section(header: Text(l("Algorithm Control", "算法控制"))) {
-                    UIKitSegmentedPicker(
-                        selection: $slamFilterModeIndex,
-                        items: SLAMFilterMode.allCases.map { $0.rawValue }
-                    )
-                    .frame(height: 32).frame(maxWidth: .infinity)
-                    .onChange(of: slamFilterModeIndex) { _, newIndex in
-                        let mode = Array(SLAMFilterMode.allCases)[newIndex]
-                        AppSettings.shared.slamFilterMode = mode
-                    }
-                    
-                    Toggle(isOn:$enableZUPT) { Label(l("Enable ZUPT", "启用 ZUPT (零速修正)"),systemImage:"pause.circle") }
-                        .onChange(of: enableZUPT) { _, newValue in AppSettings.shared.enableZUPT = newValue }
-                    
-                    HStack { Label(l("Accel Threshold (g)", "加速度阈值 (g)"), systemImage: "speedometer"); Spacer(); TextField("Accel", text: $zuptAccStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptAccStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptThreshold = d } } }
-                    HStack { Label(l("Gyro Threshold (rad/s)", "陀螺仪阈值 (rad/s)"), systemImage: "rotate.right"); Spacer(); TextField("Gyro", text: $zuptGyroStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptGyroStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptGyroThreshold = d } } }
-                }
-                
-                Section(header: Text(l("UI Toggles & Extra Logging", "UI 选项与额外日志"))) {
-                    Toggle(isOn:$autoRotateCanvas) { Label(l("Auto Rotate (Heading Up)", "自动旋转 (机头朝上)"),systemImage:"location.north.line") }
-                        .onChange(of: autoRotateCanvas) { _, newValue in AppSettings.shared.autoRotateCanvas = newValue }
-                    Toggle(isOn:$recordGNSS) { Label(l("Log GNSS Data", "记录 GNSS 数据"),systemImage:"location") }
-                        .onChange(of: recordGNSS) { _, newValue in AppSettings.shared.recordGNSS = newValue }
-                    Toggle(isOn:$recordBarometer) { Label(l("Log Barometer Alt", "记录气压计高度"),systemImage:"barometer") }
-                        .onChange(of: recordBarometer) { _, newValue in AppSettings.shared.recordBarometer = newValue }
-                    Toggle(isOn:$recordAcceleration) { Label(l("Log 3-Axis Accel & Gyro", "记录三轴加速度与陀螺仪"),systemImage:"waveform.path") }
-                        .onChange(of: recordAcceleration) { _, newValue in AppSettings.shared.recordAcceleration = newValue }
-                }
-                
-                Section(header: Text(l("About & Support", "关于与支持"))) {
-                    VStack(spacing: 12) {
-                        HStack(spacing: 15) {
-                            Image("RaysecBrand")
-                                .resizable().scaledToFit()
-                                .frame(width:52,height:52)
-                                .clipShape(.rect(cornerRadius:12))
-                                .accessibilityHidden(true)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("IMUNavigator")
-                                    .font(.headline)
-                                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-                                let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-                                Text("\(l("Version", "版本")) \(version) (\(l("Build", "构建")) \(build))")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                            }
+                        HStack(spacing:12) {
+                            Image("RaysecBrand").resizable().scaledToFit().frame(width:36,height:36)
+                                .clipShape(.rect(cornerRadius:9)).accessibilityHidden(true)
+                            Text("关于与支持").font(.subheadline.weight(.medium))
                             Spacer()
-                        }
-                        .padding(.bottom, 4)
-                        
-                        Divider()
-                        
-                        Link(destination: URL(string: "https://github.com/raycsec/imunavigator")!) {
-                            HStack {
-                                Image(systemName: "curlybraces")
-                                    .frame(width: 24)
-                                Text(l("GitHub Repository", "GitHub 仓库"))
-                                Spacer()
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                            }
-                            .foregroundColor(.primary)
-                        }
-                        .padding(.vertical, 4)
-                        
-                        Link(destination: URL(string: "https://github.com/raycsec/imunavigator/issues")!) {
-                            HStack {
-                                Image(systemName: "ladybug")
-                                    .frame(width: 24)
-                                Text(l("Submit Feedback", "提交反馈"))
-                                Spacer()
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                            }
-                            .foregroundColor(.primary)
-                        }
-                        .padding(.vertical, 4)
-                        
-                        NavigationLink(destination: SponsorView()) {
-                            HStack {
-                                Image(systemName: "heart.fill")
-                                    .frame(width: 24)
-                                    .foregroundColor(.pink)
-                                Text(l("Support the Developer", "支持开发者"))
-                                Spacer()
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        
-                        Button(action: {
-                            checkForUpdates(manual: true)
-                        }) {
-                            HStack {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .frame(width: 24)
-                                    .foregroundColor(.gray)
-                                Text(updateStatus)
-                                Spacer()
-                            }
-                        }
-                        .foregroundColor(.primary)
-                        .padding(.vertical, 4)
-                        .onAppear {
-                            checkForUpdates(manual: false)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
+                            Text("IMUNavigator").font(.caption).foregroundStyle(.secondary)
+                            chevron
+                        }.padding(.horizontal,16).padding(.vertical,12)
+                            .background(.thinMaterial,in:.rect(cornerRadius:22))
+                    }.buttonStyle(.plain)
+                }.padding(.horizontal,16).padding(.vertical,12)
             }
-            .navigationTitle(l("Configuration", "设置"))
-            .sheet(isPresented: $showCalibration) { CalibrationView(onCalibrationDone: {}).environmentObject(engine) }
-            .sheet(isPresented: $showAlignment) { SpatialCalibrationLabView().environmentObject(engine) }
-            .scrollDismissesKeyboard(.immediately)
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button { isInputActive = false; endTextEditing() } label: {
-                        Label(l("Done","完成"),systemImage:"keyboard.chevron.compact.down")
-                    }.font(.headline).foregroundColor(.blue)
-                }
-            }
-            .onReceive(syncTimer) { _ in
-                let currentNavMode = AppSettings.shared.coreNavMode
-                let expectedIndex = Array(CoreNavMode.allCases).firstIndex(of: currentNavMode) ?? 0
-                if navModeIndex != expectedIndex {
-                    navModeIndex = expectedIndex
-                }
-            }
-            .onAppear {
-                navModeIndex = Array(CoreNavMode.allCases).firstIndex(of: AppSettings.shared.coreNavMode) ?? 0
-                recordingModeIndex = AppSettings.shared.recordingMode == .time ? 0 : 1
-                errorChartModeIndex = Array(ErrorChartMode.allCases).firstIndex(of: AppSettings.shared.errorChartMode) ?? 0
-                storageFormatIndex = AppSettings.shared.storageFormat == .json ? 0 : 1
-                slamFilterModeIndex = Array(SLAMFilterMode.allCases).firstIndex(of: AppSettings.shared.slamFilterMode) ?? 0
-                
-                timeStr = String(AppSettings.shared.recordIntervalTime)
-                spaceStr = String(AppSettings.shared.recordIntervalSpace)
-                biasXStr = String(AppSettings.shared.manualBiasX)
-                biasYStr = String(AppSettings.shared.manualBiasY)
-                biasZStr = String(AppSettings.shared.manualBiasZ)
-                driftXStr = String(AppSettings.shared.driftCompX)
-                driftYStr = String(AppSettings.shared.driftCompY)
-                zuptAccStr = String(AppSettings.shared.zuptThreshold)
-                zuptGyroStr = String(AppSettings.shared.zuptGyroThreshold)
-            }
+            .background(InspectorBackground()).tint(.mint)
+            .navigationTitle("设置")
+            .sheet(isPresented:$calibration) { CalibrationView().environmentObject(engine) }
+            .sheet(isPresented:$alignment) { SpatialCalibrationLabView().environmentObject(engine) }
         }
     }
-    
-    private func checkForUpdates(manual: Bool = false, retryCount: Int = 3) {
-        if manual { updateStatus = l("Checking...", "检查中...") }
-        let url = URL(string: "https://api.github.com/repos/raycsec/IMUNavigator/releases/latest")!
-        URLSession.shared.dataTask(with: url) { data, _, error in
-            if let data = data,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let tagName = json["tag_name"] as? String {
-                DispatchQueue.main.async {
-                    let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-                    if tagName.contains(currentVersion) || currentVersion.contains(tagName) {
-                        if manual { self.updateStatus = l("Up to date", "已是最新版本") }
-                    } else {
-                        self.updateStatus = l("New version available: ", "有新版本: ") + tagName
-                    }
-                }
-            } else {
-                if retryCount > 0 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                        self.checkForUpdates(manual: manual, retryCount: retryCount - 1)
-                    }
-                } else {
-                    if manual {
-                        DispatchQueue.main.async { self.updateStatus = l("Check failed, tap to retry", "检查失败，点击重试") }
-                    }
-                }
-            }
-        }.resume()
-    }
-}
 
-// --- 赞赏页面 ---
-struct SponsorView: View {
-    @State private var showSaveToast = false
-    @State private var sponsorImage: UIImage? = nil
-    
-    var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "heart.circle.fill")
-                .font(.system(size: 60, weight: .light))
-                .foregroundColor(.pink)
-                .padding(.top, 40)
-            
-            Text(l("Thank you for your support!", "感谢您的支持！"))
-                .font(.title2)
-                .bold()
-            
-            Text(l("IMUNavigator is an open-source project, your support helps maintain continuous development, model training and maintenance.", "IMUNavigator 是一款开源项目，您的赞赏将用于维持项目的持续开发、模型训练与维护。"))
-                .font(.subheadline)
-                .foregroundColor(.gray)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 30)
-            
-            Group {
-                if let image = sponsorImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    ProgressView("Loading...")
+    private var navigation: some View {
+        VStack(alignment:.leading,spacing:14) {
+            HStack {
+                Label("导航模式",systemImage:"location.north.line.fill").font(.headline)
+                Spacer()
+                if recording {
+                    Label("记录中",systemImage:"record.circle").foregroundStyle(.mint).font(.caption)
                 }
             }
-            .frame(maxWidth: 250, minHeight: 250)
-            .cornerRadius(12)
-            .shadow(radius: 5)
-            .padding(.vertical, 10)
-            .contextMenu {
-                Button {
-                    if let image = sponsorImage {
-                        ImageSaver.shared.writeToPhotoAlbum(image: image) {
-                            DispatchQueue.main.async {
-                                showSaveToast = true
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                                    showSaveToast = false
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Label(l("Save QR Code", "保存赞赏码"), systemImage: "square.and.arrow.down")
+            Picker("导航模式",selection:$mode) {
+                Text("视觉融合").tag(CoreNavMode.fusion)
+                Text("无相机导航").tag(CoreNavMode.pureIMU)
+            }.pickerStyle(.segmented)
+                .onChange(of:mode) { _,next in engine.switchNavMode(to:next) }
+            Toggle(isOn:$background) {
+                Label("后台记录",systemImage:"clock.arrow.circlepath").font(.subheadline.weight(.medium))
+            }.onChange(of:background) { _,enabled in engine.setBackgroundEnabled(enabled) }
+            Divider()
+            HStack(spacing:10) {
+                Button { calibration = true } label: {
+                    Label("零偏校准",systemImage:"scope").frame(maxWidth:.infinity)
+                }.disabled(recording)
+                Button { alignment = true } label: {
+                    Label("空间对齐",systemImage:"rotate.3d").frame(maxWidth:.infinity)
                 }
+            }.font(.subheadline.weight(.medium)).buttonStyle(.glass).controlSize(.regular)
+            if recording {
+                Text("停止记录后可进行零偏校准。").font(.caption).foregroundStyle(.secondary)
             }
-            
-            if showSaveToast {
-                Label(l("QR Code saved to album", "赞赏码已保存到相册"),systemImage:"checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundColor(.green)
-                    .transition(.opacity)
-            } else {
-                Text(l("Long press to save, or screenshot to scan in WeChat/Alipay", "长按图片可保存，或截图保存在微信/支付宝中扫一扫"))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+        }
+        .padding(16)
+        .background(LinearGradient(colors:[Color.mint.opacity(0.18),Color.teal.opacity(0.07)],
+                                   startPoint:.topLeading,endPoint:.bottomTrailing),in:.rect(cornerRadius:24))
+        .overlay { RoundedRectangle(cornerRadius:24).stroke(.mint.opacity(0.2),lineWidth:0.7) }
+    }
+
+    private var shortcuts: some View {
+        GlassEffectContainer(spacing:8) {
+            HStack(spacing:10) {
+                NavigationLink { DebugPanelView(engine:engine) } label: {
+                    tool("传感器","waveform.path.ecg",.cyan)
+                }
+                NavigationLink { DebugPanelView(engine:engine,initialTab:1) } label: {
+                    tool("模型调试","brain.head.profile",.mint)
+                }
+                NavigationLink { DiagnosticsView() } label: {
+                    tool("诊断日志","doc.text.magnifyingglass",.orange)
+                }
+            }.buttonStyle(.plain)
+        }
+    }
+
+    private func tool(_ title:String,_ symbol:String,_ color:Color) -> some View {
+        VStack(spacing:8) {
+            Image(systemName:symbol).font(.title3).foregroundStyle(color).accessibilityHidden(true)
+            Text(title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+        }.frame(maxWidth:.infinity).padding(.vertical,14)
+            .glassEffect(.regular.interactive(),in:.rect(cornerRadius:20))
+    }
+
+    private var chevron: some View {
+        Image(systemName:"chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
+    }
+
+    private func preference(_ title:String,_ caption:String,_ symbol:String) -> some View {
+        HStack(spacing:12) {
+            Image(systemName:symbol).font(.body.weight(.medium)).foregroundStyle(.mint)
+                .frame(width:34,height:34).background(.mint.opacity(0.12),in:.rect(cornerRadius:10))
+                .accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:4) {
+                Text(title).font(.body.weight(.medium))
+                Text(caption).font(.caption).foregroundStyle(.secondary)
             }
-            
             Spacer()
-        }
-        .navigationTitle("Buy me a coffee")
-        .navigationBarTitleDisplayMode(.inline)
-        .animation(.easeInOut, value: showSaveToast)
-        .onAppear {
-            loadSponsorImage()
-        }
+            chevron
+        }.padding(.vertical,12).contentShape(Rectangle())
     }
-    
-    private func loadSponsorImage(retryCount: Int = 3) {
-        if let cached = ImageCache.shared.cache["sponsor"] {
-            self.sponsorImage = cached
-            return
-        }
-        
-        let urlStr = "https://raw.githubusercontent.com/raycsec/IMUNavigator/main/IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg"
-        guard let url = URL(string: urlStr) else { return }
-        
-        URLSession.shared.dataTask(with: url) { data, _, error in
-            if let data = data, let image = UIImage(data: data) {
-                DispatchQueue.main.async {
-                    ImageCache.shared.cache["sponsor"] = image
-                    self.sponsorImage = image
+}
+
+private struct FilterSettings: View {
+    @AppStorage("manualBiasX") private var x = 0.0
+    @AppStorage("manualBiasY") private var y = 0.0
+    @AppStorage("manualBiasZ") private var z = 0.0
+    @AppStorage("residualBiasX") private var residualX = 0.0
+    @AppStorage("residualBiasY") private var residualY = 0.0
+    @AppStorage("dampingX") private var dampingX = 0.5
+    @AppStorage("dampingY") private var dampingY = 0.5
+    @AppStorage("enableSLAMCorrection") private var correction = true
+    @AppStorage("slamFilterMode") private var filter: SLAMFilterMode = .strict
+    @AppStorage("enableDynamicCalibration") private var learning = false
+    @AppStorage("enableZUPT") private var zupt = true
+    @AppStorage("zuptThreshold") private var acceleration = 0.05
+    @AppStorage("zuptGyroThreshold") private var angularRate = 0.1
+
+    var body: some View {
+        Form {
+            Section("视觉跟踪") {
+                Picker(selection:$filter) {
+                    Text("严格").tag(SLAMFilterMode.strict)
+                    Text("适中").tag(SLAMFilterMode.moderate)
+                    Text("关闭").tag(SLAMFilterMode.off)
+                } label: { Label("跟踪筛选",systemImage:"viewfinder") }
+                Toggle(isOn:$correction) { Label("剔除视觉跳变",systemImage:"scope") }
+                Toggle(isOn:$learning) { Label("在线学习零偏",systemImage:"brain.head.profile") }
+            }
+            Section("零速修正") {
+                Toggle(isOn:$zupt) { Label("启用 ZUPT",systemImage:"pause.circle") }
+                ScalarInput(title:"加速度阈值",unit:"g",value:$acceleration)
+                ScalarInput(title:"角速度阈值",unit:"rad/s",value:$angularRate)
+            }
+            Section("速度阻尼") {
+                InspectorSlider(title:"东向 · X",symbol:"arrow.left.and.right",value:$dampingX,range:0...1,step:0.001,digits:3)
+                InspectorSlider(title:"北向 · Y",symbol:"arrow.up.and.down",value:$dampingY,range:0...1,step:0.001,digits:3)
+            }
+            Section("静态零偏") {
+                ScalarInput(title:"东向 · X",unit:"m/s²",value:$x,signed:true)
+                ScalarInput(title:"北向 · Y",unit:"m/s²",value:$y,signed:true)
+                ScalarInput(title:"垂直 · Z",unit:"m/s²",value:$z,signed:true)
+            }
+            Section("残余零偏") {
+                ScalarInput(title:"东向 · X",unit:"m/s²",value:$residualX,signed:true)
+                ScalarInput(title:"北向 · Y",unit:"m/s²",value:$residualY,signed:true)
+            }
+        }.inspectorStyle().scrollDismissesKeyboard(.interactively)
+            .navigationTitle("融合与校正").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct RecordingSettings: View {
+    @AppStorage("recordingMode") private var mode: RecordingMode = .time
+    @AppStorage("recordIntervalTime") private var time = 0.0
+    @AppStorage("recordIntervalSpace") private var distance = 0.0
+    @AppStorage("storageFormat") private var format: StorageFormat = .sqlite
+    @AppStorage("enableBackgroundRecording") private var background = true
+    @AppStorage("accelerometerBackup") private var backup = false
+    @AppStorage("recordGNSS") private var gnss = true
+    @AppStorage("recordBarometer") private var pressure = true
+    @AppStorage("recordAcceleration") private var motion = true
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("记录方式",selection:$mode) {
+                    Text("按时间").tag(RecordingMode.time)
+                    Text("按距离").tag(RecordingMode.distance)
+                }.pickerStyle(.segmented)
+                if mode == .time {
+                    ScalarInput(title:"时间间隔",unit:"s",value:$time)
+                } else {
+                    ScalarInput(title:"距离间隔",unit:"m",value:$distance)
                 }
-            } else if retryCount > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                    self.loadSponsorImage(retryCount: retryCount - 1)
+                Picker(selection:$format) {
+                    Text("SQLite").tag(StorageFormat.sqlite)
+                    Text("JSON").tag(StorageFormat.json)
+                } label: { Label("文件格式",systemImage:"externaldrive") }
+            } header: { Text("记录策略") } footer: {
+                Text("间隔为 0 时保留每个运动样本，静止时降低写入频率。文件格式在下次记录时生效。长时间记录建议使用 SQLite。")
+            }
+            if CMSensorRecorder.isAccelerometerRecordingAvailable() {
+                Section {
+                    Toggle(isOn:$backup) { Label("后台加速度备份",systemImage:"waveform.path") }
+                        .disabled(!background)
+                } header: { Text("前后台接续") } footer: {
+                    Text(background ? "进入后台时申请 30 分钟加速度记录，用于分析断档期间的运动强度。停止导航后系统仍可能采集到时限。" : "请先在设置首页开启后台记录。")
                 }
             }
-        }.resume()
+            Section("传感器记录") {
+                Toggle(isOn:$gnss) { Label("GNSS 位置",systemImage:"location") }
+                Toggle(isOn:$pressure) { Label("气压高度",systemImage:"barometer") }
+                Toggle(isOn:$motion) { Label("三轴加速度与角速度",systemImage:"waveform.path.ecg") }
+            }
+        }.inspectorStyle().scrollDismissesKeyboard(.interactively)
+            .navigationTitle("采样与存储").navigationBarTitleDisplayMode(.inline)
     }
 }
 
-struct UIKitSegmentedPicker: UIViewRepresentable {
-    @Binding var selection: Int
-    let items: [String]
-    
-    func makeUIView(context: Context) -> UISegmentedControl {
-        let control = UISegmentedControl(items: items)
-        control.selectedSegmentIndex = selection
-        control.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
-        
-        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        control.apportionsSegmentWidthsByContent = false
-        
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineBreakMode = .byTruncatingTail
-        paragraphStyle.alignment = .center
-        
-        let attributes: [NSAttributedString.Key: Any] = [
-            .paragraphStyle: paragraphStyle
-        ]
-        
-        control.setTitleTextAttributes(attributes, for: .normal)
-        control.setTitleTextAttributes(attributes, for: .selected)
-        control.setTitleTextAttributes(attributes, for: .highlighted)
-        
-        return control
+private struct DisplaySettings: View {
+    @AppStorage("autoRotateCanvas") private var rotate = true
+    @AppStorage("showAltitudeChart") private var altitude = true
+    @AppStorage("showErrorChart") private var error = true
+    @AppStorage("errorChartMode") private var mode: ErrorChartMode = .cumulative
+    @AppStorage("showResidualChart") private var residual = true
+
+    var body: some View {
+        Form {
+            Section("平面轨迹") {
+                Toggle(isOn:$rotate) { Label("航向朝上",systemImage:"location.north.line") }
+            }
+            Section("诊断曲线") {
+                Toggle(isOn:$altitude) { Label("相对高度",systemImage:"mountain.2") }
+                Toggle(isOn:$error) { Label("位置不确定度",systemImage:"chart.line.uptrend.xyaxis") }
+                if error {
+                    Picker("显示范围",selection:$mode) {
+                        Text("累计").tag(ErrorChartMode.cumulative)
+                        Text("近一秒").tag(ErrorChartMode.instantaneous)
+                    }.pickerStyle(.segmented)
+                }
+                Toggle(isOn:$residual) { Label("传感器残差",systemImage:"waveform.path.ecg") }
+            }
+        }.inspectorStyle().navigationTitle("图表与方向").navigationBarTitleDisplayMode(.inline)
     }
-    
-    func updateUIView(_ uiView: UISegmentedControl, context: Context) {
-        context.coordinator.parent = self
-        if uiView.selectedSegmentIndex != selection {
-            uiView.selectedSegmentIndex = selection
+}
+
+private struct HardwareSettings: View {
+    @AppStorage("MetalForceHudEnabled") private var hud = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
+    @AppStorage("modelBackend") private var backend = "ane"
+    @AppStorage("sceneHUD") private var sceneHUD = false
+
+    var body: some View {
+        Form {
+            Section("推理设备") {
+                Picker(selection:$backend) {
+                    Text("NPU + CPU").tag("ane")
+                    Text("自动").tag("auto")
+                    Text("CPU").tag("cpu")
+                } label: { Label("Core ML",systemImage:"cpu") }
+                .onChange(of:backend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
+            }
+            Section("图形诊断") {
+                Toggle(isOn:$hud) { Label("Metal Performance HUD",systemImage:"speedometer") }
+                Toggle(isOn:$sceneHUD) { Label("三维渲染统计",systemImage:"cube") }
+            }
+        }.inspectorStyle().navigationTitle("性能与渲染").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AboutSettings: View {
+    @State private var updateStatus = "检查更新"
+    @State private var checked = false
+
+    var body: some View {
+        Section("关于与支持") {
+            HStack(spacing:12) {
+                Image("RaysecBrand").resizable().scaledToFit().frame(width:48,height:48)
+                    .clipShape(.rect(cornerRadius:12)).accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:4) {
+                    Text("IMUNavigator").font(.headline)
+                    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+                    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+                    Text("版本 \(version) · 构建 \(build)").font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical,4)
+            Button { checkForUpdates(manual:true) } label: {
+                Label(updateStatus,systemImage:"arrow.triangle.2.circlepath")
+            }.onAppear {
+                if !checked { checked = true; checkForUpdates() }
+            }
+            Link(destination:URL(string:"https://github.com/raycsec/IMUNavigator")!) {
+                Label("GitHub 仓库",systemImage:"curlybraces")
+            }
+            Link(destination:URL(string:"https://github.com/raycsec/IMUNavigator/issues")!) {
+                Label("提交反馈",systemImage:"ladybug")
+            }
+            NavigationLink { SponsorView() } label: {
+                Label("支持开发者",systemImage:"heart.fill")
+            }
         }
     }
-    
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-    
-    class Coordinator: NSObject {
-        var parent: UIKitSegmentedPicker
-        init(_ parent: UIKitSegmentedPicker) { self.parent = parent }
-        @objc func valueChanged(_ sender: UISegmentedControl) {
-            parent.selection = sender.selectedSegmentIndex
+
+    private func checkForUpdates(manual: Bool = false) {
+        if manual { updateStatus = "检查中…" }
+        Task {
+            do {
+                let url = URL(string:"https://api.github.com/repos/raycsec/IMUNavigator/releases/latest")!
+                let (data,_) = try await URLSession.shared.data(from:url)
+                struct Release: Decodable { let tag_name: String }
+                let tag = try JSONDecoder().decode(Release.self,from:data).tag_name
+                let version = tag.drop(while:{ !$0.isNumber }).prefix(while:{ $0.isNumber || $0 == "." })
+                let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+                if String(version).compare(current,options:.numeric) == .orderedDescending {
+                    updateStatus = "发现新版本 \(tag)"
+                } else if manual { updateStatus = "已是最新版本" }
+            } catch {
+                if manual { updateStatus = "检查失败，轻点重试" }
+            }
         }
     }
 }
 
-struct UIKitSlider: UIViewRepresentable {
-    @Binding var value: Double
-    var range: ClosedRange<Double> = 0.0...1.0
-    
-    func makeUIView(context: Context) -> UISlider {
-        let slider = UISlider()
-        slider.minimumValue = Float(range.lowerBound)
-        slider.maximumValue = Float(range.upperBound)
-        slider.value = Float(value)
-        slider.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
-        return slider
-    }
-    
-    func updateUIView(_ uiView: UISlider, context: Context) {
-        context.coordinator.parent = self
-        if !uiView.isTracking && abs(Double(uiView.value) - value) > 0.001 {
-            uiView.value = Float(value)
+
+private struct SponsorView: View {
+    @State private var status = ""
+    @State private var busy = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing:20) {
+                Image(systemName:"heart.circle.fill").font(.system(size:50)).foregroundStyle(.pink)
+                Text("感谢您的支持").font(.title2.bold())
+                Text("赞赏将用于 IMUNavigator 的开发、模型训练与维护。")
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                if let image = UIImage(named:"SponsorCode") {
+                    Image(uiImage:image).resizable().scaledToFit().frame(maxWidth:250)
+                        .clipShape(.rect(cornerRadius:14))
+                        .contextMenu { saveButton(image) }
+                    saveButton(image).buttonStyle(.glass).disabled(busy)
+                    if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+                }
+            }.padding(24).frame(maxWidth:.infinity)
         }
+        .background(InspectorBackground())
+        .navigationTitle("支持开发者").navigationBarTitleDisplayMode(.inline)
     }
-    
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-    
-    class Coordinator: NSObject {
-        var parent: UIKitSlider
-        init(_ parent: UIKitSlider) { self.parent = parent }
-        @objc func valueChanged(_ sender: UISlider) {
-            parent.value = Double(sender.value)
+
+    private func saveButton(_ image:UIImage) -> some View {
+        Button {
+            guard !busy else { return }
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetChangeRequest.creationRequestForAsset(from:image)
+                    }
+                    status = "赞赏码已保存到相册"
+                } catch { status = "保存失败，请检查相册权限" }
+            }
+        } label: {
+            Label("保存赞赏码",systemImage:"square.and.arrow.down")
         }
     }
 }
+
 
 struct DebugPanelView: View {
-    @State private var tab = 0
-    
+    let engine: SensorFusionEngine
+    @State private var tab: Int
+
+    init(engine:SensorFusionEngine,initialTab:Int = 0) {
+        self.engine = engine
+        _tab = State(initialValue:initialTab)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            UIKitSegmentedPicker(selection: $tab, items: [l("Sensors", "传感器"), l("ML Info", "ML 信息"), l("App Logs", "应用日志")])
-                .frame(height: 32)
-                .frame(maxWidth: .infinity)
-                .padding()
-            
+        VStack(spacing:8) {
+            Picker("诊断内容",selection:$tab) {
+                Text("传感器").tag(0)
+                Text("模型与曲线").tag(1)
+                Text("事件").tag(2)
+            }.pickerStyle(.segmented).padding(.horizontal)
             ScrollView {
-                if tab == 0 {
-                    SensorsTabView()
-                } else if tab == 1 {
-                    MLInfoTabView()
-                } else {
-                    AppLogsTabView()
-                }
-            }
-        }
-        .navigationTitle(l("System Debug Console", "系统调试控制台"))
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct SensorsTabView: View {
-    @EnvironmentObject var engine: SensorFusionEngine
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            DebugRow(title: "ARKit VIO State", value: engine.debugState.arkitState)
-            DebugRow(title: "AR Pos XYZ", value: String(format: "(%.2f, %.2f, %.2f)", engine.debugState.arkitPos.x, engine.debugState.arkitPos.y, engine.debugState.arkitPos.z))
-            Divider()
-            DebugRow(title: "Raw Earth Acc", value: String(format: "(%.3f, %.3f, %.3f)", engine.debugState.rawAcc.x, engine.debugState.rawAcc.y, engine.debugState.rawAcc.z))
-            DebugRow(title: "Corrected Acc", value: String(format: "(%.3f, %.3f, %.3f)", engine.debugState.correctedAcc.x, engine.debugState.correctedAcc.y, engine.debugState.correctedAcc.z))
-            DebugRow(title: "Raw Gyro", value: String(format: "(%.3f, %.3f, %.3f)", engine.debugState.rawGyro.x, engine.debugState.rawGyro.y, engine.debugState.rawGyro.z))
-            Divider()
-            DebugRow(title: "IMU Data FPS", value: String(format: "%.1f Hz", engine.debugState.imuFPS)).foregroundColor(.blue)
-            DebugRow(title: "Mag Compass", value: String(format: "%.1f°", engine.debugState.compassHeading))
-            DebugRow(title: "Barometer Alt", value: String(format: "%.2fm", engine.debugState.baroAlt))
-        }.padding()
-    }
-}
-
-struct ChartToggle: View {
-    var title: String
-    var color: Color
-    @Binding var isOn: Bool
-    
-    var body: some View {
-        Button(action: { isOn.toggle() }) {
-            HStack(spacing: 4) {
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                Text(title)
-            }
-            .font(.caption)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(isOn ? color.opacity(0.15) : Color.gray.opacity(0.1))
-            .foregroundColor(isOn ? color : .gray)
-            .cornerRadius(12)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-struct MLInfoTabView: View {
-    @EnvironmentObject var engine: SensorFusionEngine
-    @State private var tick = 0
-    
-    @State private var chartModeIndex: Int = 1
-    @State private var timeRangeMode: Int = 1
-    @State private var timeWindowDuration: Double = 30.0
-    @State private var chartScaleLevel: Int = 1
-    
-    @State private var showAccX: Bool = true
-    @State private var showAccY: Bool = true
-    @State private var showSpeed: Bool = true
-    @State private var showResX: Bool = true
-    @State private var showResY: Bool = true
-    
-    let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            DebugRow(icon:"speedometer",title:"RMSE · T / R",value:engine.debugState.selectorStatus)
-            DebugRow(icon:"cpu",title:"TartanIMU",value:engine.debugState.recurrentStatus)
-            DebugRow(icon: "cpu", title: l("RoNIN status", "RoNIN 状态"), value: engine.debugState.mlStatus)
-            DebugRow(icon: "rotate.3d", title: l("RoNIN velocity", "RoNIN 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
-            DebugRow(icon: "timer", title: l("Combined model rate", "两模型合计推理频率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)
-            
-            Divider()
-            
-            VStack(alignment: .leading, spacing: 10) {
-                Text(l("Chart Configuration", "图表配置")).font(.headline).foregroundColor(.primary)
-                
-                UIKitSegmentedPicker(selection: $chartModeIndex, items: [l("IMU and speed", "IMU 与融合速度"), l("Residuals", "速度残差")])
-                    .frame(height: 32)
-                
-                UIKitSegmentedPicker(selection: $timeRangeMode, items: [l("Global History", "全局历史"), l("Time Window", "时间窗口")])
-                    .frame(height: 32)
-                
-                if timeRangeMode == 1 {
-                    HStack {
-                        Text("\(l("Window:", "窗口:")) \(Int(timeWindowDuration))s").font(.subheadline).frame(width: 90, alignment: .leading)
-                        UIKitSlider(value: $timeWindowDuration, range: 1.0...300.0)
-                    }
-                }
-                
-                HStack {
-                    Text(l("Precision Scale:", "精度缩放:")).font(.subheadline).frame(width: 120, alignment: .leading)
-                    UIKitSegmentedPicker(selection: $chartScaleLevel, items: [l("Coarse", "粗略"), l("Normal", "正常"), l("Fine", "精细")])
-                        .frame(height: 32)
-                }
-            }
-            .padding(.bottom, 5)
-            
-            let allPoints = engine.chartPoints
-            let baseTime = allPoints.first?.timestamp ?? 0
-            let maxTime = allPoints.last?.timestamp ?? 0
-            
-            let minTime = timeRangeMode == 0 ? baseTime : max(baseTime, maxTime - timeWindowDuration)
-            
-            let displayPoints: [TrackingPoint] = {
-                if timeRangeMode == 0 {
-                    return allPoints
-                } else {
-                    if let firstVisibleIndex = allPoints.firstIndex(where: { $0.timestamp >= minTime }) {
-                        let startIndex = max(0, firstVisibleIndex - 1)
-                        return Array(allPoints[startIndex...])
+                LazyVStack(spacing:16) {
+                    if tab == 0 {
+                        TimelineView(.periodic(from:.now,by:0.25)) { _ in
+                            SensorSnapshot(debug:engine.debugState)
+                        }
+                    } else if tab == 1 {
+                        ModelInspector(engine:engine)
                     } else {
-                        return []
+                        AppLogsTabView()
                     }
-                }
-            }()
-            
-            let domainMin = minTime - baseTime
-            let domainMax = max(domainMin + 1.0, maxTime - baseTime)
-            
-            let chartHeight: CGFloat = chartScaleLevel == 0 ? 100 : (chartScaleLevel == 1 ? 160 : 260)
-            
-            if chartModeIndex == 0 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ChartToggle(title: "Acc X", color: .green, isOn: $showAccX)
-                        ChartToggle(title: "Acc Y", color: .yellow, isOn: $showAccY)
-                        ChartToggle(title: "Fused m/s", color: .purple, isOn: $showSpeed)
-                    }
-                }
-                .padding(.bottom, 5)
-                
-                let accX = engine.currentPoint?.acceleration?.x ?? 0
-                let accY = engine.currentPoint?.acceleration?.y ?? 0
-                let fusedSpeed = engine.currentSpeed
-                
-                let avgAccX = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.acceleration?.x }.reduce(0, +) / Double(displayPoints.count)
-                let avgAccY = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.acceleration?.y }.reduce(0, +) / Double(displayPoints.count)
-                let avgSpeed = displayPoints.isEmpty ? 0 : displayPoints.map { $0.speed }.reduce(0, +) / Double(displayPoints.count)
-                
-                let chart1Min: Double = {
-                    var vals: [Double] = []
-                    if showAccX { vals.append(displayPoints.compactMap { $0.acceleration?.x }.min() ?? 0) }
-                    if showAccY { vals.append(displayPoints.compactMap { $0.acceleration?.y }.min() ?? 0) }
-                    if showSpeed { vals.append(displayPoints.map { $0.speed }.min() ?? 0) }
-                    return vals.min() ?? 0
-                }()
-                
-                let chart1Max: Double = {
-                    var vals: [Double] = []
-                    if showAccX { vals.append(displayPoints.compactMap { $0.acceleration?.x }.max() ?? 0) }
-                    if showAccY { vals.append(displayPoints.compactMap { $0.acceleration?.y }.max() ?? 0) }
-                    if showSpeed { vals.append(displayPoints.map { $0.speed }.max() ?? 0) }
-                    return vals.max() ?? 0
-                }()
-                
-                let c1Span = max(chart1Max - chart1Min, 0.01)
-                let c1Domain = (chart1Min - c1Span * 0.1)...(chart1Max + c1Span * 0.1)
-                
-                DebugRow(icon: "waveform.path", title: "Device X (g)", value: String(format: "%.3f (Avg: %.3f)", accX, avgAccX))
-                    .foregroundColor(showAccX ? .green : .gray.opacity(0.5))
-                DebugRow(icon: "waveform.path", title: "Device Y (g)", value: String(format: "%.3f (Avg: %.3f)", accY, avgAccY))
-                    .foregroundColor(showAccY ? .yellow : .gray.opacity(0.5))
-                DebugRow(icon: "speedometer", title: "Fused speed (m/s)", value: String(format: "%.3f (Avg: %.3f)", fusedSpeed, avgSpeed))
-                    .foregroundColor(showSpeed ? .purple : .gray.opacity(0.5))
-                
-                if !engine.chartPoints.isEmpty {
-                    Chart {
-                        ForEach(displayPoints) { point in
-                            let time = point.timestamp - baseTime
-                            
-                            if showAccX {
-                                LineMark(
-                                    x: .value("Time", time),
-                                    y: .value("Value", point.acceleration?.x ?? 0.0)
-                                )
-                                .foregroundStyle(by: .value("Metric", "Acc X"))
-                            }
-                            
-                            if showAccY {
-                                LineMark(
-                                    x: .value("Time", time),
-                                    y: .value("Value", point.acceleration?.y ?? 0.0)
-                                )
-                                .foregroundStyle(by: .value("Metric", "Acc Y"))
-                            }
-                            
-                            if showSpeed {
-                                LineMark(
-                                    x: .value("Time", time),
-                                    y: .value("Value", point.speed)
-                                )
-                                .foregroundStyle(by: .value("Metric", "Fused m/s"))
-                            }
-                        }
-                        
-                        if showAccX {
-                            RuleMark(y: .value("Avg Acc X", avgAccX))
-                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                                .foregroundStyle(.green.opacity(0.8))
-                        }
-                        if showAccY {
-                            RuleMark(y: .value("Avg Acc Y", avgAccY))
-                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                                .foregroundStyle(.yellow.opacity(0.8))
-                        }
-                        if showSpeed {
-                            RuleMark(y: .value("Avg Speed", avgSpeed))
-                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                                .foregroundStyle(.purple.opacity(0.8))
-                        }
-                    }
-                    .chartForegroundStyleScale([
-                        "Acc X": .green,
-                        "Acc Y": .yellow,
-                        "Fused m/s": .purple
-                    ])
-                    .chartXScale(domain: domainMin...domainMax)
-                    .chartYScale(domain: c1Domain)
-                    .chartXAxis(.hidden)
-                    .frame(height: chartHeight)
-                }
-                
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ChartToggle(title: "X Res", color: .blue, isOn: $showResX)
-                        ChartToggle(title: "Y Res", color: .red, isOn: $showResY)
-                    }
-                }
-                .padding(.bottom, 5)
-                
-                let xRes = engine.chartPoints.last?.resX ?? 0.0
-                let yRes = engine.chartPoints.last?.resY ?? 0.0
-                
-                let avgXRes = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.resX }.reduce(0, +) / Double(displayPoints.count)
-                let avgYRes = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.resY }.reduce(0, +) / Double(displayPoints.count)
-                
-                let chart2Min: Double = {
-                    var vals: [Double] = []
-                    if showResX { vals.append(displayPoints.compactMap { $0.resX }.min() ?? 0) }
-                    if showResY { vals.append(displayPoints.compactMap { $0.resY }.min() ?? 0) }
-                    return vals.min() ?? 0
-                }()
-                
-                let chart2Max: Double = {
-                    var vals: [Double] = []
-                    if showResX { vals.append(displayPoints.compactMap { $0.resX }.max() ?? 0) }
-                    if showResY { vals.append(displayPoints.compactMap { $0.resY }.max() ?? 0) }
-                    return vals.max() ?? 0
-                }()
-                
-                let c2Span = max(chart2Max - chart2Min, 0.01)
-                let c2Domain = (chart2Min - c2Span * 0.1)...(chart2Max + c2Span * 0.1)
-                
-                DebugRow(icon: "arrow.left.and.right", title: "X-Axis Residual", value: String(format: "%.3f m (Avg: %.3f)", xRes, avgXRes))
-                    .foregroundColor(showResX ? .blue : .gray.opacity(0.5))
-                DebugRow(icon: "arrow.up.and.down", title: "Y-Axis Residual", value: String(format: "%.3f m (Avg: %.3f)", yRes, avgYRes))
-                    .foregroundColor(showResY ? .red : .gray.opacity(0.5))
-                
-                if !engine.chartPoints.isEmpty {
-                    Chart {
-                        ForEach(displayPoints) { point in
-                            let time = point.timestamp - baseTime
-                            
-                            if showResX {
-                                LineMark(
-                                    x: .value("Time", time),
-                                    y: .value("Error", point.resX ?? 0.0)
-                                )
-                                .foregroundStyle(by: .value("Axis", "X Res"))
-                            }
-                            if showResY {
-                                LineMark(
-                                    x: .value("Time", time),
-                                    y: .value("Error", point.resY ?? 0.0)
-                                )
-                                .foregroundStyle(by: .value("Axis", "Y Res"))
-                            }
-                        }
-                        
-                        if showResX {
-                            RuleMark(y: .value("Avg X", avgXRes))
-                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                                .foregroundStyle(.blue.opacity(0.8))
-                        }
-                        if showResY {
-                            RuleMark(y: .value("Avg Y", avgYRes))
-                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                                .foregroundStyle(.red.opacity(0.8))
-                        }
-                    }
-                    .chartForegroundStyleScale([
-                        "X Res": .blue,
-                        "Y Res": .red
-                    ])
-                    .chartXScale(domain: domainMin...domainMax)
-                    .chartYScale(domain: c2Domain)
-                    .chartXAxis(.hidden)
-                    .frame(height: chartHeight)
-                }
+                }.padding()
             }
-            
-            Text(l("Model Expects: [1, 6, 200] Float32/Double Array\nTimestamp-based resampling to 200 samples", "模型期望: [1, 6, 200] Float32/Double 数组\n按时间戳插值为 200 点，视觉验证后辅助步行"))
-                .font(.caption)
-                .foregroundColor(.gray)
-                .padding(.top)
         }
-        .padding()
-        .onReceive(timer) { _ in
-            tick &+= 1
-        }
-        .background(Color.clear.opacity(Double(tick % 2) * 0.00001))
+        .background(InspectorBackground()).tint(.mint)
+        .navigationTitle("实时调试").navigationBarTitleDisplayMode(.inline)
     }
 }
 
-// --- 日志查看页面 ---
-struct AppLogsTabView: View {
-    @ObservedObject var logger = AppLogger.shared
-    @State private var selectedLevelIndex: Int = 0
-    let levels: [LogLevel] = [.debug, .info, .warning, .error]
-    
-    var filteredLogs: [LogEntry] {
-        logger.logs.filter { $0.level >= levels[selectedLevelIndex] }
+struct InstrumentCard<Content: View>: View {
+    let title: String
+    let icon: String
+    let content: Content
+
+    init(title:String,icon:String,@ViewBuilder content:() -> Content) {
+        self.title = title
+        self.icon = icon
+        self.content = content()
     }
-    
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(l("Level Filter:", "日志等级:"))
-                    .font(.caption)
-                    .foregroundColor(.gray)
-                
-                UIKitSegmentedPicker(
-                    selection: $selectedLevelIndex,
-                    items: levels.map { $0.rawValue }
-                )
-                .frame(height: 32)
+        VStack(alignment:.leading,spacing:14) {
+            Label(title,systemImage:icon).foregroundStyle(.mint).font(.subheadline.weight(.semibold))
+            content
+        }
+        .padding(16).frame(maxWidth:.infinity,alignment:.leading)
+        .background(.thinMaterial,in:.rect(cornerRadius:22))
+    }
+}
+
+private struct SensorSnapshot: View {
+    let debug: SystemDebugState
+    var body: some View {
+        VStack(spacing:16) {
+            InstrumentCard(title:"采集状态",icon:"waveform.path.ecg") {
+                LabeledContent("IMU 实测频率",value:String(format:"%.1f Hz",debug.imuFPS))
+                LabeledContent("视觉跟踪",value:debug.arkitState)
+                LabeledContent("磁航向",value:debug.compassHeading < 0 ? "—" : String(format:"%.1f°",debug.compassHeading))
+                LabeledContent("气压相对高度",value:String(format:"%.2f m",debug.baroAlt))
             }
-            .padding(.bottom, 4)
-            
-            ForEach(filteredLogs) { log in
-                Text(log.formattedString)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(log.level.color)
-                    .textSelection(.enabled) 
-                    .contextMenu { 
+            InstrumentCard(title:"三轴观测",icon:"rotate.3d") {
+                vector("视觉位置 · m",debug.arkitPos)
+                vector("世界系加速度 · m/s²",debug.rawAcc)
+                vector("校正加速度 · m/s²",debug.correctedAcc)
+                vector("设备角速度 · rad/s",debug.rawGyro)
+            }
+        }.monospacedDigit()
+    }
+
+    private func vector(_ name:String,_ sample:Vector) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                ForEach(0..<3,id:\.self) { i in
+                    HStack(spacing:4) {
+                        Text(["X","Y","Z"][i]).foregroundStyle(.mint)
+                        Text(String(format:"%.3f",sample[i]))
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.font(.subheadline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+        }
+    }
+}
+
+private struct ModelInspector: View {
+    let engine: SensorFusionEngine
+    @State private var group = 0
+    @State private var limited = true
+    @State private var window = 30.0
+    @State private var height = 160
+    @State private var dragging = false
+    @State private var enabled = Set(Signal.allCases)
+
+    var body: some View {
+        VStack(spacing:16) {
+            TimelineView(.periodic(from:.now,by:0.5)) { _ in
+                let debug = engine.debugState
+                InstrumentCard(title:"模型决策",icon:"cpu") {
+                    LabeledContent("验证误差 · T / R",value:debug.selectorStatus)
+                    LabeledContent("TartanIMU",value:debug.recurrentStatus)
+                    LabeledContent("RoNIN",value:debug.mlStatus)
+                    LabeledContent("RoNIN 速度 · m/s",value:String(format:"%.3f, %.3f",debug.mlVelocity.x,debug.mlVelocity.y))
+                    LabeledContent("合计推理频率",value:String(format:"%.1f Hz",debug.mlFPS))
+                    Text("T / R 分别表示 TartanIMU 与 RoNIN。误差为视觉或定位观测验证后的速度均方根误差。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.font(.subheadline.monospacedDigit())
+            }
+            InstrumentCard(title:"实时曲线",icon:"chart.xyaxis.line") {
+                Picker("观测组",selection:$group) {
+                    Text("惯导与速度").tag(0)
+                    Text("速度残差").tag(1)
+                }.pickerStyle(.segmented)
+                HStack {
+                    ForEach(Signal.allCases.filter { $0.group == group }) { signal in
                         Button {
-                            UIPasteboard.general.string = log.formattedString
+                            if enabled.contains(signal) { enabled.remove(signal) }
+                            else { enabled.insert(signal) }
                         } label: {
-                            Label(l("Copy Log", "复制日志"), systemImage: "doc.on.doc")
-                        }
+                            Label(signal.rawValue,systemImage:enabled.contains(signal) ? "checkmark.circle.fill" : "circle")
+                                .font(.caption.weight(.medium)).foregroundStyle(enabled.contains(signal) ? signal.color : .secondary)
+                                .frame(maxWidth:.infinity,minHeight:30)
+                        }.buttonStyle(.plain)
                     }
+                }
+                SignalPlot(engine:engine,signals:Signal.allCases.filter { $0.group == group && enabled.contains($0) },
+                           window:limited ? window : 300,height:CGFloat(height),paused:dragging)
+                Picker("曲线高度",selection:$height) {
+                    Text("紧凑").tag(100)
+                    Text("标准").tag(160)
+                    Text("展开").tag(260)
+                }.pickerStyle(.segmented)
+                Toggle("限制时间窗口",isOn:$limited).font(.subheadline)
+                if limited {
+                    InspectorSlider(title:"最近",symbol:"clock",value:$window,range:1...300,step:1,digits:0,unit:" s",editingChanged:{ dragging = $0 })
+                }
+                Text("保留本页最近 5 分钟的观测。虚线代表窗口均值。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private enum Signal: String,CaseIterable,Identifiable {
+    case x = "X 加速", y = "Y 加速", speed = "速度", resX = "X 残差", resY = "Y 残差"
+    var id: String { rawValue }
+    var group: Int { self == .resX || self == .resY ? 1 : 0 }
+    var unit: String { self == .x || self == .y ? "g" : "m/s" }
+    var color: Color {
+        switch self {
+        case .x,.resX: return .mint
+        case .y,.resY: return .orange
+        case .speed: return .cyan
+        }
+    }
+    func value(_ p: TrackingPoint) -> Double? {
+        switch self {
+        case .x: return p.acceleration?.x
+        case .y: return p.acceleration?.y
+        case .speed: return p.speed
+        case .resX: return p.resX
+        case .resY: return p.resY
+        }
+    }
+}
+
+private struct SignalSeries: Identifiable {
+    struct Sample: Identifiable {
+        let id: Int
+        let time: Double
+        let value: Double
+    }
+    let signal: Signal
+    let samples: [Sample]
+    let mean: Double
+    var id: String { signal.id }
+
+    init?(_ signal:Signal,points:ArraySlice<TrackingPoint>,now:Double) {
+        self.signal = signal
+        var total = 0.0
+        var count = 0
+        var reduced = [Sample]()
+        let step = max(1,(points.count+179)/180)
+        for (i,p) in points.enumerated() {
+            guard let value = signal.value(p),value.isFinite else { continue }
+            total += value
+            count += 1
+            if i%step == 0 || i == points.count-1 {
+                reduced.append(Sample(id:p.id,time:p.timestamp-now,value:value))
+            }
+        }
+        guard !reduced.isEmpty else { return nil }
+        samples = reduced
+        mean = total/Double(count)
+    }
+}
+
+private struct SignalPlot: View {
+    let engine: SensorFusionEngine
+    let signals: [Signal]
+    let window: Double
+    let height: CGFloat
+    let paused: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var history = [TrackingPoint]()
+
+    var body: some View {
+        let now = history.last?.timestamp ?? 0
+        let points = history.drop { $0.timestamp < now-window }
+        let series = signals.compactMap { SignalSeries($0,points:points,now:now) }
+        VStack(spacing:8) {
+            if series.isEmpty {
+                Text(signals.isEmpty ? "请选择曲线" : "等待可用样本").foregroundStyle(.secondary)
+                    .frame(maxWidth:.infinity,minHeight:height)
+            } else {
+                Chart {
+                    ForEach(series) { line in
+                        ForEach(line.samples) { sample in
+                            LineMark(x:.value("相对时间",sample.time),y:.value("数值",sample.value),series:.value("信号",line.id))
+                                .foregroundStyle(line.signal.color)
+                        }
+                        RuleMark(y:.value("均值",line.mean))
+                            .foregroundStyle(line.signal.color.opacity(0.5))
+                            .lineStyle(StrokeStyle(lineWidth:1,dash:[4,4]))
+                    }
+                }.frame(height:height).chartXAxisLabel("秒")
+                ForEach(series) { line in
+                    HStack {
+                        Text(line.id).foregroundStyle(line.signal.color)
+                        Spacer()
+                        Text(String(format:"%.3f",line.samples.last?.value ?? 0))
+                        Text(String(format:"均值 %.3f %@",line.mean,line.signal.unit)).foregroundStyle(.secondary)
+                    }.font(.caption.monospacedDigit())
+                }
+            }
+        }
+        .task(id:paused || phase != .active) {
+            guard !paused, phase == .active else { return }
+            while !Task.isCancelled {
+                ingest(engine.chartPoints)
+                try? await Task.sleep(for:.milliseconds(330))
+            }
+        }
+    }
+
+    private func ingest(_ points:[TrackingPoint]) {
+        guard let tail = points.last else {
+            if !history.isEmpty { history.removeAll(keepingCapacity:true) }
+            return
+        }
+        if let old = history.last {
+            if old.timestamp == tail.timestamp && old.id == tail.id { return }
+            if tail.id<old.id || tail.timestamp<old.timestamp { history.removeAll(keepingCapacity:true) }
+        }
+        let last = history.last?.timestamp ?? -Double.infinity
+        history.append(contentsOf:points.filter { $0.timestamp>last })
+        let minimum = tail.timestamp-300
+        if let first = history.first,first.timestamp < minimum {
+            history.removeFirst(history.prefix { $0.timestamp<minimum }.count)
+        }
+        if history.count>3600 { history.removeFirst(history.count-3600) }
+    }
+}
+
+private struct AppLogsTabView: View {
+    @ObservedObject var logger = AppLogger.shared
+    @State private var level: LogLevel = .debug
+    var body: some View {
+        LazyVStack(alignment:.leading,spacing:14) {
+            Picker("最低等级",selection:$level) {
+                Text("全部").tag(LogLevel.debug)
+                Text("信息").tag(LogLevel.info)
+                Text("警告").tag(LogLevel.warning)
+                Text("错误").tag(LogLevel.error)
+            }.pickerStyle(.segmented)
+            let entries = logger.logs.filter { $0.level >= level }
+            if entries.isEmpty {
+                ContentUnavailableView("暂无事件",systemImage:"text.alignleft")
+            }
+            ForEach(entries) { entry in
+                VStack(alignment:.leading,spacing:5) {
+                    HStack {
+                        Text(entry.level.rawValue).foregroundStyle(entry.level.color)
+                        Text(entry.timestamp.formatted(date:.omitted,time:.standard)).foregroundStyle(.secondary)
+                    }.font(.caption.monospacedDigit())
+                    Text(entry.message).font(.subheadline).textSelection(.enabled)
+                }.contextMenu {
+                    Button { UIPasteboard.general.string = entry.formattedString } label: {
+                        Label("复制日志",systemImage:"doc.on.doc")
+                    }
+                }
                 Divider()
             }
-        }.padding()
-    }
-}
-
-struct DebugRow: View {
-    var icon: String? = nil
-    var title: String
-    var value: String
-    var body: some View {
-        HStack {
-            if let icon = icon {
-                Image(systemName: icon).foregroundColor(.gray).frame(width: 20, alignment: .leading)
-            }
-            Text(title).foregroundColor(.gray)
-            Spacer()
-            Text(value).font(.system(.body, design: .monospaced))
         }
     }
 }

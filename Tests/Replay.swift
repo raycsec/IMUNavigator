@@ -59,12 +59,6 @@ import simd
         _ = heading.update(measured:359,turn:0,dt:0,magnetic:true)
         let angle = heading.update(measured:1,turn:0.4,dt:0.1,magnetic:true)
         precondition(angle<2 && heading.update(measured:180,turn:0,dt:3,magnetic:true)==angle)
-        var bridge = HeadingBridge()
-        bridge.push(time:1,attitude:simd_quatd(angle:0,axis:Vector(0,0,1)))
-        bridge.fit(time:1,x:Vector(1,0,0),y:Vector(0,1,0),z:Vector(0,0,1))
-        precondition(abs(bridge.angle+Double.pi/2)<1e-6)
-        bridge.fit(time:2,x:Vector(0,1,0),y:Vector(-1,0,0),z:Vector(0,0,1))
-        precondition(abs(bridge.angle+Double.pi/2)<1e-6)
         var still = Stillness()
         for _ in 0..<200 { _ = still.test(Vector(0.28,0,0),gyro:.zero,dt:0.005,accLimit:0.05,gyroLimit:0.1) }
         precondition(!still.test(Vector(0.28,0,0),gyro:.zero,dt:0.005,accLimit:0.05,gyroLimit:0.1))

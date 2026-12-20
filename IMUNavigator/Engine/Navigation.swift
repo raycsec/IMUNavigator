@@ -158,7 +158,7 @@ struct Navigation {
                        altitude: Double?, learn: Bool, zupt: Bool, damping: Vector,
                        fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil, learned: Vector? = nil,
                        groundSpeed: Double? = nil, footActivity: Bool = false, manualVehicle: Bool = false,
-                       forceGap: Bool = false) -> Double {
+                       forceGap: Bool = false, sessionYaw: Double = 0) -> Double {
         guard time.isFinite, time > last || (forceGap && time == last), length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
@@ -209,7 +209,8 @@ struct Navigation {
         if learn { corrected -= bias.estimate(gravity: gravity,target: target,dt: dt) }
         defer { previous = corrected }
         if let fix {
-            let adjustment = positionAid.correction(fix,estimate:position,speed:length(velocity),visual:usedVisual || stopped)
+            let adjustment = positionAid.correction(fix,estimate:position,speed:length(velocity),
+                                                    visual:usedVisual || stopped,sessionYaw:sessionYaw)
             position += adjustment
         }
         if stopped {
@@ -312,37 +313,6 @@ struct LockGate {
     }
 }
 
-struct HeadingBridge {
-    var angle = 0.0
-    private var samples = [(Double,simd_quatd)]()
-    private var last = -Double.infinity
-
-    mutating func push(time: Double, attitude: simd_quatd) {
-        samples.append((time,attitude))
-        if samples.count > 48 { samples.removeFirst(16) }
-    }
-
-    mutating func fit(time: Double, x: Vector, y: Vector, z: Vector) {
-        guard time>last, let sample = samples.min(by:{ abs($0.0-time)<abs($1.0-time) }),
-              abs(sample.0-time)<0.035 else { return }
-        let basis = simd_double3x3(sample.1)
-        var dotSum = 0.0
-        var crossSum = 0.0
-        for (i,observed) in [x,y,z].enumerated() {
-            let column = basis[i]
-            dotSum += column.x*observed.y-column.y*observed.x
-            crossSum -= column.y*observed.y+column.x*observed.x
-        }
-        guard hypot(dotSum,crossSum)>1.8 else { return }
-        let phase = atan2(crossSum,dotSum)-angle
-        let diff = atan2(sin(phase),cos(phase))
-        let dt = min(0.05,time-last)
-        angle += diff*(last.isFinite ? 1-exp(-dt/0.65) : 1)
-        angle = atan2(sin(angle),cos(angle))
-        last = time
-    }
-}
-
 struct Stillness {
     private var energy = 0.0
     mutating func test(_ acceleration: Vector, gyro: Vector, dt: Double, accLimit: Double, gyroLimit: Double) -> Bool {
@@ -383,7 +353,8 @@ struct PositionAid {
     private var variance = 0.0
     private var rejected = 0
 
-    mutating func correction(_ fix: SatelliteFix, estimate: Vector, speed: Double, visual: Bool) -> Vector {
+    mutating func correction(_ fix: SatelliteFix, estimate: Vector, speed: Double, visual: Bool,
+                             sessionYaw: Double = 0) -> Vector {
         guard fix.time > last, fix.accuracy > 0, fix.accuracy <= 20,
               abs(fix.latitude)<=90, abs(fix.longitude)<=180 else { return .zero }
         let dt = fix.time-last
@@ -400,7 +371,9 @@ struct PositionAid {
         let lon = (fix.longitude-base.longitude)*rad
         let north = (fix.latitude-base.latitude)*rad*6371000
         let east = atan2(sin(lon),cos(lon))*6371000*cos(lat)
-        var error = reference+Vector(east,north,0)-estimate
+        let c = cos(sessionYaw), s = sin(sessionYaw)
+        let displacement = Vector(c*east-s*north,s*east+c*north,0)
+        var error = reference+displacement-estimate
         error.z = 0
         variance = min(2500,variance+min(dt,60)*(0.25+0.08*speed))
         let noise = base.accuracy*base.accuracy+fix.accuracy*fix.accuracy

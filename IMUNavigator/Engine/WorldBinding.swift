@@ -60,6 +60,7 @@ nonisolated struct GeoReference: Codable, Sendable, Equatable {
     fileprivate var yaw: Double
     var accuracy: Double
     var aligned: Bool
+    var sessionYaw: Double { aligned ? -yaw : 0 }
 
     func coordinate(_ point: SIMD3<Double>) -> (latitude: Double, longitude: Double)? {
         let enu = offset + rotated(XY(point.x,point.y)-pivot,yaw)
@@ -67,8 +68,13 @@ nonisolated struct GeoReference: Codable, Sendable, Equatable {
     }
 
     func translated(by shift: SIMD3<Double>) -> GeoReference {
+        rebased(shift:shift,angle:0)
+    }
+
+    func rebased(shift: Vector, angle: Double) -> GeoReference {
         var copy = self
-        copy.pivot += XY(shift.x,shift.y)
+        copy.pivot = rotated(pivot,angle)+XY(shift.x,shift.y)
+        copy.yaw = atan2(sin(yaw-angle),cos(yaw-angle))
         return copy
     }
 }

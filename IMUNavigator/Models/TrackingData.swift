@@ -31,9 +31,13 @@ nonisolated struct TrackingSession: Codable, Identifiable {
     func preview(_ point: TrackingPoint) -> TrackingPoint {
         guard let rebase,point.id<=rebase.lastID else { return point }
         var result = point
-        result.x += rebase.shift.x
-        result.y += rebase.shift.y
-        result.z += rebase.shift.z
+        let p = rebase.apply(SIMD3(point.x,point.y,point.z))
+        result.x = p.x
+        result.y = p.y
+        result.z = p.z
+        result.heading = (point.heading-(rebase.yaw ?? 0)*180 / .pi+360).truncatingRemainder(dividingBy:360)
+        result.distanceFromStart = length(p)
+        result.bearingFromStart = (atan2(p.x,p.y)*180 / .pi+360).truncatingRemainder(dividingBy:360)
         return result
     }
 }
@@ -44,9 +48,9 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
     let source: TrackingSource
     
     var x: Double; var y: Double; var z: Double
-    let speed: Double; let heading: Double
+    let speed: Double; var heading: Double
     let stepDisplacement: Double; let headingChange: Double
-    let distanceFromStart: Double; let bearingFromStart: Double
+    var distanceFromStart: Double; var bearingFromStart: Double
     
     let cumulativeError: Double
     let instantaneousError: Double?
@@ -75,4 +79,11 @@ nonisolated struct BLEDevice: Codable { let identifier: String; let rssi: Int }
 nonisolated struct RouteRebase: Codable {
     let lastID: Int
     let shift: SIMD3<Double>
+    var yaw: Double?
+
+    func apply(_ point: SIMD3<Double>) -> SIMD3<Double> {
+        let angle = yaw ?? 0
+        let c = cos(angle), s = sin(angle)
+        return shift + SIMD3(c*point.x-s*point.y, s*point.x+c*point.y, point.z)
+    }
 }

@@ -18,8 +18,11 @@ private func configureHUD(_ layer: CALayer, enabled: Bool) {
 
 struct CameraFeed: UIViewRepresentable {
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
+    @Environment(\.scenePhase) var phase
     let session: ARSession
     let engine: SensorFusionEngine
+    var revision: UInt64 = 0
+
     func makeCoordinator() -> Renderer { Renderer(session) }
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame:.zero,device:context.coordinator.device)
@@ -29,13 +32,23 @@ struct CameraFeed: UIViewRepresentable {
         view.delegate = context.coordinator
         return view
     }
+
     func updateUIView(_ view: MTKView,context:Context) {
         configureHUD(view.layer,enabled:nativeHUD)
-        let trail = context.coordinator.trail
+        let paused = phase != .active
+        if view.isPaused != paused { view.isPaused = paused }
+        let rate = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? 15 : 30
+        if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
+        let renderer = context.coordinator
+        let trail = renderer.trail
         trail.origin = engine.worldOrigin
+        trail.worldYaw = engine.worldYaw
         trail.lastTime = engine.visualTimestamp
-        trail.points = engine.trace
         trail.destination = engine.localization.target
+        if revision == 0 || renderer.revision != revision {
+            renderer.revision = revision
+            trail.points = engine.trace
+        }
     }
     static func dismantleUIView(_ view: MTKView,coordinator:Renderer) { view.isPaused = true; view.delegate = nil }
 
@@ -45,9 +58,15 @@ struct CameraFeed: UIViewRepresentable {
         lazy var queue = device?.makeCommandQueue()
         lazy var ci = device.map { CIContext(mtlDevice:$0,options:[.cacheIntermediates:false]) }
         let session: ARSession
+        var revision: UInt64?
+        private let capacity = DispatchSemaphore(value:2)
+        private let rgb = CGColorSpaceCreateDeviceRGB()
         init(_ session: ARSession) { self.session = session }
         func mtkView(_ view: MTKView,drawableSizeWillChange size: CGSize) {}
         func draw(in view: MTKView) {
+            guard view.window != nil, capacity.wait(timeout:.now()) == .success else { return }
+            var sent = false
+            defer { if !sent { capacity.signal() } }
             guard let frame = session.currentFrame, let drawable = view.currentDrawable,
                   let command = queue?.makeCommandBuffer(), let ci else { return }
             let orientation: CGImagePropertyOrientation
@@ -64,8 +83,11 @@ struct CameraFeed: UIViewRepresentable {
             let scale = max(size.width/image.extent.width,size.height/image.extent.height)
             let scaled = image.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
             let crop = CGRect(x:scaled.extent.midX-size.width/2,y:scaled.extent.midY-size.height/2,width:size.width,height:size.height)
-            ci.render(scaled,to:drawable.texture,commandBuffer:command,bounds:crop,colorSpace:CGColorSpaceCreateDeviceRGB())
+            ci.render(scaled,to:drawable.texture,commandBuffer:command,bounds:crop,colorSpace:rgb)
             command.present(drawable)
+            let gate = capacity
+            command.addCompletedHandler { _ in gate.signal() }
+            sent = true
             command.commit()
         }
     }
@@ -76,97 +98,168 @@ struct SpatialScene: UIViewRepresentable {
     let hud: Bool
     var inset = false
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
+    @Environment(\.scenePhase) var phase
+
     final class State {
-        let camera = SCNNode()
-        let root = SCNNode()
-        var last: Vector?
-        var count = -1
-    }
-    func makeCoordinator() -> State { State() }
-    func makeUIView(context: Context) -> SCNView {
-        let view = SCNView(frame:.zero,options:nil)
-        view.backgroundColor = .clear
-        view.isOpaque = false
-        view.antialiasingMode = .multisampling4X
-        view.preferredFramesPerSecond = 60
-        let scene = SCNScene()
-        view.scene = scene
-        let state = context.coordinator
-        scene.rootNode.addChildNode(state.root)
-        state.camera.camera = SCNCamera()
-        state.camera.camera?.automaticallyAdjustsZRange = true
-        state.camera.position = SCNVector3(1.45,1.2,1.75)
-        state.camera.look(at:SCNVector3Zero)
-        scene.rootNode.addChildNode(state.camera)
-        view.pointOfView = state.camera
-        view.allowsCameraControl = true
-        view.defaultCameraController.target = SCNVector3Zero
-        view.defaultCameraController.interactionMode = .orbitTurntable
-        return view
-    }
-    func updateUIView(_ view: SCNView,context:Context) {
-        configureHUD(view.layer,enabled:nativeHUD && !inset)
-        view.showsStatistics = hud
-        let state = context.coordinator
-        guard state.last != path.last || state.count != path.count else { return }
-        state.last = path.last
-        state.count = path.count
-        let root = state.root
-        root.childNodes.forEach { $0.removeFromParentNode() }
-        var low = path.first ?? .zero
-        var high = low
-        for point in path {
-            low = simd_min(low,point)
-            high = simd_max(high,point)
-        }
-        let center = (low+high)*0.5
-        let span = max(1.5,path.reduce(0.0) { max($0,length($1-center)) }) * (inset ? 1.1 : 1.65)
-        let pts = path.map { p -> SIMD3<Float> in
-            let v = (p-center)/span
-            return SIMD3<Float>(Float(v.x),Float(v.z),Float(-v.y))
-        }
-        func add(_ geometry: SCNGeometry,_ color: UIColor) -> SCNNode {
-            let node = SCNNode(geometry:geometry)
+        private let camera = SCNNode()
+        private let grid = SCNNode()
+        private let tube = SCNNode()
+        private let guides = SCNNode()
+        private let start = SCNNode()
+        private let finish = SCNNode()
+        private let halo = SCNNode()
+        private let foot = SCNNode()
+        private let tubeMaterial = State.material(.white)
+        private let guideMaterial = State.material(UIColor.systemMint.withAlphaComponent(0.32))
+        private var pending: ([Vector],Bool)?
+        private var last: ([Vector],Bool)?
+        private var working = false
+        private var attached = false
+        private var lineIndices = Data()
+        private var lineCapacity = 0
+
+        private static func material(_ color: UIColor) -> SCNMaterial {
             let material = SCNMaterial()
             material.diffuse.contents = color
             material.lightingModel = .constant
             material.isDoubleSided = true
-            geometry.materials = [material]
-            root.addChildNode(node)
+            return material
+        }
+
+        private func layer(_ geometry: SCNGeometry, color: UIColor, on node: SCNNode) {
+            geometry.materials = [Self.material(color)]
+            node.geometry = geometry
+        }
+
+        private func gridLayer(major: Bool) -> SCNNode {
+            let node = SCNNode()
+            var lines = [SCNVector3]()
+            for i in -16...16 where (i%4==0) == major {
+                let t = Float(i)/16
+                lines.append(SCNVector3(t,0,-1))
+                lines.append(SCNVector3(t,0,1))
+                lines.append(SCNVector3(-1,0,t))
+                lines.append(SCNVector3(1,0,t))
+            }
+            let edge = SCNGeometryElement(indices:lines.indices.map { Int32($0) },primitiveType:.line)
+            let geometry = SCNGeometry(sources:[SCNGeometrySource(vertices:lines)],elements:[edge])
+            layer(geometry,color:UIColor.systemTeal.withAlphaComponent(major ? 0.44 : 0.15),on:node)
             return node
         }
-        var grid = [SCNVector3]()
-        let floor = (pts.map(\.y).min() ?? 0)-0.035
-        for i in -10...10 {
-            let t = Float(i)/10
-            grid += [SCNVector3(t,floor,-1),SCNVector3(t,floor,1),SCNVector3(-1,floor,t),SCNVector3(1,floor,t)]
+
+        func mount(_ view: SCNView, inset: Bool) {
+            attached = true
+            let scene = SCNScene()
+            view.scene = scene
+            let size: CGFloat = inset ? 1.9 : 1
+            grid.addChildNode(gridLayer(major:false))
+            grid.addChildNode(gridLayer(major:true))
+            layer(SCNSphere(radius:0.02*size),color:.systemOrange,on:start)
+            layer(SCNSphere(radius:0.023*size),color:.white,on:finish)
+            layer(SCNSphere(radius:0.041*size),color:UIColor.systemMint.withAlphaComponent(0.27),on:halo)
+            layer(SCNTorus(ringRadius:0.041*size,pipeRadius:0.003*size),color:.systemMint,on:foot)
+            start.isHidden = true
+            grid.position.y = -0.09
+            foot.position.y = -0.085
+            for node in [grid,guides,tube,start,finish,halo,foot,camera] { scene.rootNode.addChildNode(node) }
+            camera.camera = SCNCamera()
+            camera.camera?.fieldOfView = 56
+            camera.camera?.automaticallyAdjustsZRange = true
+            camera.position = SCNVector3(1.6,1.44,2.12)
+            camera.look(at:SCNVector3Zero)
+            view.pointOfView = camera
+            view.allowsCameraControl = true
+            view.defaultCameraController.target = SCNVector3Zero
+            view.defaultCameraController.interactionMode = .orbitTurntable
+            view.accessibilityLabel = "三维轨迹，橙色起点，白色当前位置"
         }
-        let lines = SCNGeometryElement(indices:(0..<grid.count).map { Int32($0) },primitiveType:.line)
-        _ = add(SCNGeometry(sources:[SCNGeometrySource(vertices:grid)],elements:[lines]),UIColor.systemTeal.withAlphaComponent(0.32))
-        var vertices = [SCNVector3]()
-        var indices = [Int32]()
-        for (a,b) in zip(pts,pts.dropFirst()) where length(b-a)>0.00001 {
-            let axis = normalize(b-a)
-            let up = abs(axis.y)>0.95 ? SIMD3<Float>(1,0,0) : SIMD3<Float>(0,1,0)
-            let x = normalize(cross(axis,up))*0.007
-            let y = cross(axis,x)
-            let offset = Int32(vertices.count)
-            for i in 0..<6 {
-                let angle = Float(i)*Float.pi/3
-                let d = x*cos(angle)+y*sin(angle)
-                vertices.append(SCNVector3(a+d))
-                vertices.append(SCNVector3(b+d))
-                let j = offset+Int32(i*2)
-                let k = offset+Int32((i+1)%6*2)
-                indices += [j,j+1,k,k,j+1,k+1]
+
+        func detach() {
+            attached = false
+            pending = nil
+            last = nil
+        }
+
+        func submit(_ path: [Vector], inset: Bool) {
+            if let last, last.1 == inset, last.0 == path { return }
+            last = (path,inset)
+            pending = (path,inset)
+            if !working { next() }
+        }
+
+        private func next() {
+            guard attached, let (path,inset) = pending else { working = false; return }
+            working = true
+            pending = nil
+            Task { @MainActor [weak self] in
+                let mesh = await Task.detached(priority:.userInitiated) {
+                    RouteMesh.build(path,inset:inset)
+                }.value
+                guard let self, self.attached else { return }
+                if self.pending == nil { self.install(mesh) }
+                self.next()
             }
         }
-        if !indices.isEmpty {
-            let faces = SCNGeometryElement(indices:indices,primitiveType:.triangles)
-            _ = add(SCNGeometry(sources:[SCNGeometrySource(vertices:vertices)],elements:[faces]),.systemMint)
+
+        private func positions(_ data: Data) -> SCNGeometrySource {
+            SCNGeometrySource(data:data,semantic:.vertex,vectorCount:data.count/16,
+                              usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,
+                              dataOffset:0,dataStride:16)
         }
-        if let start = pts.first { add(SCNSphere(radius:0.021),.systemOrange).simdPosition = start }
-        add(SCNSphere(radius:0.025),.white).simdPosition = pts.last ?? .zero
-        add(SCNSphere(radius:0.052),UIColor.systemMint.withAlphaComponent(0.25)).simdPosition = pts.last ?? .zero
+
+        private func install(_ mesh: RouteMesh) {
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            defer { SCNTransaction.commit() }
+            grid.position.y = mesh.floor
+            start.isHidden = !mesh.hasRoute
+            start.simdPosition = mesh.start
+            finish.simdPosition = mesh.end
+            halo.simdPosition = mesh.end
+            foot.simdPosition = SIMD3(mesh.end.x,mesh.floor+0.006,mesh.end.z)
+            guard mesh.hasRoute else { tube.geometry = nil; guides.geometry = nil; return }
+            let tint = SCNGeometrySource(data:mesh.colors,semantic:.color,vectorCount:mesh.colors.count/16,
+                                         usesFloatComponents:true,componentsPerVector:4,bytesPerComponent:4,
+                                         dataOffset:0,dataStride:16)
+            let faces = SCNGeometryElement(data:mesh.faces,primitiveType:.triangles,
+                                           primitiveCount:mesh.faces.count/12,bytesPerIndex:4)
+            let geometry = SCNGeometry(sources:[positions(mesh.vertices),tint],elements:[faces])
+            geometry.materials = [tubeMaterial]
+            tube.geometry = geometry
+            let count = mesh.guides.count/16
+            if count>lineCapacity {
+                lineCapacity = max(count,lineCapacity*2)
+                lineIndices = Array(0..<UInt32(lineCapacity)).withUnsafeBytes { Data($0) }
+            }
+            let edges = SCNGeometryElement(data:lineIndices,primitiveType:.line,primitiveCount:count/2,bytesPerIndex:4)
+            let footprint = SCNGeometry(sources:[positions(mesh.guides)],elements:[edges])
+            footprint.materials = [guideMaterial]
+            guides.geometry = footprint
+        }
+    }
+
+    func makeCoordinator() -> State { State() }
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView(frame:.zero,options:nil)
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.antialiasingMode = inset ? .none : .multisampling4X
+        view.rendersContinuously = false
+        view.preferredFramesPerSecond = inset ? 30 : 60
+        context.coordinator.mount(view,inset:inset)
+        return view
+    }
+
+    func updateUIView(_ view: SCNView,context:Context) {
+        configureHUD(view.layer,enabled:nativeHUD && !inset)
+        view.showsStatistics = hud
+        view.isPlaying = false
+        if phase == .active { context.coordinator.submit(path,inset:inset) }
+    }
+
+    static func dismantleUIView(_ view: SCNView,coordinator:State) {
+        coordinator.detach()
+        view.scene = nil
     }
 }

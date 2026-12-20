@@ -30,6 +30,12 @@ jobs:
           /tmp/handoff
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift Tests/WorldBindingCheck.swift -o /tmp/world
           /tmp/world
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift IMUNavigator/Engine/WorldBinding.swift IMUNavigator/Engine/FrameContinuity.swift Tests/FrameContinuityCheck.swift -o /tmp/frames
+          /tmp/frames
+          swiftc -Onone IMUNavigator/Engine/PlotTransform.swift Tests/PlotCheck.swift -o /tmp/plot
+          /tmp/plot
+          swiftc -Onone IMUNavigator/Views/RouteMesh.swift Tests/RouteMeshCheck.swift -o /tmp/mesh
+          /tmp/mesh
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/RouteRecovery.swift Tests/RouteCheck.swift -o /tmp/route
           /tmp/route
           sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
@@ -63,11 +69,35 @@ jobs:
           unset SIMCTL_CHILD_RAYSEC_SYMBOLS
           echo "PASS SF Symbols and brand asset"
           xcrun simctl io "$id" screenshot startup.png
+          dir=$(dirname "$report")
+          for scene in 2d settings history depth; do
+            args=("--preview-$scene")
+            if [[ "$scene" == 2d || "$scene" == depth ]]; then args+=(--preview-route); fi
+            rm -f "$dir/depth.ready" "$dir/depth.error"
+            pid=$(xcrun simctl launch --terminate-running-process "$id" com.raysec.IMUNavigator "${args[@]}" | awk '{print $NF}')
+            sleep 5
+            if [[ "$scene" == depth ]]; then
+              for n in {1..30}; do
+                if test -f "$dir/depth.ready"; then break; fi
+                sleep 1
+              done
+              if test -f "$dir/depth.error"; then cat "$dir/depth.error"; exit 1; fi
+              test "$(cat "$dir/depth.ready")" = ready
+              echo "PASS Metal depth preview rendered"
+            fi
+            kill -0 "$pid"
+            xcrun simctl io "$id" screenshot "$scene.png"
+          done
           bash Tools/simulator_handoff.sh "$id"
       - uses: actions/upload-artifact@v4
         with:
           name: simulator
-          path: startup.png
+          path: |
+            startup.png
+            2d.png
+            settings.png
+            history.png
+            depth.png
       - name: Verify and package unsigned IPA
         id: package
         run: |
@@ -108,7 +138,7 @@ jobs:
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
 
           无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
-          包含相机与惯导接续、双模型验证、乘车模式和本地诊断日志。
+          新版导航、轨迹与设置，新增高置信深度场景、方向接续和旋转重定位验证。
           自动测试包含回放、Core ML、归档、设备编译和模拟器启动。实际性能依赖传感器与后台权限。
 
           Commit ${GITHUB_SHA}
