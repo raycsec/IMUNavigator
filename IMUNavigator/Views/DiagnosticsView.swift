@@ -38,7 +38,7 @@ struct DiagnosticsView: View {
                 Text("包含运动、速度、方向、精度与异常事件。排除经纬度、蓝牙标识、相机画面和世界地图。")
             }
             Section {
-                Toggle(isOn:$detailed) { Label("详细诊断",systemImage:"waveform.path.ecg") }
+                Toggle(isOn:$detailed) { Label("详细诊断",systemImage:"waveform.path") }
                 Picker(selection:$days) {
                     ForEach([1,3,7,14,30],id:\.self) { Text("\($0) 天").tag($0) }
                 } label: { Label("保留时间",systemImage:"calendar") }

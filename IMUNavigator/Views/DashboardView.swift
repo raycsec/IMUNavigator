@@ -114,7 +114,7 @@ private struct NavigationWorkspace: View, Equatable {
             SignalStatus(engine:engine)
             Spacer(minLength:0)
             Button { showDetails = true } label: {
-                Image(systemName:"waveform.path.ecg").frame(width:24,height:32)
+                Image(systemName:"waveform.path").frame(width:24,height:32)
             }.buttonStyle(.glass).accessibilityLabel("传感器、模型与曲线")
             RouteMenu(engine:engine,map:engine.localization,recording:recording,camera:camera,vehicle:vehicle,
                       hasPath:hasPath,display:$display)
@@ -175,7 +175,7 @@ private struct SignalStatus: View {
     var body: some View {
         let _ = engine.presentation.signal
         HStack(spacing:9) {
-            Image(systemName:engine.isRecording ? "record.circle.fill" : "location.north.line.fill")
+            Image(systemName:engine.isRecording ? "record.circle.fill" : "location.fill")
                 .foregroundStyle(.mint)
             Text(label).font(.subheadline.bold())
             let hz = engine.debugState.imuFPS
@@ -231,14 +231,14 @@ private struct RouteMenu: View {
                 Toggle(isOn:Binding(get:{ engine.transit },set:{ engine.transit = $0 })) {
                     Label("乘车模式",systemImage:"car.fill")
                 }
-                Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube.transparent") }
+                Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
             }
             Section("环扫定位") {
                 if recording {
-                    Button("保存定位点",systemImage:"mappin.and.ellipse") { engine.saveCheckpoint() }
+                    Button("保存定位点",systemImage:"mappin") { engine.saveCheckpoint() }
                         .disabled(!camera || map.busy || map.searching || vehicle)
-                    Button("保存终点并停止",systemImage:"flag.checkered") { engine.saveEndpointAndStop() }
+                    Button("保存终点并停止",systemImage:"flag") { engine.saveEndpointAndStop() }
                         .disabled(!camera || map.busy || map.searching || vehicle)
                     Button("重扫并接续",systemImage:"viewfinder") { display = .camera; engine.findCheckpoint() }
                         .disabled(!map.available || !camera || map.busy || map.searching || vehicle)
@@ -248,7 +248,7 @@ private struct RouteMenu: View {
                         Label(map.returning ? "结束回溯" : "沿轨迹回溯",systemImage:map.returning ? "stop.circle" : "arrow.uturn.left")
                     }.disabled(!map.returning && !hasPath)
                 } else {
-                    Button("从已存终点回溯",systemImage:"arrow.uturn.left.circle") {
+                    Button("从已存终点回溯",systemImage:"arrow.uturn.left") {
                         display = .camera
                         engine.startReturnFromCheckpoint()
                     }.disabled(!map.available || map.busy || vehicle)

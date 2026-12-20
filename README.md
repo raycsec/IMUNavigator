@@ -6,6 +6,8 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
+桌面图标、欢迎页与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
 ## 界面速查
 
 | 入口 | 可直接完成的操作 |

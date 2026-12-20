@@ -77,7 +77,7 @@ private struct SpatialPreview: View {
     var body: some View {
         VStack(spacing:10) {
             HStack(spacing:14) {
-                Label("视觉轨迹",systemImage:"camera.viewfinder").foregroundStyle(.mint)
+                Label("视觉轨迹",systemImage:"camera").foregroundStyle(.mint)
                 Label("惯性预览",systemImage:"waveform.path").foregroundStyle(.orange)
                 Spacer()
                 Button {
@@ -91,7 +91,7 @@ private struct SpatialPreview: View {
                 let visual = engine.windowAR
                 let inertial = engine.windowBlind
                 if visual.isEmpty && inertial.isEmpty {
-                    ContentUnavailableView("等待采集",systemImage:"rotate.3d",
+                    ContentUnavailableView("等待采集",systemImage:"rotate.right",
                                            description:Text("开启视觉融合记录后可比较最近 5 秒的轨迹。"))
                 } else {
                     let offset = CGSize(width:pan.width+drag.width,height:pan.height+drag.height)

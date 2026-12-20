@@ -107,7 +107,7 @@ private struct ArchiveList: View, Equatable {
                 }
                 if let onNavigate {
                     Button(action:onNavigate) {
-                        Label(recording ? "返回导航" : "前往导航",systemImage:"location.north.line.fill")
+                        Label(recording ? "返回导航" : "前往导航",systemImage:"location.fill")
                             .padding(.horizontal,16)
                     }.buttonStyle(.glassProminent).controlSize(.large)
                 }
@@ -140,7 +140,7 @@ private struct ArchiveList: View, Equatable {
                     Text(ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)).monospacedDigit()
                 }.font(.headline)
                 if recording || !finishing.isEmpty {
-                    Label(recording ? "当前记录结束后自动收录" : "正在完成最后一次写入",systemImage:"clock.arrow.circlepath")
+                    Label(recording ? "当前记录结束后自动收录" : "正在完成最后一次写入",systemImage:"clock")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -325,7 +325,7 @@ struct SessionDetailView: View {
                     Text("平面").tag(1)
                     if recordGNSS && data.geoReference != nil { Text("地图").tag(2) }
                 }.pickerStyle(.segmented)
-                if compact && (altitude || errorChart) {
+                if compact && (altitude || errorChart || residual) {
                     Button { showCharts = true } label: {
                         Image(systemName:"chart.xyaxis.line")
                     }.buttonStyle(.glass).accessibilityLabel("显示曲线")
@@ -346,7 +346,7 @@ struct SessionDetailView: View {
             .background(.black.opacity(0.26)).clipShape(.rect(cornerRadius:20))
             if !compact && display != 2 {
                 Label(display == 1 ? "轻点轨迹查看采样数据" : "切换到平面视图可逐点查看",
-                      systemImage:display == 1 ? "hand.tap" : "square.grid.2x2")
+                      systemImage:display == 1 ? "scope" : "square.grid.2x2")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
@@ -479,7 +479,7 @@ private struct HistoryPointInspector: View {
                         .foregroundStyle(.cyan)
                 }
                 if let seconds = point.gapSeconds {
-                    Label(String(format:"传感器断档 %.2f s",seconds),systemImage:"clock.badge.exclamationmark")
+                    Label(String(format:"传感器断档 %.2f s",seconds),systemImage:"clock")
                         .foregroundStyle(.orange)
                 }
                 InstrumentCard(title:"运动状态",icon:"location.north.line") {
@@ -490,7 +490,7 @@ private struct HistoryPointInspector: View {
                     LabeledContent("速度",value:String(format:"%.2f m/s",point.speed))
                     LabeledContent("速度残差",value:String(format:"%.3f m/s",point.residual))
                 }
-                InstrumentCard(title:"传感器观测",icon:"waveform.path.ecg") {
+                InstrumentCard(title:"传感器观测",icon:"waveform.path") {
                     if gnss {
                         if let lat = point.latitude,let lon = point.longitude {
                             LabeledContent("经纬度",value:String(format:"%.5f, %.5f",lon,lat))
@@ -535,7 +535,7 @@ struct NavigationCharts: View {
             }
             if errorChart {
                 InstrumentCard(title:mode == .cumulative ? "累计位置不确定度 · m" : "近一秒位置不确定度 · m",
-                               icon:"chart.line.uptrend.xyaxis") {
+                               icon:"chart.xyaxis.line") {
                     Chart(points) { point in
                         let value = mode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
                         AreaMark(x:.value("秒",point.timestamp-first),y:.value("误差估计",value))
@@ -544,7 +544,7 @@ struct NavigationCharts: View {
                 }
             }
             if residual {
-                InstrumentCard(title:"速度残差 · m/s",icon:"waveform.path.ecg") {
+                InstrumentCard(title:"速度残差 · m/s",icon:"waveform.path") {
                     Chart(points) { point in
                         LineMark(x:.value("秒",point.timestamp-first),y:.value("速度残差",point.residual))
                             .foregroundStyle(.cyan)

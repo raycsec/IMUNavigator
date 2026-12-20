@@ -13,17 +13,18 @@ struct MainView: View {
 
     var body: some View {
         TabView(selection:$selection) {
-            Tab("导航",systemImage:"location.north.line.fill",value:0) {
+            Tab("导航",systemImage:"location.fill",value:0) {
                 DashboardView(isVisible:selection == 0 && phase == .active)
             }
-            Tab("轨迹",systemImage:"point.topleft.down.to.point.bottomright.curvepath.fill",value:1) {
+            Tab("轨迹",systemImage:"map.fill",value:1) {
                 HistoryView(onNavigate:{ selection = 0 })
             }
-            Tab("设置",systemImage:"gearshape.fill",value:2) {
+            Tab("设置",systemImage:"gearshape",value:2) {
                 SettingsView()
             }
         }
         .tabBarMinimizeBehavior(.never)
+        .symbolRenderingMode(.monochrome)
         .tint(.mint)
     }
 }

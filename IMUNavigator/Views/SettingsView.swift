@@ -130,7 +130,7 @@ private struct SettingsFormContent: View, Equatable {
                     shortcuts
                     VStack(spacing:0) {
                         NavigationLink { RecordingSettings() } label: {
-                            preference("采样与存储","时间、距离与传感器记录","externaldrive")
+                            preference("采样与存储","时间、距离与传感器记录","archivebox")
                         }
                         Divider().padding(.leading,46)
                         NavigationLink { FilterSettings() } label: {
@@ -138,11 +138,11 @@ private struct SettingsFormContent: View, Equatable {
                         }
                         Divider().padding(.leading,46)
                         NavigationLink { DisplaySettings(engine:engine) } label: {
-                            preference("显示与实时活动","方向、图表与灵动岛","chart.xyaxis.line")
+                            preference("显示与实时活动","方向、图表与灵动岛","rectangle")
                         }
                         Divider().padding(.leading,46)
                         NavigationLink { HardwareSettings() } label: {
-                            preference("性能与渲染","Core ML 与 Metal HUD","cpu")
+                            preference("性能与渲染","Core ML 与 Metal HUD","bolt")
                         }
                     }
                     .padding(.horizontal,16).buttonStyle(.plain)
@@ -169,7 +169,7 @@ private struct SettingsFormContent: View, Equatable {
     private var navigation: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
-                Label("导航模式",systemImage:"location.north.line.fill").font(.headline)
+                Label("导航模式",systemImage:"location.fill").font(.headline)
                 Spacer()
                 if recording {
                     Label("记录中",systemImage:"record.circle").foregroundStyle(.mint).font(.caption)
@@ -181,7 +181,7 @@ private struct SettingsFormContent: View, Equatable {
             }.pickerStyle(.segmented)
                 .onChange(of:mode) { _,next in engine.switchNavMode(to:next) }
             Toggle(isOn:$background) {
-                Label("后台记录",systemImage:"clock.arrow.circlepath").font(.subheadline.weight(.medium))
+                Label("后台记录",systemImage:"clock").font(.subheadline.weight(.medium))
             }.onChange(of:background) { _,enabled in engine.setBackgroundEnabled(enabled) }
             Divider()
             HStack(spacing:10) {
@@ -189,7 +189,7 @@ private struct SettingsFormContent: View, Equatable {
                     Label("零偏校准",systemImage:"scope").frame(maxWidth:.infinity)
                 }.disabled(recording)
                 Button { alignment = true } label: {
-                    Label("空间对齐",systemImage:"rotate.3d").frame(maxWidth:.infinity)
+                    Label("空间对齐",systemImage:"rotate.right").frame(maxWidth:.infinity)
                 }.accessibilityIdentifier("settings.alignment")
             }.font(.subheadline.weight(.medium)).buttonStyle(.glass).controlSize(.regular)
             if recording {
@@ -206,21 +206,23 @@ private struct SettingsFormContent: View, Equatable {
         GlassEffectContainer(spacing:8) {
             HStack(spacing:10) {
                 NavigationLink { DebugPanelView(engine:engine) } label: {
-                    tool("传感器","waveform.path.ecg",.cyan)
+                    tool("传感器","waveform.path")
                 }
                 NavigationLink { DebugPanelView(engine:engine,initialTab:1) } label: {
-                    tool("模型调试","brain.head.profile",.mint)
+                    tool("模型调试","chart.bar")
                 }
                 NavigationLink { DiagnosticsView() } label: {
-                    tool("诊断日志","doc.text.magnifyingglass",.orange)
+                    tool("诊断日志","doc.text")
                 }
             }.buttonStyle(.plain)
         }
     }
 
-    private func tool(_ title:String,_ symbol:String,_ color:Color) -> some View {
+    private func tool(_ title:String,_ symbol:String) -> some View {
         VStack(spacing:8) {
-            Image(systemName:symbol).font(.title3).foregroundStyle(color).accessibilityHidden(true)
+            Image(systemName:symbol)
+                .font(.system(size:19,weight:.medium)).symbolRenderingMode(.monochrome)
+                .frame(width:26,height:24).foregroundStyle(.mint).accessibilityHidden(true)
             Text(title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
         }.frame(maxWidth:.infinity).padding(.vertical,14)
             .glassEffect(.regular.interactive(),in:.rect(cornerRadius:20))
@@ -233,8 +235,9 @@ private struct SettingsFormContent: View, Equatable {
 
     private func preference(_ title:String,_ caption:String,_ symbol:String) -> some View {
         HStack(spacing:12) {
-            Image(systemName:symbol).font(.body.weight(.medium)).foregroundStyle(.mint)
-                .frame(width:34,height:34).background(.mint.opacity(0.12),in:.rect(cornerRadius:10))
+            Image(systemName:symbol)
+                .font(.system(size:17,weight:.medium)).symbolRenderingMode(.monochrome)
+                .frame(width:32,height:32).foregroundStyle(.mint)
                 .accessibilityHidden(true)
             VStack(alignment:.leading,spacing:4) {
                 Text(title).font(.body.weight(.medium))
@@ -270,7 +273,7 @@ private struct FilterSettings: View {
                     Text("关闭").tag(SLAMFilterMode.off)
                 } label: { Label("跟踪筛选",systemImage:"viewfinder") }
                 Toggle(isOn:$correction) { Label("剔除视觉跳变",systemImage:"scope") }
-                Toggle(isOn:$learning) { Label("在线学习零偏",systemImage:"brain.head.profile") }
+                Toggle(isOn:$learning) { Label("在线学习零偏",systemImage:"plusminus") }
             }
             Section("零速修正") {
                 Toggle(isOn:$zupt) { Label("启用 ZUPT",systemImage:"pause.circle") }
@@ -335,8 +338,8 @@ private struct RecordingSettings: View {
             }
             Section("传感器记录") {
                 Toggle(isOn:$gnss) { Label("GNSS 位置",systemImage:"location") }
-                Toggle(isOn:$pressure) { Label("气压高度",systemImage:"barometer") }
-                Toggle(isOn:$motion) { Label("三轴加速度与角速度",systemImage:"waveform.path.ecg") }
+                Toggle(isOn:$pressure) { Label("气压高度",systemImage:"arrow.up.and.down") }
+                Toggle(isOn:$motion) { Label("三轴加速度与角速度",systemImage:"waveform.path") }
             }
         }.inspectorStyle().scrollDismissesKeyboard(.interactively)
             .navigationTitle("采样与存储").navigationBarTitleDisplayMode(.inline)
@@ -356,13 +359,13 @@ private struct DisplaySettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"livephoto") }
+                Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"rectangle") }
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
             } footer: {
                 Text("紧凑视图显示方向与距离。展开查看状态、速度和高度，回溯时优先显示下一个目标。")
             }
             Section {
-                Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube.transparent") }
+                Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
             } header: { Text("相机预览") } footer: {
                 Text("配备 LiDAR 的设备开启相机后可显示深度场景，乘车期间暂停。")
             }
@@ -371,14 +374,14 @@ private struct DisplaySettings: View {
             }
             Section("诊断曲线") {
                 Toggle(isOn:$altitude) { Label("相对高度",systemImage:"mountain.2") }
-                Toggle(isOn:$error) { Label("位置不确定度",systemImage:"chart.line.uptrend.xyaxis") }
+                Toggle(isOn:$error) { Label("位置不确定度",systemImage:"chart.xyaxis.line") }
                 if error {
                     Picker("显示范围",selection:$mode) {
                         Text("累计").tag(ErrorChartMode.cumulative)
                         Text("近一秒").tag(ErrorChartMode.instantaneous)
                     }.pickerStyle(.segmented)
                 }
-                Toggle(isOn:$residual) { Label("传感器残差",systemImage:"waveform.path.ecg") }
+                Toggle(isOn:$residual) { Label("传感器残差",systemImage:"waveform.path") }
             }
         }.inspectorStyle().navigationTitle("显示与实时活动").navigationBarTitleDisplayMode(.inline)
     }
@@ -396,7 +399,7 @@ private struct HardwareSettings: View {
                     Text("NPU + CPU").tag("ane")
                     Text("自动").tag("auto")
                     Text("CPU").tag("cpu")
-                } label: { Label("Core ML",systemImage:"cpu") }
+                } label: { Label("Core ML",systemImage:"bolt") }
                 .onChange(of:backend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
             }
             Section("图形诊断") {
@@ -424,7 +427,7 @@ private struct AboutSettings: View {
                 }
             }.padding(.vertical,4)
             Button { checkForUpdates(manual:true) } label: {
-                Label(updateStatus,systemImage:"arrow.triangle.2.circlepath")
+                Label(updateStatus,systemImage:"arrow.clockwise")
             }.onAppear {
                 if !checked { checked = true; checkForUpdates() }
             }
@@ -432,7 +435,7 @@ private struct AboutSettings: View {
                 Label("GitHub 仓库",systemImage:"curlybraces")
             }
             Link(destination:URL(string:"https://github.com/raycsec/IMUNavigator/issues")!) {
-                Label("提交反馈",systemImage:"ladybug")
+                Label("提交反馈",systemImage:"bubble.left")
             }
             NavigationLink { SponsorView() } label: {
                 Label("支持开发者",systemImage:"heart.fill")
@@ -468,7 +471,7 @@ private struct SponsorView: View {
     var body: some View {
         ScrollView {
             VStack(spacing:20) {
-                Image(systemName:"heart.circle.fill").font(.system(size:50)).foregroundStyle(.pink)
+                Image(systemName:"heart.fill").font(.system(size:50)).foregroundStyle(.pink)
                 Text("感谢您的支持").font(.title2.bold())
                 Text("赞赏将用于 IMUNavigator 的开发、模型训练与维护。")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -610,13 +613,13 @@ private struct SensorSnapshot: View {
     let debug: SystemDebugState
     var body: some View {
         VStack(spacing:16) {
-            InstrumentCard(title:"采集状态",icon:"waveform.path.ecg") {
+            InstrumentCard(title:"采集状态",icon:"waveform.path") {
                 LabeledContent("IMU 实测频率",value:String(format:"%.1f Hz",debug.imuFPS))
                 LabeledContent("视觉跟踪",value:debug.arkitState)
                 LabeledContent("磁航向",value:debug.compassHeading < 0 ? "—" : String(format:"%.1f°",debug.compassHeading))
                 LabeledContent("气压相对高度",value:String(format:"%.2f m",debug.baroAlt))
             }
-            InstrumentCard(title:"三轴观测",icon:"rotate.3d") {
+            InstrumentCard(title:"三轴观测",icon:"rotate.right") {
                 vector("视觉位置 · m",debug.arkitPos)
                 vector("世界系加速度 · m/s²",debug.rawAcc)
                 vector("校正加速度 · m/s²",debug.correctedAcc)
@@ -653,7 +656,7 @@ private struct ModelInspector: View {
         VStack(spacing:16) {
             TimelineView(.periodic(from:.now,by:0.5)) { _ in
                 let debug = engine.debugState
-                InstrumentCard(title:"模型决策",icon:"cpu") {
+                InstrumentCard(title:"模型决策",icon:"chart.bar") {
                     LabeledContent("验证误差 · T / R",value:debug.selectorStatus)
                     LabeledContent("TartanIMU",value:debug.recurrentStatus)
                     LabeledContent("RoNIN",value:debug.mlStatus)

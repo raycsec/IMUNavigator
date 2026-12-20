@@ -33,7 +33,7 @@ private struct CalibrationSheet: View, Equatable {
                     TimelineView(.periodic(from:.now,by:0.1)) { _ in
                         let sample = engine.liveEarthAcc
                         let progress = engine.calibrationProgress
-                        InstrumentCard(title:"世界系加速度 · m/s²",icon:"waveform.path.ecg") {
+                        InstrumentCard(title:"世界系加速度 · m/s²",icon:"waveform.path") {
                             CalibrationBar(axis:"东向 · X",value:sample.x)
                             CalibrationBar(axis:"北向 · Y",value:sample.y)
                             CalibrationBar(axis:"垂直 · Z",value:sample.z)
