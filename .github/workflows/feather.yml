@@ -1,0 +1,42 @@
+name: Feather import replay
+on:
+  push:
+    branches: [fix/feather-import]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: macos-15
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: marmelroy/Zip
+          ref: 67fa55813b9e7b3b9acee9c0ae501def28746d76
+          path: zip-2.1.2
+          persist-credentials: false
+      - name: Verify downloads and reconstruct the stored IPA
+        run: |
+          set -euo pipefail
+          base=https://github.com/raycsec/IMUNavigator/releases/download
+          ipa=IMUNavigator_Unsigned.ipa
+          stored=IMUNavigator-4.2.2-Feather.ipa
+          curl -fLsS --retry 3 "$base/v4.2.1-b125/$ipa" -o previous.ipa
+          curl -fLsS --retry 3 "$base/v4.2.2-b129/$ipa" -o "$ipa"
+          curl -fLsS --retry 3 "$base/v4.2.2-b129/$stored" -o "$stored"
+          shasum -a 256 -c <<EOF
+          7d9d42227f0fb9a82b8994deb1ded5903c72f59873799690750e6cef2ca61d14  previous.ipa
+          284197b58a949e8a664a8fa4065eb0bea736d811afaad37c143ed45453248d32  $ipa
+          c2769052dcdf0008cf2946ad95a66a642d1e4f19e6c9d2e597b2d2e8517d8eac  $stored
+          EOF
+          python3 Tools/pack_feather.py "$ipa" generated
+          cmp "$stored" "generated/$stored"
+          for path in *.ipa; do python3 Tools/verify_ipa.py "$path"; done
+      - name: Replay Feather 2.10.1 import steps on iOS
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          bash Tools/feather_import.sh "$PWD/zip-2.1.2" "$PWD/previous.ipa" "$PWD/IMUNavigator_Unsigned.ipa" "$PWD/IMUNavigator-4.2.2-Feather.ipa"
