@@ -2,7 +2,7 @@ import SwiftUI
 import Combine
 
 enum RecordingMode: String, Codable, CaseIterable, Identifiable { case time = "Time"; case distance = "Distance"; var id: String { self.rawValue } }
-enum StorageFormat: String, Codable, CaseIterable, Identifiable { case json = "JSON"; case sqlite = "SQLite"; var id: String { self.rawValue } }
+nonisolated enum StorageFormat: String, Codable, CaseIterable, Identifiable { case json = "JSON"; case sqlite = "SQLite"; var id: String { self.rawValue } }
 enum SLAMFilterMode: String, Codable, CaseIterable, Identifiable { case strict = "Strict"; case moderate = "Moderate"; case off = "Off"; var id: String { self.rawValue } }
 enum CoreNavMode: String, Codable, CaseIterable, Identifiable { case fusion = "Cascade Fusion"; case pureIMU = "Blind Mode"; var id: String { self.rawValue } }
 enum ErrorChartMode: String, Codable, CaseIterable, Identifiable { case cumulative = "Cumulative"; case instantaneous = "Instantaneous"; var id: String { self.rawValue } }
@@ -34,8 +34,8 @@ class AppSettings: ObservableObject {
     
     @AppStorage("dampingX") var dampingX: Double = 0.5
     @AppStorage("dampingY") var dampingY: Double = 0.5
-    @AppStorage("driftCompX") var driftCompX: Double = 0.0
-    @AppStorage("driftCompY") var driftCompY: Double = 0.0
+    @AppStorage("residualBiasX") var driftCompX: Double = 0.0
+    @AppStorage("residualBiasY") var driftCompY: Double = 0.0
     
     @AppStorage("enableDynamicCalibration") var enableDynamicCalibration: Bool = false
     @AppStorage("autoRotateCanvas") var autoRotateCanvas: Bool = true

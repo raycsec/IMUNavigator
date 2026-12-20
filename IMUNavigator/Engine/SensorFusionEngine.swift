@@ -22,6 +22,8 @@ struct SystemDebugState {
     var correctedAcc: simd_double3 = .zero
     var arkitState: String = "N/A"
     var arkitPos: simd_double3 = .zero
+    var selectorStatus = "旁路"
+    var recurrentStatus = "等待运动"
     var mlStatus: String = "Waiting..."
     var mlVelocity: simd_double2 = .zero
     var imuFPS: Double = 0.0
@@ -108,561 +110,993 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     
     @Published var debugState = SystemDebugState()
     
-    private var dbPoints: [TrackingPoint] = []
-    private var actualDataBytes: Int = 0
-    
-    private let arSession = ARSession(); private let motionManager = CMMotionManager()
-    private let activityManager = CMMotionActivityManager(); private let pedometer = CMPedometer()
-    private let locationManager = CLLocationManager(); private let altimeter = CMAltimeter()
-    private let bleScanner = BluetoothScanner()
+    @Published var transit = false {
+        didSet {
+            if !transit { nav.vehicleUntil = -.infinity }
+            if transit && localization.searching { switchNavMode(to:AppSettings.shared.coreNavMode) }
+        }
+    }
+    @Published var cameraActive = false
+    @Published var archiveError: String?
+    @Published var depthLabel = "视觉惯导"
+    private var depthCoverage: Double?
+    private var depthTime = -Double.infinity
+    private var shakeUntil = -Double.infinity
+    private var rotationSpeed = 0.0
+    private var headingFilter = HeadingTracker()
+    private let continuity = Continuity()
+    private var stepGeneration = UUID()
+    private var recoveredDistance = 0.0
+    private var lastReport = -Double.infinity
+    private var burstUntil = 0.0
+    private var lastContext = ""
+    private var backgroundMode = false
+    private var sampleCount = 0
+    private var maxDelta = 0.0
+    private var lastFrameDate: Date?
+    private var gap = 0.0
+    private var lastGap = -Double.infinity
+    var worldOrigin: Vector? {
+        guard cameraActive, nav.usedVisual, confidence == "Normal", !transit, !localization.searching else { return nil }
+        return nav.visualPosition-arPosition
+    }
+    var visualTimestamp: Double { nav.visualTime }
+    let localization = Relocalization()
+    @Published private(set) var geoReference: GeoReference?
+    private var binding = WorldBinding()
+    private var timeline = LocalTimeline()
+    private var boundFixTime = -Double.infinity
+    private var returnRequested = false
+    private var usingReturnCamera = false
+    private var recoveredName: String?
+    private var prefixPath = [Vector]()
+    var previewHeight: Double { prefixPath.last?.z ?? 0 }
+    var trace: [Vector] { prefixPath + renderPoints.map { Vector($0.x,$0.y,$0.z) } }
+
+    func saveCheckpoint() { saveLocation(finish:false) }
+    func saveEndpointAndStop() { saveLocation(finish:true) }
+
+    private func saveLocation(finish: Bool) {
+        guard cameraActive,nav.usedVisual,confidence=="Normal",!nav.isRiding,!transit,
+              abs(ProcessInfo.processInfo.systemUptime-nav.visualTime)<0.12 else {
+            localization.message = "请等待视觉追踪正常"
+            return
+        }
+        let token = epoch
+        let path = RouteRecovery.bounded(trace,end:nav.position)
+        localization.save(arSession,epoch:epoch,position:nav.position,distance:nav.distance,path:path,
+                          reference:AppSettings.shared.recordGNSS ? geoReference : nil) { [weak self] in
+            guard let self,self.epoch==token else { return }
+            if finish { self.stopRecording() }
+        }
+    }
+
+    func startReturnFromCheckpoint() {
+        guard !isRecording,localization.available,!transit,ARWorldTrackingConfiguration.isSupported else {
+            statusText = "当前无法恢复视觉定位"
+            return
+        }
+        startRecording(returning:true)
+    }
+
+    func findCheckpoint() {
+        guard cameraActive, !transit else { return }
+        guard !nav.isRiding else { return }
+        restoreCamera()
+    }
+
+    let arSession = ARSession()
+    private let pipeline = MotionPipeline()
+    private let motion = CMMotionManager()
+    private let activity = CMMotionActivityManager()
+    private let location = CLLocationManager()
+    private let barometer = CMAltimeter()
+    private let pedometer = CMPedometer()
+    private var bleScanner: BluetoothScanner?
     private var liveActivity: Activity<INSActivityAttributes>?
-    
-    private var globalPosition = simd_double3(0, 0, 0)
-    private var currentVelocity = simd_double3(0, 0, 0)
-    private var currentAccBias = simd_double3(0, 0, 0)
-    private var fusedHeading: Double = 0.0
-    
-    private var slamOffset = simd_double3(0, 0, 0)
-    private var wasImuOnly = true
-    private var lastImuTimestamp: TimeInterval = 0; private var lastSlamTimestamp: TimeInterval = 0
-    private var lastAlignedSlamPos = simd_double3(0, 0, 0)
-    private var smoothedARVelocity = simd_double3(0, 0, 0)
-    private var lastRawSlamVel = simd_double3(0, 0, 0)
-    
-    private var lastDeviceAcc = simd_double3(0,0,0); private var lastDeviceGyro = simd_double3(0,0,0)
-    private var sessionMetadata: SessionMetadata?
-    private var firstPoint: TrackingPoint?; private var lastRenderedPoint: TrackingPoint?
-    private var pointCounter: Int = 1
-    
-    private var currentGNSS: CLLocation?; private var currentHeading: Double = 0
-    private var currentBaroAlt: Double? = nil; private var initialBaroAlt: Double? = nil
-    private var lastValidBaroAlt: Double = 0.0
-    private var isInBackground = false; private var slamIsValid = false
-    private var zuptCounter: Int = 0
-    
-    private var currentActivity: CMMotionActivity?; private var lastPedometerDistance: Double = 0.0; private var currentPedometerDelta: Double = 0.0
-    private var latestMLVelocity: simd_double2? = nil; private var lastMLPredictTime: TimeInterval = 0
-    
-    private var alignWindowAR: [(TimeInterval, simd_double3)] = []; private var alignWindowBlind: [(TimeInterval, simd_double3)] = []
-    private var currentBlindPosWithoutOffset = simd_double3(0,0,0)
-    
-    private var calibrationStartTime: TimeInterval = 0; private var calibrationSamples = 0
-    private var tempAccBiasSum = simd_double3(0,0,0); private var calibrationCompletionBlock: (() -> Void)? = nil
-    
-    private let engineQueue = DispatchQueue(label: "com.imu.engine", qos: .userInteractive)
-    private let renderQueue = DispatchQueue(label: "com.imu.render", qos: .default)
-    private var localRenderPoints: [TrackingPoint] = []; private var lastUIRefreshTime: TimeInterval = 0; private var lastActivityUpdateTime: TimeInterval = 0
-    
-    private var recentErrors: [(TimeInterval, Double)] = []
-    private var recentResiduals: [(TimeInterval, Double)] = []
-    private var recentAccErrors: [(TimeInterval, Double)] = []
-    private var imuFrameCount = 0; private var lastFPSTime: TimeInterval = 0
-    private var mlFrameCount = 0; private var lastMLFPSTime: TimeInterval = 0
-    
+    private var nav = Navigation()
+    private var bridge = HeadingBridge()
+    private var stillness = Stillness()
+    private var pressure = PressureAid()
+    private var satellite: SatelliteFix?
+    private var currentGNSS: CLLocation?
+    private var currentBaroAlt: Double?
+    private var mode: CMMotionActivity?
+    private var writer: SessionWriter?
+    private var config: SamplingPolicy?
+    private var epoch = UUID()
+    private var started = 0.0
+    private var savedDistance = 0.0
+    private var lastSave = -Double.infinity
+    private var lastUI = 0.0
+    private var lastLive = 0.0
+    private var lastPoint: TrackingPoint?
+    private var pointCounter = 1
+    private var calibration = Vector.zero
+    private var count = 0
+    private var completion: (() -> Void)?
+    private var calibrationStart = 0.0
+    var currentArchive: URL? { writer?.url }
+    private var fpsTime = 0.0
+    private var frames = 0
+    private var remaining = 0.0
+    private var stepUntil = 0.0
+    private let modelFusion = VelocityFusion()
+    private var lastPredictions = 0
+    private var sessionClock = SessionClock(uptime:0,wall:Date())
+    private var stepLedger = StepLedger()
+    private var ground: GroundObservation?
+    private var lastGround: GroundObservation?
+    private var cameraStart = Double.infinity
+    private var resumePausedSession = false
+    private var draining = false
+    @Published private(set) var finishingArchives = Set<URL>()
+    private var blind = Vector.zero
+    private var blindV = Vector.zero
+    private var headingCorrection = 0.0
+    private var confidence = "N/A"
+    private var arPosition = Vector.zero
+    private var errorEstimate = 0.0
+    private var lastError = 0.0
+    private var errorTime = 0.0
+    private var secondError = 0.0
+
     override init() {
         super.init()
-        arSession.delegate = self; locationManager.delegate = self
-        locationManager.requestAlwaysAuthorization(); locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        locationManager.allowsBackgroundLocationUpdates = true; locationManager.pausesLocationUpdatesAutomatically = false
-        NotificationCenter.default.addObserver(self, selector: #selector(appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
-        
-        AppLogger.shared.log("System Initialized.", level: .info)
-        if motionManager.isDeviceMotionAvailable {
-            motionManager.deviceMotionUpdateInterval = 1.0 / 200.0
-            motionManager.showsDeviceMovementDisplay = true
-            motionManager.startDeviceMotionUpdates(using: .xMagneticNorthZVertical, to: OperationQueue()) { [weak self] data, error in
-                guard let data = data, let self = self else { return }
-                self.processEngineCascade(data: data)
+        arSession.delegate = self
+        arSession.delegateQueue = .main
+        location.delegate = self
+        location.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        location.pausesLocationUpdatesAutomatically = false
+        let center = NotificationCenter.default
+        center.addObserver(self, selector:#selector(resignActive), name:UIApplication.willResignActiveNotification, object:nil)
+        center.addObserver(self, selector:#selector(background), name:UIApplication.didEnterBackgroundNotification, object:nil)
+        center.addObserver(self, selector:#selector(resume), name:UIApplication.didBecomeActiveNotification, object:nil)
+        for orphan in Activity<INSActivityAttributes>.activities {
+            Task { await orphan.end(nil,dismissalPolicy:.immediate) }
+        }
+        startMotion()
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--verify-handoff") { startLifecycleProbe() }
+        if ProcessInfo.processInfo.arguments.contains("--preview-route") {
+            statusText = "模拟轨迹"
+            for i in 0...300 {
+                let a = Double(i) * 0.025
+                let point = Vector(5*cos(a),5*sin(a),0.6*a)
+                if let last = prefixPath.last { totalDistance += length(point-last) }
+                prefixPath.append(point)
             }
         }
+        #endif
     }
-    
-    func startRecording() {
+
+    private func startMotion() {
+        guard motion.isDeviceMotionAvailable else { statusText = "IMU unavailable"; return }
+        motion.deviceMotionUpdateInterval = 1/50.0
+        let available = CMMotionManager.availableAttitudeReferenceFrames()
+        let frame: CMAttitudeReferenceFrame = available.contains(.xMagneticNorthZVertical) ? .xMagneticNorthZVertical : .xArbitraryCorrectedZVertical
+        pipeline.start(motion,frame:frame) { [weak self] in self?.drainMotion() }
+    }
+
+    private func drainMotion() {
+        guard !draining else { return }
+        draining = true
+        defer { draining = false }
+        for frame in pipeline.drain() { sample(frame) }
+        if cameraActive && localization.expired(ProcessInfo.processInfo.systemUptime) {
+            localization.cancel()
+            runCamera(reset:true)
+            Diagnostics.shared.event("relocalization.timeout")
+            localization.message = "未识别原点位，已接续局部轨迹"
+        }
+    }
+
+    func startRecording(returning: Bool = false) {
+        guard !isRecording, motion.isDeviceMotionAvailable else { return }
+        motion.deviceMotionUpdateInterval = 1/200.0
         UIApplication.shared.isIdleTimerDisabled = true
-        engineQueue.async { [weak self] in guard let self = self else { return }
-            AppLogger.shared.log("Session Started. Mode: \(AppSettings.shared.coreNavMode.rawValue)", level: .info)
-            DispatchQueue.main.async {
-                self.isRecording = true; self.dbPoints.removeAll(); self.renderPoints.removeAll(); self.chartPoints.removeAll()
-                self.pureARPoints.removeAll(); self.pureBlindPoints.removeAll(); self.windowAR.removeAll(); self.windowBlind.removeAll()
-                self.recentErrors.removeAll(); self.recentResiduals.removeAll(); self.recentAccErrors.removeAll()
-                self.totalDistance = 0.0; self.cumulativeError = 0.0; self.currentResidual = 0.0; self.currentAccResidual = 0.0
-                
-                self.currentResX = 0.0; self.currentResY = 0.0
-                
-                self.actualDataBytes = 0
-                self.globalPosition = simd_double3(0,0,0); self.currentVelocity = simd_double3(0,0,0); self.smoothedARVelocity = simd_double3(0,0,0); self.lastRawSlamVel = simd_double3(0,0,0)
-                self.currentAccBias = simd_double3(AppSettings.shared.manualBiasX, AppSettings.shared.manualBiasY, AppSettings.shared.manualBiasZ)
-                self.slamOffset = simd_double3(0,0,0); self.currentBlindPosWithoutOffset = simd_double3(0,0,0)
-                self.wasImuOnly = true; self.firstPoint = nil; self.lastRenderedPoint = nil; self.pointCounter = 1; self.zuptCounter = 0
-                self.localRenderPoints.removeAll(); self.alignWindowAR.removeAll(); self.alignWindowBlind.removeAll(); self.initialBaroAlt = nil
-                self.navState = "Initializing"
-                self.startLiveActivity()
+        let s = AppSettings.shared
+        config = nil
+        modelFusion.setBackground(false)
+        modelFusion.reset(calibration:true)
+        lastPredictions = modelFusion.shortCount+modelFusion.sequenceCount
+        lastGround = nil
+        ground = nil
+        depthTime = -.infinity
+        depthCoverage = nil
+        shakeUntil = -.infinity
+        resumePausedSession = false
+        lastReport = -.infinity
+        frames = 0
+        fpsTime = 0
+        epoch = UUID()
+        let token = epoch
+        started = ProcessInfo.processInfo.systemUptime
+        Diagnostics.shared.begin(token)
+        Diagnostics.shared.event("record.start",["build":"400","mode":s.coreNavMode.rawValue,"background":String(s.enableBackgroundRecording),"storage":s.storageFormat.rawValue,"model":UserDefaults.standard.string(forKey:"modelBackend") ?? "ane","hz_request":"200","zupt_g":String(s.zuptThreshold),"zupt_rad_s":String(s.zuptGyroThreshold)],sync:true)
+        lastFrameDate = nil
+        recoveredDistance = 0
+        sampleCount = 0
+        maxDelta = 0
+        lastContext = ""
+        backgroundMode = false
+        burstUntil = started+4
+        sessionClock = SessionClock(uptime:started,wall:Date())
+        savedDistance = 0
+        lastSave = -.infinity
+        lastUI = 0
+        lastLive = 0
+        nav = Navigation()
+        headingFilter = HeadingTracker()
+        gap = 0
+        lastGap = -.infinity
+        bridge = HeadingBridge()
+        stillness = Stillness()
+        currentPoint = nil
+        lastPoint = nil
+        pointCounter = 1
+        currentSpeed = 0
+        totalDistance = 0
+        isZUPTActive = false
+        currentGNSS = nil
+        pressure = PressureAid()
+        satellite = nil
+        currentBaroAlt = nil
+        mode = nil
+        remaining = 0
+        stepUntil = 0
+        blind = .zero
+        blindV = .zero
+        headingCorrection = 0
+        errorEstimate = 0
+        lastError = 0
+        secondError = 0
+        errorTime = started
+        binding = WorldBinding()
+        geoReference = nil
+        timeline = LocalTimeline()
+        boundFixTime = -.infinity
+        returnRequested = returning
+        usingReturnCamera = returning
+        recoveredName = nil
+        prefixPath = []
+        localization.backtrack([])
+        renderPoints = []
+        chartPoints = []
+        pureARPoints = []
+        pureBlindPoints = []
+        windowAR = []
+        windowBlind = []
+        archiveError = nil
+        let meta = SessionMetadata(startTime:Date(),recordingMode:s.recordingMode.rawValue,timeInterval:s.recordIntervalTime,spaceInterval:s.recordIntervalSpace,initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
+        writer = SessionWriter(meta,format:s.storageFormat)
+        writer?.onError = { [weak self] message in self?.archiveError = message; Diagnostics.shared.event("storage.error",sync:true) }
+        isRecording = true
+        location.requestWhenInUseAuthorization()
+        location.allowsBackgroundLocationUpdates = s.enableBackgroundRecording
+        location.startUpdatingLocation()
+        continuity.begin(token,allowed:s.enableBackgroundRecording)
+        if bleScanner == nil { bleScanner = BluetoothScanner() }
+        bleScanner?.startScanning()
+        if CMAltimeter.isRelativeAltitudeAvailable() {
+            barometer.startRelativeAltitudeUpdates(to:.main) { [weak self] data,_ in
+                guard let self, self.epoch == token, let data else { return }
+                let altitude = data.relativeAltitude.doubleValue
+                self.currentBaroAlt = altitude
+                let constrained = self.transit || self.nav.isRiding || self.nav.usedVisual || self.nav.stopped
+                self.pressure.ingest(height:altitude,stamp:data.timestamp,z:self.nav.position.z,constrained:constrained)
             }
-            
-            self.locationManager.startUpdatingLocation(); self.locationManager.startUpdatingHeading(); self.bleScanner.startScanning()
-            if CMAltimeter.isRelativeAltitudeAvailable() { self.altimeter.startRelativeAltitudeUpdates(to: OperationQueue.main) { data, _ in self.currentBaroAlt = data?.relativeAltitude.doubleValue } }
-            if CMMotionActivityManager.isActivityAvailable() { self.activityManager.startActivityUpdates(to: .main) { act in self.currentActivity = act } }
-            if CMPedometer.isStepCountingAvailable() { self.pedometer.startUpdates(from: Date()) { data, _ in if let d = data?.distance?.doubleValue { self.engineQueue.async { let delta = d - self.lastPedometerDistance; self.currentPedometerDelta += delta; self.lastPedometerDistance = d } } } }
-            
-            self.sessionMetadata = SessionMetadata(startTime: Date(), recordingMode: AppSettings.shared.recordingMode.rawValue, timeInterval: AppSettings.shared.recordIntervalTime, spaceInterval: AppSettings.shared.recordIntervalSpace, initialLatitude: self.currentGNSS?.coordinate.latitude, initialLongitude: self.currentGNSS?.coordinate.longitude, initialBarometerAlt: self.currentBaroAlt)
-            
-            if !self.isInBackground && AppSettings.shared.coreNavMode == .fusion { let config = ARWorldTrackingConfiguration(); config.worldAlignment = .gravityAndHeading; self.arSession.run(config, options: [.resetTracking]); DispatchQueue.main.async { self.statusText = "Active" } }
-            else { DispatchQueue.main.async { self.statusText = "Active (Blind)" } }
+        }
+        if CMMotionActivityManager.isActivityAvailable() {
+            activity.startActivityUpdates(to:.main) { [weak self] state in
+                if self?.epoch == token { self?.mode = state }
+            }
+        }
+        beginSteps(from:Date())
+        if returning { restoreCamera() }
+        else { switchNavMode(to:s.coreNavMode) }
+        startLiveActivity()
+    }
+
+    private func beginSteps(from start: Date) {
+        stepGeneration = UUID()
+        let token = stepGeneration
+        pedometer.stopUpdates()
+        stepLedger.begin(at:start)
+        if CMPedometer.isDistanceAvailable() {
+            pedometer.startUpdates(from:start) { [weak self] data,_ in
+                guard let distance = data?.distance?.doubleValue, let end = data?.endDate else { return }
+                DispatchQueue.main.async {
+                    guard let self, token == self.stepGeneration && self.isRecording else { return }
+                    let delta = self.stepLedger.consume(total:distance,until:end)
+                    if delta>0 && !self.nav.isRiding && !self.transit {
+                        self.remaining += delta
+                        self.stepUntil = ProcessInfo.processInfo.systemUptime+1
+                    }
+                }
+            }
         }
     }
-    
+
+    private func recordTransition(_ name: String) {
+        burstUntil = ProcessInfo.processInfo.systemUptime+6
+        Diagnostics.shared.event(name,["heading":String(headingFilter.degrees ?? 0),"yaw_offset_rad":String(bridge.angle),"distance":String(nav.distance),"speed":String(nav.reportedSpeed),"engine":activeEngine,"tracking":confidence,"samples":String(sampleCount)],sync:true)
+    }
+
+    private func report(_ frame: MotionSample, source: TrackingSource) {
+        let t = frame.timestamp
+        let context = [source.rawValue,confidence,motionStateStr,navState].joined(separator:"/")
+        let changed = context != lastContext
+        if changed { lastContext = context; burstUntil = t+3 }
+        guard changed || t-lastReport>=0.09 else { return }
+        let detail = UserDefaults.standard.object(forKey:"diagnosticDetail") as? Bool ?? true
+        guard changed || t-lastReport >= (detail ? (t<burstUntil ? 0.09 : 0.5) : 5) else { return }
+        lastReport = t
+        func f(_ x: Double) -> String { String(format:"%.4f",x) }
+        var fields = ["state":context,"sensor_s":f(t),"background":String(backgroundMode),"max_dt":f(maxDelta),"imu_hz":f(debugState.imuFPS),"speed":f(nav.reportedSpeed),"heading":f(headingFilter.degrees ?? 0),"sigma_v":f(sqrt(nav.variance)),"distance":f(nav.distance),"residual":f(length(nav.residual)),"thermal":String(ProcessInfo.processInfo.thermalState.rawValue)]
+        maxDelta = 0
+        if detail {
+            fields["gyro_rad_s"] = f(rotationSpeed)
+            fields["magnetic"] = String(frame.magnetic)
+            fields["acc_enu"] = [nav.corrected.x,nav.corrected.y,nav.corrected.z].map(f).joined(separator:",")
+            fields["depth_coverage"] = depthCoverage.map(f) ?? "-"
+            fields["yaw_rad"] = f(bridge.angle)
+            fields["gnss_sigma"] = currentGNSS.map { f($0.horizontalAccuracy) } ?? "-"
+            fields["barometer_m"] = currentBaroAlt.map(f) ?? "-"
+            fields["ronin"] = debugState.mlStatus
+            fields["tartan"] = debugState.recurrentStatus
+            fields["selection"] = debugState.selectorStatus
+            fields["acc_residual"] = f(nav.accelerationResidual)
+        }
+        Diagnostics.shared.event(changed ? "state" : "sample",fields)
+    }
+
     func stopRecording() {
-        UIApplication.shared.isIdleTimerDisabled = false
-        self.arSession.pause()
-        engineQueue.async { [weak self] in guard let self = self else { return }
-            AppLogger.shared.log("Session Stopped.", level: .info)
-            self.locationManager.stopUpdatingLocation(); self.locationManager.stopUpdatingHeading(); self.altimeter.stopRelativeAltitudeUpdates(); self.bleScanner.stopScanning()
-            self.activityManager.stopActivityUpdates(); self.pedometer.stopUpdates()
-            self.saveSessionData(); self.stopLiveActivity()
-            DispatchQueue.main.async { self.isRecording = false; self.statusText = "Stopped"; self.activeEngine = "Stopped"; self.navState = "Stopped" }
-        }
-    }
-    
-    func switchNavMode(to mode: CoreNavMode) { guard isRecording else { return }; engineQueue.async { AppLogger.shared.log("Switched to \(mode.rawValue)", level: .info); if mode == .fusion && !self.isInBackground { self.wasImuOnly = true; let config = ARWorldTrackingConfiguration(); config.worldAlignment = .gravityAndHeading; self.arSession.run(config, options: [.resetTracking]); DispatchQueue.main.async { self.statusText = "Active" } } else { self.arSession.pause(); DispatchQueue.main.async { self.statusText = "Active (Blind)" } } } }
-    
-    func triggerManualCalibration(completion: @escaping () -> Void) { engineQueue.async { AppLogger.shared.log("Calibration Started...", level: .debug); self.tempAccBiasSum = simd_double3(0,0,0); self.calibrationSamples = 0; self.calibrationStartTime = 0; DispatchQueue.main.async { self.calibrationCompletionBlock = completion; self.isCalibrating = true; self.calibrationProgress = 0.0 } } }
-    
-    @objc private func appWillResignActive() {
-        arSession.pause()
-        isInBackground = true
-        // 🌟 通知 CoreML 模型切换至后台 CPU 计算防崩溃
-        RoNINModelWrapper.shared.switchToBackgroundMode(true)
-        if !AppSettings.shared.enableBackgroundRecording { stopRecording(); return }
-        AppLogger.shared.log("Entered Background", level: .warning)
-        DispatchQueue.main.async { self.statusText = "Background" } 
-    }
-    
-    @objc private func appDidBecomeActive() { 
-        if !isRecording { return }
-        isInBackground = false
-        // 🌟 恢复全功率 GPU / ANE 推断加速
-        RoNINModelWrapper.shared.switchToBackgroundMode(false)
-        AppLogger.shared.log("Entered Foreground", level: .info)
-        if AppSettings.shared.coreNavMode == .fusion { 
-            let config = ARWorldTrackingConfiguration()
-            config.worldAlignment = .gravityAndHeading
-            arSession.run(config, options: []) 
-        }
-        DispatchQueue.main.async { self.statusText = "Active" } 
-    }
-    
-    func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard isRecording, !isInBackground, AppSettings.shared.coreNavMode == .fusion else { return }
-        engineQueue.async { [weak self] in guard let self = self else { return }
-            let mode = AppSettings.shared.slamFilterMode; var isValid = false; var confStr = "Unknown"
-            switch frame.camera.trackingState { case .normal: confStr = "Normal"; isValid = true; case .limited(let reason): confStr = "Limited(\(reason))"; isValid = (mode == .off || mode == .moderate); case .notAvailable: confStr = "N/A"; isValid = (mode == .off) }
-            
-            DispatchQueue.main.async { self.slamConfidence = confStr; self.slamIsValid = isValid; self.debugState.arkitState = confStr }
-            
-            if isValid {
-                let t = frame.camera.transform; let rawSlamPos = simd_double3(Double(t.columns.3.x), Double(-t.columns.3.z), Double(t.columns.3.y))
-                DispatchQueue.main.async { self.debugState.arkitPos = rawSlamPos }
-                
-                let nowTime = Date().timeIntervalSince1970
-                self.alignWindowAR.append((nowTime, rawSlamPos))
-                self.alignWindowAR.removeAll(where: { nowTime - $0.0 > 5.0 })
-                
-                if self.wasImuOnly { 
-                    self.slamOffset = self.globalPosition - rawSlamPos; self.wasImuOnly = false; 
-                    self.lastAlignedSlamPos = rawSlamPos + self.slamOffset; self.lastSlamTimestamp = frame.timestamp; 
-                    AppLogger.shared.log("VIO Resumed & Offset Aligned.", level: .info)
-                    return 
-                }
-                
-                var alignedSlamPos = rawSlamPos + self.slamOffset
-                let dtSlam = self.lastSlamTimestamp > 0 ? (frame.timestamp - self.lastSlamTimestamp) : 0.016
-                
-                if dtSlam > 0 {
-                    var rawSlamVel = (alignedSlamPos - self.lastAlignedSlamPos) / dtSlam
-                    
-                    let acceleration = length(rawSlamVel - self.lastRawSlamVel) / dtSlam
-                    let isJump = acceleration > 25.0 || length(rawSlamVel) > 15.0
-                    
-                    if !AppSettings.shared.enableSLAMCorrection && isJump {
-                        let expectedPos = self.lastAlignedSlamPos + self.smoothedARVelocity * dtSlam
-                        self.slamOffset = expectedPos - rawSlamPos
-                        
-                        alignedSlamPos = rawSlamPos + self.slamOffset
-                        rawSlamVel = (alignedSlamPos - self.lastAlignedSlamPos) / dtSlam
-                    }
-                    
-                    self.smoothedARVelocity = 0.8 * self.smoothedARVelocity + 0.2 * rawSlamVel
-                    let deltaV = self.smoothedARVelocity - self.currentVelocity
-                    
-                    let slamAcc = (rawSlamVel - self.lastRawSlamVel) / dtSlam
-                    self.lastRawSlamVel = rawSlamVel
-                    
-                    let imuAccGlobal = self.debugState.correctedAcc
-                    let accDiff = length(slamAcc - imuAccGlobal)
-                    
-                    self.recentAccErrors.append((nowTime, accDiff))
-                    self.recentAccErrors.removeAll(where: { nowTime - $0.0 > 1.0 })
-                    let accResidual1s = self.recentAccErrors.map { $0.1 }.reduce(0, +) / Double(max(1, self.recentAccErrors.count))
-                    
-                    DispatchQueue.main.async {
-                        self.currentResidual = length(deltaV)
-                        self.currentAccResidual = accResidual1s
-                        self.currentResX = deltaV.x
-                        self.currentResY = deltaV.y
-                    }
-                    
-                    if AppSettings.shared.enableDynamicCalibration {
-                        let gain = 0.0005
-                        let newBiasX = AppSettings.shared.manualBiasX - gain * deltaV.x / dtSlam
-                        let newBiasY = AppSettings.shared.manualBiasY - gain * deltaV.y / dtSlam
-                        let newBiasZ = AppSettings.shared.manualBiasZ - gain * deltaV.z / dtSlam
-                        DispatchQueue.main.async { AppSettings.shared.manualBiasX = newBiasX; AppSettings.shared.manualBiasY = newBiasY; AppSettings.shared.manualBiasZ = newBiasZ }
-                    }
-                    
-                    self.globalPosition = alignedSlamPos
-                    self.currentVelocity = self.smoothedARVelocity
-                    
-                    self.lastAlignedSlamPos = alignedSlamPos
-                    self.lastSlamTimestamp = frame.timestamp
-                    
-                    self.evaluateAndSave(source: .arkitVIO, dt: dtSlam, accDevice: self.lastDeviceAcc, gyroDevice: self.lastDeviceGyro)
-                }
-            } else { self.wasImuOnly = true }
-        }
-    }
-    
-    private func processEngineCascade(data: CMDeviceMotion) {
-        engineQueue.async { [weak self] in guard let self = self else { return }
-            let dt = self.lastImuTimestamp > 0 ? (data.timestamp - self.lastImuTimestamp) : 0.01; self.lastImuTimestamp = data.timestamp
-            let userAcc = data.userAcceleration; let rawAccDevice = simd_double3(userAcc.x, userAcc.y, userAcc.z)
-            let gyro = data.rotationRate; let gyroDevice = simd_double3(gyro.x, gyro.y, gyro.z)
-            self.lastDeviceAcc = rawAccDevice; self.lastDeviceGyro = gyroDevice
-            
-            self.imuFrameCount += 1
-            let nowTime = Date().timeIntervalSince1970
-            if nowTime - self.lastFPSTime >= 1.0 {
-                let fps = Double(self.imuFrameCount) / (nowTime - self.lastFPSTime)
-                DispatchQueue.main.async { self.debugState.imuFPS = fps }
-                self.imuFrameCount = 0; self.lastFPSTime = nowTime
-            }
-            
-            let q = data.attitude.quaternion; let quat = simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w)
-            let a_cm = simd_act(quat.inverse, rawAccDevice); let g_cm = simd_act(quat.inverse, gyroDevice)
-            let rawEarthAcc = simd_double3(-a_cm.y, a_cm.x, a_cm.z) * 9.81
-            let rawEarthGyro = simd_double3(-g_cm.y, g_cm.x, g_cm.z)
-            
-            DispatchQueue.main.async {
-                self.liveEarthAcc = rawEarthAcc
-                self.debugState.rawAcc = rawEarthAcc
-                self.debugState.rawGyro = rawEarthGyro
-                self.debugState.compassHeading = data.heading
-                self.debugState.baroAlt = self.currentBaroAlt ?? 0.0
-            }
-            
-            if self.isCalibrating {
-                if self.calibrationStartTime == 0 { self.calibrationStartTime = data.timestamp }
-                let elapsed = data.timestamp - self.calibrationStartTime
-                self.tempAccBiasSum += rawEarthAcc; self.calibrationSamples += 1
-                DispatchQueue.main.async { self.calibrationProgress = min(elapsed / 5.0, 1.0) }
-                if elapsed >= 5.0 {
-                    let finalBias = self.tempAccBiasSum / Double(self.calibrationSamples)
-                    DispatchQueue.main.async {
-                        AppSettings.shared.manualBiasX = finalBias.x; AppSettings.shared.manualBiasY = finalBias.y; AppSettings.shared.manualBiasZ = finalBias.z
-                        self.isCalibrating = false; self.calibrationCompletionBlock?(); self.calibrationCompletionBlock = nil
-                        AppLogger.shared.log("Calibration Done: X:\(String(format:"%.3f",finalBias.x)) Y:\(String(format:"%.3f",finalBias.y))", level: .info)
-                    }
-                }
+        guard isRecording else { return }
+        drainMotion()
+        recordTransition("record.stop")
+        localization.backtrack([])
+        returnRequested = false
+        usingReturnCamera = false
+        isRecording = false
+        epoch = UUID()
+        let stoppedEpoch = epoch
+        let finalDistance = nav.distance
+        let end = Date()
+        let archive = writer
+        if let archive { finishingArchives.insert(archive.url) }
+        writer = nil
+        totalDistance = finalDistance
+        let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
+        continuity.finish { [weak self] extra in
+            let distance = finalDistance+extra
+            if let self, self.epoch == stoppedEpoch { self.totalDistance = distance }
+            guard let archive else {
+                if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
                 return
             }
-            
-            let isPhysicallyStationary = (length(rawAccDevice) < AppSettings.shared.zuptThreshold) && (length(gyroDevice) < AppSettings.shared.zuptGyroThreshold)
-            
-            if AppSettings.shared.enableZUPT && isPhysicallyStationary {
-                RoNINModelWrapper.shared.pushData(timestamp: data.timestamp, acc: .zero, gyro: .zero)
-            } else {
-                RoNINModelWrapper.shared.pushData(timestamp: data.timestamp, acc: rawAccDevice, gyro: gyroDevice)
+            archive.flush(distance,finish:true,end:end) { [weak self] in
+                self?.finishingArchives.remove(archive.url)
+                Diagnostics.shared.barrier { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
             }
-            
-            var actStr = "Unknown"
-            if let act = self.currentActivity { if act.walking { actStr = "Walking" } else if act.running { actStr = "Running" } else if act.automotive { actStr = "Automotive" } else if act.cycling { actStr = "Cycling" } else if act.stationary { actStr = "Stationary" } }
-            
-            if isPhysicallyStationary { actStr = "Stationary" }
-            else if actStr == "Unknown" || actStr == "Stationary" {
-                if self.currentPedometerDelta > 0 { actStr = "Walking" }
-                else if length(self.currentVelocity) > 5.0 { actStr = "Automotive" }
-                else { actStr = "Moving" }
-            }
-            
-            let trueYawRad = data.attitude.yaw
-            var magWeight = 0.02; if actStr == "Automotive" || data.magneticField.accuracy == .uncalibrated { magWeight = 0.001 }
-            
-            self.fusedHeading = (-trueYawRad * 180.0 / .pi).truncatingRemainder(dividingBy: 360)
-            if self.fusedHeading < 0 { self.fusedHeading += 360 }
-            
-            DispatchQueue.main.async { self.motionStateStr = actStr; self.sensorStatus = (magWeight < 0.01) ? "Gyro Trusted (Mag Interfere)" : "Gyro/Mag Fused" }
-            
-            guard self.isRecording else { return }
-            
-            if AppSettings.shared.coreNavMode == .fusion && self.slamIsValid && !self.isInBackground { 
-                self.currentPedometerDelta = 0 
-                return 
-            }
-            
-            self.wasImuOnly = true; var actEngine: TrackingSource = .imuFallback
-            var dx_raw = 0.0; var dy_raw = 0.0; var vx_raw = 0.0; var vy_raw = 0.0
-            
-            let bias = simd_double3(AppSettings.shared.manualBiasX, AppSettings.shared.manualBiasY, AppSettings.shared.manualBiasZ)
-            let correctedAcc = rawEarthAcc - bias
-            DispatchQueue.main.async { self.debugState.correctedAcc = correctedAcc }
-            
-            let a_z = correctedAcc.z
-            var v_z = self.currentVelocity.z + a_z * dt
-            v_z *= 0.985
-            var p_z = self.globalPosition.z + 0.5 * (self.currentVelocity.z + v_z) * dt
-            
-            if let baroAlt = self.currentBaroAlt, AppSettings.shared.recordBarometer {
-                if self.initialBaroAlt == nil { self.initialBaroAlt = baroAlt }
-                if let startAlt = self.initialBaroAlt {
-                    let relativeBaro = baroAlt - startAlt
-                    let baroVerticalSpeed = (relativeBaro - self.lastValidBaroAlt) / max(dt, 0.005)
-                    let isLikelyPressurized = abs(baroVerticalSpeed) > 12.0 && actStr != "Running"
-                    let baroGain = isLikelyPressurized ? 0.0005 : 0.02
-                    let baroDiff = relativeBaro - p_z
-                    p_z += baroDiff * baroGain
-                    v_z += baroDiff * baroGain * 0.5
-                    self.lastValidBaroAlt = relativeBaro
-                }
-            }
-            
-            if actStr == "Stationary" || isPhysicallyStationary {
-                self.currentVelocity.x *= AppSettings.shared.dampingX
-                self.currentVelocity.y *= AppSettings.shared.dampingY
-                dx_raw = 0; dy_raw = 0; vx_raw = 0; vy_raw = 0; v_z = 0; actEngine = .imuFallback
-            }
-            else if actStr == "Walking" || actStr == "Running" {
-                if self.currentPedometerDelta > 0 {
-                    let d = self.currentPedometerDelta; self.currentPedometerDelta = 0;
-                    let hdgRad = data.heading * .pi / 180.0
-                    dx_raw = d * sin(hdgRad); dy_raw = d * cos(hdgRad)
-                    vx_raw = dx_raw/dt; vy_raw = dy_raw/dt; actEngine = .pedometerPDR
-                } else {
-                    self.currentVelocity.x *= 0.90
-                    self.currentVelocity.y *= 0.90
-                    vx_raw = self.currentVelocity.x; vy_raw = self.currentVelocity.y; actEngine = .pedometerPDR
-                }
-            } else {
-                if data.timestamp - self.lastMLPredictTime >= 0.1 {
-                    self.lastMLPredictTime = data.timestamp
-                    RoNINModelWrapper.shared.predictVelocity(currentTime: data.timestamp) { [weak self] vel, msg in
-                        guard let self = self else { return }
-                        self.engineQueue.async {
-                            self.mlFrameCount += 1
-                            let nowML = Date().timeIntervalSince1970
-                            if nowML - self.lastMLFPSTime >= 1.0 {
-                                let mFps = Double(self.mlFrameCount) / (nowML - self.lastMLFPSTime)
-                                DispatchQueue.main.async { self.debugState.mlFPS = mFps }
-                                self.mlFrameCount = 0; self.lastMLFPSTime = nowML
-                            }
-                            // 如果预测出错，这里被赋值为nil，触发底下的自动降级
-                            self.latestMLVelocity = vel
-                        }
-                        DispatchQueue.main.async { 
-                            self.debugState.mlStatus = msg
-                            if let v = vel { self.debugState.mlVelocity = v } 
-                        }
-                    }
-                }
-                
-                // 🌟 核心判断：如果有健康输出就用，一旦遇到报错/数据不足产生的 nil，立即智能降级
-                if let mlVel = self.latestMLVelocity {
-                    let vx_global = mlVel.x * cos(-trueYawRad) + mlVel.y * sin(-trueYawRad)
-                    let vy_global = -mlVel.x * sin(-trueYawRad) + mlVel.y * cos(-trueYawRad)
-                    
-                    vx_raw = vx_global - AppSettings.shared.driftCompX
-                    vy_raw = vy_global - AppSettings.shared.driftCompY
-                    dx_raw = vx_raw * dt; dy_raw = vy_raw * dt; actEngine = .neuralNR
-                } else {
-                    // 🌟 降级后路：最优化的自适应 Pure IMU，延长发散时间
-                    // 1: 姿态误差底噪死区剥离（剔除无用微颤造成的假漂移）
-                    let deadZone = 0.15
-                    let effectiveAccX = abs(correctedAcc.x) > deadZone ? correctedAcc.x : 0.0
-                    let effectiveAccY = abs(correctedAcc.y) > deadZone ? correctedAcc.y : 0.0
-                    
-                    // 2: 依据运动强度自适应阻尼
-                    let accMagXY = length(simd_double2(effectiveAccX, effectiveAccY))
-                    let isAccelerating = accMagXY > 0.5
-                    let dynamicDamping = isAccelerating ? 0.995 : 0.95
-                    
-                    let v_next_xy = simd_double2(self.currentVelocity.x, self.currentVelocity.y) + simd_double2(effectiveAccX, effectiveAccY) * dt
-                    let damped_v_xy = v_next_xy * dynamicDamping
-                    
-                    // 3: 梯形平滑积分计算坐标
-                    dx_raw = 0.5 * (self.currentVelocity.x + damped_v_xy.x) * dt
-                    dy_raw = 0.5 * (self.currentVelocity.y + damped_v_xy.y) * dt
-                    vx_raw = damped_v_xy.x
-                    vy_raw = damped_v_xy.y
-                    actEngine = .imuFallback
-                }
-            }
-            
-            self.currentBlindPosWithoutOffset += simd_double3(dx_raw, dy_raw, p_z - self.globalPosition.z)
-            self.alignWindowBlind.append((nowTime, self.currentBlindPosWithoutOffset))
-            self.alignWindowBlind.removeAll(where: { nowTime - $0.0 > 5.0 })
-            
-            let yawRad = AppSettings.shared.imuYawOffset * .pi / 180.0; let cosY = cos(yawRad); let sinY = sin(yawRad)
-            var mappedX = dx_raw * cosY - dy_raw * sinY; var mappedY = dx_raw * sinY + dy_raw * cosY
-            if AppSettings.shared.imuMirrorX { mappedX = -mappedX }; if AppSettings.shared.imuMirrorY { mappedY = -mappedY }
-            
-            let finalDeltaPos = simd_double3(mappedX, mappedY, p_z - self.globalPosition.z)
-            self.globalPosition += finalDeltaPos
-            
-            let mappedVx = vx_raw * cosY - vy_raw * sinY; let mappedVy = vx_raw * sinY + vy_raw * cosY
-            self.currentVelocity = simd_double3(mappedVx, mappedVy, v_z)
-            
-            let arSpeed = length(simd_double2(self.smoothedARVelocity.x, self.smoothedARVelocity.y))
-            let nrSpeed = length(simd_double2(vx_raw, vy_raw))
-            
-            if AppSettings.shared.enableAutoAlignment && arSpeed > 0.4 && nrSpeed > 0.4 {
-                let arAng = atan2(self.smoothedARVelocity.y, self.smoothedARVelocity.x)
-                let nrAng = atan2(vy_raw, vx_raw)
-                var diff = (arAng - nrAng) * 180.0 / .pi
-                while diff > 180 { diff -= 360 }
-                while diff < -180 { diff += 360 }
-            
-                let newYaw = AppSettings.shared.imuYawOffset * 0.98 + diff * 0.02
-                DispatchQueue.main.async {
-                    AppSettings.shared.imuYawOffset = newYaw
-                    self.autoAlignValueDisplay = diff
-                }
-            }
-            self.evaluateAndSave(source: actEngine, dt: dt, accDevice: rawAccDevice, gyroDevice: gyroDevice)
+        }
+        motion.deviceMotionUpdateInterval = 1/50.0
+        UIApplication.shared.isIdleTimerDisabled = false
+        suspendCamera()
+        modelFusion.reset(calibration:true)
+        location.stopUpdatingLocation()
+        location.allowsBackgroundLocationUpdates = false
+        activity.stopActivityUpdates()
+        barometer.stopRelativeAltitudeUpdates()
+        pedometer.stopUpdates()
+        bleScanner?.stopScanning()
+        stopLiveActivity()
+        liveActivity = nil
+        statusText = "Stopped"
+        currentSpeed = 0
+        activeEngine = "Stopped"
+        navState = "Stopped"
+        isZUPTActive = false
+    }
+
+    func setBackgroundEnabled(_ enabled: Bool) {
+        AppSettings.shared.enableBackgroundRecording = enabled
+        guard isRecording else { return }
+        location.allowsBackgroundLocationUpdates = enabled
+        continuity.setBackgroundEnabled(enabled)
+        if !enabled && backgroundMode { stopRecording() }
+    }
+
+    private func releaseVisual() {
+        nav.disconnect()
+        modelFusion.visual(time:0,point:nil)
+        stepLedger.setEnabled(!nav.isRiding && !transit,at:lastFrameDate ?? Date())
+    }
+
+    @objc private func resignActive() {
+        modelFusion.setBackground(true)
+        guard isRecording else { return }
+        resumePausedSession = cameraActive && !localization.searching
+        suspendCamera()
+    }
+
+    private func suspendCamera() {
+        localization.cancel()
+        if isRecording && cameraActive { drainMotion() }
+        cameraActive = false
+        arSession.pause()
+        confidence = "Paused"
+        releaseVisual()
+    }
+
+    @objc private func background() {
+        guard isRecording, !backgroundMode else { return }
+        modelFusion.setBackground(true)
+        if cameraActive { suspendCamera() }
+        drainMotion()
+        if !AppSettings.shared.enableBackgroundRecording { stopRecording(); return }
+        let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
+        backgroundMode = true
+        continuity.background()
+        recordTransition("background")
+        statusText = "Background"
+        activeEngine = "INS"
+        updateLiveActivity()
+        writer?.flush(nav.distance) {
+            Diagnostics.shared.barrier { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
         }
     }
-    
-    private func evaluateAndSave(source: TrackingSource, dt: TimeInterval, accDevice: simd_double3, gyroDevice: simd_double3) {
-        let accMag = length(accDevice); let gyroMag = length(gyroDevice); var zuptActive = false
-        if AppSettings.shared.enableZUPT {
-            if accMag < AppSettings.shared.zuptThreshold && gyroMag < AppSettings.shared.zuptGyroThreshold {
-                self.zuptCounter += 1
-                if self.zuptCounter > 10 { self.currentVelocity = simd_double3(0,0,0); zuptActive = true }
-            } else { self.zuptCounter = 0 }
-        } else { self.zuptCounter = 0 }
-        
-        let speedMag = length(currentVelocity)
-        var instErr = 0.0; var currentCumErr = self.cumulativeError
-        if !zuptActive {
-            switch source { case .arkitVIO: instErr = (speedMag * dt) * 0.005; case .pedometerPDR: instErr = (speedMag * dt) * 0.02; case .neuralNR: instErr = (speedMag * dt) * 0.05; case .imuFallback: instErr = (speedMag * dt * 0.08) + (0.5 * 0.05 * dt * dt) }
-            currentCumErr += instErr
-        }
-        
-        let now = Date().timeIntervalSince1970
-        recentErrors.append((now, instErr))
-        recentErrors.removeAll(where: { now - $0.0 > 1.0 })
-        let err1s = recentErrors.map { $0.1 }.reduce(0, +)
-        
-        recentResiduals.append((now, currentResidual))
-        recentResiduals.removeAll(where: { now - $0.0 > 1.0 })
-        let residual1s = recentResiduals.map { $0.1 }.reduce(0, +) / Double(max(1, recentResiduals.count))
-        
-        DispatchQueue.main.async {
-            self.cumulativeError = currentCumErr
-            self.isZUPTActive = zuptActive
-        }
-        
-        var stepDisp = 0.0; var hdgChange = 0.0; var distStart = 0.0; var bearingStart = 0.0
-        if let last = dbPoints.last { stepDisp = length(simd_double3(globalPosition.x - last.x, globalPosition.y - last.y, globalPosition.z - last.z)); hdgChange = self.fusedHeading - last.heading; if hdgChange > 180 { hdgChange -= 360 } else if hdgChange < -180 { hdgChange += 360 } }
-        if let first = firstPoint { distStart = length(simd_double3(globalPosition.x - first.x, globalPosition.y - first.y, globalPosition.z - first.z)); bearingStart = atan2(globalPosition.y - first.y, globalPosition.x - first.x) * 180 / .pi }
-        
+
+    @objc private func resume() {
+        modelFusion.setBackground(false)
+        guard isRecording, UIApplication.shared.applicationState == .active else { return }
+        sessionClock.refresh(uptime:ProcessInfo.processInfo.systemUptime,wall:Date())
+        drainMotion()
+        let wasBackground = backgroundMode
+        backgroundMode = false
+        recordTransition("foreground")
+        if (usingReturnCamera || AppSettings.shared.coreNavMode == .fusion) && ARWorldTrackingConfiguration.isSupported {
+            if (returnRequested || (wasBackground && (localization.belongs(to:epoch) || recoveredName != nil))) && !transit && !nav.isRiding && localization.available {
+                restoreCamera()
+            } else if !cameraActive {
+                runCamera(reset:wasBackground || !resumePausedSession)
+            }
+        } else { statusText = "INS" }
+        resumePausedSession = false
+        updateLiveActivity()
+        #if DEBUG && targetEnvironment(simulator)
+        if wasBackground && ProcessInfo.processInfo.arguments.contains("--verify-handoff") { finishLifecycleProbe() }
+        #endif
+    }
+
+    private func runCamera(reset: Bool) {
+        guard isRecording, !backgroundMode, UIApplication.shared.applicationState == .active else { return }
+        releaseVisual()
+        cameraActive = true
+        cameraStart = ProcessInfo.processInfo.systemUptime
+        confidence = "Initializing"
+        arSession.run(SceneDepth.configuration(),options:reset ? [.resetTracking,.removeExistingAnchors] : [])
+        statusText = "Fusion"
+    }
+
+    private func restoreCamera() {
+        guard !localization.busy,!localization.searching else { return }
+        releaseVisual()
+        cameraActive = true
+        cameraStart = ProcessInfo.processInfo.systemUptime
+        confidence = "Relocalizing"
+        statusText = "Fusion"
+        if !localization.restore(arSession,completion:{ [weak self] success in
+            guard let self,self.isRecording,self.cameraActive else { return }
+            if !success { self.runCamera(reset:true) }
+        }) { runCamera(reset:true) }
+    }
+
+    func switchNavMode(to mode: CoreNavMode) {
+        guard isRecording else { return }
+        suspendCamera()
+        returnRequested = false
+        usingReturnCamera = false
+        statusText = backgroundMode ? "Background" : "INS"
+        guard mode == .fusion,ARWorldTrackingConfiguration.isSupported else { return }
+        runCamera(reset:true)
+    }
+
+    func sessionWasInterrupted(_ session: ARSession) {
+        guard cameraActive else { return }
+        releaseVisual()
+        confidence = "Interrupted"
+    }
+
+    func sessionInterruptionEnded(_ session: ARSession) {
+        if cameraActive && confidence == "Interrupted" && !localization.searching { runCamera(reset:false) }
+    }
+
+
+    func session(_ session: ARSession, didFailWithError error: Error) {
+        suspendCamera()
+        statusText = "INS · AR unavailable"
+        AppLogger.shared.log(error.localizedDescription,level:.warning)
+    }
+
+    func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        guard cameraActive,isRecording,frame.timestamp>=cameraStart,frame.timestamp>nav.visualTime,
+              abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.25 else { return }
         let settings = AppSettings.shared
-        
-        let point = TrackingPoint(
-            id: pointCounter, 
-            timestamp: Date().timeIntervalSince1970, 
-            source: source, 
-            x: globalPosition.x, y: globalPosition.y, z: globalPosition.z, 
-            speed: speedMag, 
-            heading: self.fusedHeading, 
-            stepDisplacement: stepDisp, 
-            headingChange: hdgChange, 
-            distanceFromStart: distStart, 
-            bearingFromStart: bearingStart, 
-            cumulativeError: currentCumErr, 
-            instantaneousError: err1s, 
-            residual: residual1s, 
-            accResidual: currentAccResidual, 
-            isZUPTActive: zuptActive, 
-            slamConfidence: slamConfidence, 
-            resX: self.currentResX,
-            resY: self.currentResY,
-            latitude: settings.recordGNSS ? currentGNSS?.coordinate.latitude : nil, 
-            longitude: settings.recordGNSS ? currentGNSS?.coordinate.longitude : nil, 
-            gnssAccuracy: settings.recordGNSS ? currentGNSS?.horizontalAccuracy : nil, 
-            gnssAltitude: settings.recordGNSS ? currentGNSS?.altitude : nil, 
-            barometerAltitude: settings.recordBarometer ? currentBaroAlt : nil, 
-            acceleration: settings.recordAcceleration ? accDevice : nil, 
-            rotationRate: settings.recordAcceleration ? gyroDevice : nil, 
-            bleDevices: bleScanner.currentDevices
-        )
-        
-        let navStateStr = zuptActive ? "ZUPT" : source.rawValue
-        DispatchQueue.main.async { self.currentPoint = point; self.currentSpeed = speedMag; self.activeEngine = source.rawValue; self.navState = navStateStr; self.checkIntervalsAndSave(point: point) }
-    }
-    
-    private func checkIntervalsAndSave(point: TrackingPoint) {
-        var shouldSave = false; if firstPoint == nil { firstPoint = point }
-        if let last = dbPoints.last {
-            let mode = AppSettings.shared.recordingMode; let sDiff = point.stepDisplacement
-            if point.isZUPTActive && last.isZUPTActive { return }
-            if mode == .time { let tSetting = AppSettings.shared.recordIntervalTime; let tDiff = point.timestamp - last.timestamp; if tSetting <= 0 || tDiff >= tSetting { shouldSave = true; totalDistance += sDiff } }
-            else { let sSetting = AppSettings.shared.recordIntervalSpace; if sSetting <= 0 || sDiff >= sSetting { shouldSave = true; totalDistance += sDiff } }
-        } else { shouldSave = true }
-        
-        if shouldSave {
-            if self.dbPoints.count > 500000 { self.dbPoints.removeFirst(1000) }
-            dbPoints.append(point); pointCounter += 1
-            
-            let bytesPerPoint = MemoryLayout<TrackingPoint>.stride
-            self.actualDataBytes += bytesPerPoint
-            
-            let copyAR = Array(self.alignWindowAR)
-            let copyBlind = Array(self.alignWindowBlind)
-            
-            renderQueue.async { [weak self] in guard let self = self else { return }
-                var updated = false
-                if let lastRender = self.lastRenderedPoint { let dist = hypot(point.x - lastRender.x, point.y - lastRender.y); let ang = abs(point.heading - lastRender.heading); if dist > 0.2 || ang > 5.0 { self.localRenderPoints.append(point); self.lastRenderedPoint = point; updated = true } } else { self.localRenderPoints.append(point); self.lastRenderedPoint = point; updated = true }
-                
-                if point.source == .arkitVIO { DispatchQueue.main.async { self.pureARPoints.append(point); if self.pureARPoints.count > 200 { self.pureARPoints.removeFirst() } } }
-                else { DispatchQueue.main.async { self.pureBlindPoints.append(point); if self.pureBlindPoints.count > 200 { self.pureBlindPoints.removeFirst() } } }
-                
-                let now = Date().timeIntervalSince1970
-                if updated && (now - self.lastUIRefreshTime >= 0.1) {
-                    self.lastUIRefreshTime = now
-                    if self.localRenderPoints.count > 10000 { self.localRenderPoints.removeFirst(self.localRenderPoints.count - 10000) }
-                    
-                    let zs = self.localRenderPoints.map { $0.z }; let minZ = zs.min() ?? 0; let maxZ = zs.max() ?? 0
-                    let carX = point.x; let carY = point.y; let maxDistFromCar = self.localRenderPoints.map { hypot($0.x - carX, $0.y - carY) }.max() ?? 1.0
-                    let bounds = RenderBounds(center: CGPoint(x: carX, y: carY), maxRange: CGFloat(maxDistFromCar * 2.1), minZ: minZ, maxZ: maxZ)
-                    let step = max(1, self.localRenderPoints.count / 200); let cPoints = stride(from: 0, to: self.localRenderPoints.count, by: step).map { self.localRenderPoints[$0] }
-                    let copyRender = Array(self.localRenderPoints)
-                    
-                    DispatchQueue.main.async {
-                        self.renderPoints = copyRender
-                        self.renderBounds = bounds
-                        self.chartPoints = cPoints
-                        self.windowAR = copyAR
-                        self.windowBlind = copyBlind
-                    }
+        if transit || nav.isRiding {
+            releaseVisual()
+            confidence = "乘车"
+            return
+        }
+        if frame.timestamp < shakeUntil {
+            releaseVisual()
+            confidence = "晃动"
+            return
+        }
+        if frame.timestamp-depthTime>0.2 {
+            depthCoverage = SceneDepth.coverage(frame)
+            depthTime = frame.timestamp
+        }
+        if localization.searching {
+            let t = frame.camera.transform.columns.3
+            let camera = Vector(Double(t.x),-Double(t.z),Double(t.y))
+            guard let (checkpoint,point) = localization.match(frame,position:camera) else { return }
+            if let ref = checkpoint.geoReference,settings.recordGNSS,let gps = currentGNSS,
+               gps.horizontalAccuracy>0,gps.horizontalAccuracy<8,abs(gps.timestamp.timeIntervalSinceNow)<1.5,
+               let mapped = ref.coordinate(point) {
+                let separation = gps.distance(from:CLLocation(latitude:mapped.latitude,longitude:mapped.longitude))
+                if separation>max(35,5*(gps.horizontalAccuracy+ref.accuracy)) {
+                    runCamera(reset:true)
+                    localization.message = "卫星位置与定位点不符，请核对后重扫"
+                    Diagnostics.shared.event("relock.conflict")
+                    return
                 }
-                if self.dbPoints.count % 10 == 0 { let mem = String(format: "%.1f KB", Double(self.actualDataBytes) / 1024.0); DispatchQueue.main.async { self.memorySizeText = mem }; if now - self.lastActivityUpdateTime >= 1.0 { self.lastActivityUpdateTime = now; DispatchQueue.main.async { self.updateLiveActivity() } } }
+            }
+            if checkpoint.epoch != epoch && recoveredName != checkpoint.name {
+                recoveredName = checkpoint.name
+                let shift = point-nav.position
+                let prior = trace.map { $0+shift }
+                prefixPath = checkpoint.path + prior
+                writer?.prefixPath = checkpoint.path
+                writer?.rebase = RouteRebase(lastID:pointCounter-1,shift:shift)
+                let ref = checkpoint.geoReference ?? geoReference?.translated(by:shift)
+                binding.restore(settings.recordGNSS ? ref : nil)
+                geoReference = binding.reference
+                writer?.geoReference = geoReference
+                renderPoints = []
+                nav.distance += checkpoint.distance
+            }
+            Diagnostics.shared.event("relock",["correction_m":String(length(point-nav.position))])
+            nav.relock(point)
+            timeline = LocalTimeline()
+            modelFusion.reset(calibration:true)
+            if returnRequested {
+                returnRequested = false
+                localization.backtrack(checkpoint.path)
+                localization.advance(point)
+            }
+            pressure = PressureAid()
+            lastPoint = nil
+            savedDistance = nav.distance
+            lastSave = -.infinity
+            remaining = 0
+        }
+        if rotationSpeed<1.6 { localization.scan(frame) }
+        switch frame.camera.trackingState {
+        case .normal: confidence = "Normal"
+        case .limited(let reason):
+            confidence = "Limited"
+            if settings.slamFilterMode == .strict || reason == .relocalizing ||
+                (settings.slamFilterMode == .moderate && reason != .insufficientFeatures) {
+                releaseVisual()
+                return
+            }
+        default: confidence = "Unavailable"; releaseVisual(); return
+        }
+        if confidence == "Normal" && !transit && !nav.isRiding {
+            let c = frame.camera.transform.columns
+            func enu(_ v: SIMD4<Float>) -> Vector { Vector(Double(v.x),-Double(v.z),Double(v.y)) }
+            bridge.fit(time:frame.timestamp,x:enu(c.0),y:enu(c.1),z:enu(c.2))
+        }
+        let t = frame.camera.transform.columns.3
+        arPosition = Vector(Double(t.x),-Double(t.z),Double(t.y))
+        let quality = depthCoverage.map { 0.055-0.035*$0 } ?? 0.032
+        nav.visualNoise = quality*(confidence == "Normal" ? 1 : 6)*(1+rotationSpeed*rotationSpeed)
+        let accepted = nav.observe(arPosition,time:frame.timestamp,rejectJumps:settings.enableSLAMCorrection)
+        modelFusion.visual(time:frame.timestamp,point:accepted && confidence=="Normal" ? arPosition : nil)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard isRecording, let fix = locations.last, fix.horizontalAccuracy >= 0,
+              fix.horizontalAccuracy < 50, abs(fix.timestamp.timeIntervalSinceNow)<2,
+              fix.timestamp > (currentGNSS?.timestamp ?? .distantPast) else { return }
+        satellite = SatelliteFix(time:fix.timestamp.timeIntervalSince1970,latitude:fix.coordinate.latitude,
+                                 longitude:fix.coordinate.longitude,accuracy:fix.horizontalAccuracy)
+        let observation = GroundObservation.accept(time:fix.timestamp.timeIntervalSince1970,speed:fix.speed,
+            sigma:fix.speedAccuracy,course:fix.course,accuracy:fix.courseAccuracy,previous:lastGround)
+        ground = observation
+        if let observation { lastGround = observation }
+        currentGNSS = fix
+    }
+
+    func cancelCalibration() { isCalibrating = false; completion = nil }
+
+    func triggerManualCalibration(completion: @escaping () -> Void) {
+        guard !isRecording else { return }
+        self.completion = completion
+        calibrationStart = 0
+        calibrationProgress = 0
+        isCalibrating = true
+    }
+
+    private func sample(_ data: MotionSample) {
+        let time = data.timestamp
+        frames += 1
+        if fpsTime == 0 { fpsTime = time }
+        if time-fpsTime >= 1 {
+            debugState.imuFPS = Double(frames)/(time-fpsTime)
+            let predictions = modelFusion.shortCount+modelFusion.sequenceCount
+            debugState.mlFPS = Double(predictions-lastPredictions)/(time-fpsTime)
+            lastPredictions = predictions
+            fpsTime = time
+            frames = 0
+        }
+        let ui = time-lastUI >= 0.097
+        guard isRecording || isCalibrating || ui else { return }
+        let accDevice = data.device
+        let gyroDevice = data.gyro
+        let rotation = data.rotation
+        let raw = data.earth
+        if ui {
+            lastUI = time
+            liveEarthAcc = raw
+            debugState.rawAcc = raw
+            debugState.rawGyro = gyroDevice
+            debugState.compassHeading = data.heading
+        }
+        if isCalibrating {
+            if length(raw)>0.5 || length(gyroDevice)>0.1 { calibrationStart = 0; calibrationProgress = 0; return }
+            if calibrationStart == 0 { calibrationStart = time; calibration = .zero; count = 0 }
+            calibration += raw
+            count += 1
+            if ui { calibrationProgress = min(1,(time-calibrationStart)/5) }
+            if time-calibrationStart >= 5 {
+                let b = calibration/Double(count)
+                let settings = AppSettings.shared
+                settings.manualBiasX = b.x
+                settings.manualBiasY = b.y
+                settings.manualBiasZ = b.z
+                settings.hasDoneRuntimeCalibration = true
+                isCalibrating = false
+                completion?()
+                completion = nil
+            }
+            return
+        }
+        guard isRecording, time >= started, time > nav.last else { return }
+        if ui || config == nil { config = SamplingPolicy() }
+        guard let settings = config else { return }
+        bridge.push(time:time,attitude:rotation)
+        let (wall,shift) = sessionClock.observe(time)
+        let dt = time-nav.last+shift
+        sampleCount += 1
+        if dt.isFinite { maxDelta = max(maxDelta,dt) }
+        if dt>0.2, let previous = lastFrameDate {
+            let riding = transit || nav.isRiding || mode?.automotive == true
+            Diagnostics.shared.event("gap",["duration":String(dt),"vehicle":String(riding),"heading":String(headingFilter.degrees ?? 0)],sync:true)
+            burstUntil = time+6
+            if dt>=1 {
+                beginSteps(from:wall)
+                continuity.recover(from:previous,to:wall,riding:riding) { [weak self] meters in
+                    guard let self,self.isRecording else { return }
+                    self.nav.distance += meters
+                    self.recoveredDistance += meters
+                    self.totalDistance = self.nav.distance
+                    self.updateLiveActivity()
+                }
             }
         }
+        lastFrameDate = wall
+        if dt > 0.2 {
+            if dt.isFinite { gap = dt; lastGap = time; lastSave = -.infinity }
+            remaining = 0
+            blindV = .zero
+            modelFusion.reset(calibration:dt.isFinite)
+            pressure = PressureAid()
+            stillness = Stillness()
+        }
+        rotationSpeed = length(gyroDevice)
+        if rotationSpeed > 2.8 || length(raw)>12 { shakeUntil = time+0.35 }
+        if let fix = currentGNSS,wall.timeIntervalSince(fix.timestamp)>2 {
+            currentGNSS = nil
+            satellite = nil
+            ground = nil
+        }
+        let fix = ground.flatMap { $0.current(at:wall.timeIntervalSince1970) ? $0 : nil }
+        let gps = fix?.velocity
+        let vehicle = mode?.automotive == true && mode?.confidence != .low
+        let foot = (mode?.walking == true || mode?.running == true) && mode?.confidence != .low
+        let riding = nav.riding(at:time,vehicle:vehicle,manualVehicle:transit,footActivity:foot,groundSpeed:fix?.speed)
+        let walking = !riding && (foot || remaining>0)
+        let visual = nav.visualReady && abs(time-nav.visualTime)<0.12 && confidence=="Normal" && !riding
+        let alignedYaw = settings.enableAutoAlignment ? bridge.angle : 0
+        let trusted = modelFusion.tick(time:time,rotation:rotation,force:data.bodyForce,gyro:gyroDevice,
+            specific:data.specificForce,globalRate:data.globalGyro,walking:walking,riding:riding,fix:fix,
+            visual:visual,hot:ProcessInfo.processInfo.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue,yaw:alignedYaw)
+        let observedHeading = data.heading >= 0 ? data.heading : (360-data.yaw*180 / .pi).truncatingRemainder(dividingBy:360)
+        let gravity = data.gravity
+        let heading = headingFilter.update(measured:observedHeading,turn:dot(gravity,gyroDevice),dt:dt,
+                                           magnetic:data.heading >= 0 && data.magnetic)
+        let angle = heading * .pi/180
+        let direction = Vector(sin(angle),cos(angle),0)
+        let bias = Vector(settings.manualBiasX,settings.manualBiasY,settings.manualBiasZ)
+        let base = raw-bias-Vector(settings.driftCompX,settings.driftCompY,0)
+        if settings.enableAutoAlignment && walking && visual && length(nav.visualVelocity)>0.65 && dt<0.2 {
+            let offset = atan2(nav.visualVelocity.y,nav.visualVelocity.x)-atan2(direction.y,direction.x)
+            let diff = offset-headingCorrection
+            headingCorrection += atan2(sin(diff),cos(diff))*(1-exp(-dt/2))
+        }
+        let yaw = settings.imuYawOffset * .pi/180
+        func mapped(_ v: Vector, _ theta: Double) -> Vector {
+            let x = v.x*cos(theta)-v.y*sin(theta)
+            let y = v.x*sin(theta)+v.y*cos(theta)
+            return Vector(settings.imuMirrorX ? -x : x,settings.imuMirrorY ? -y : y,v.z)
+        }
+        var step: Vector?
+        let constrained = riding || (nav.visualReady && abs(time-nav.visualTime)<0.12)
+        stepLedger.setEnabled(!constrained,at:wall)
+        if constrained { remaining = 0 }
+        if walking && remaining > 0 && dt <= 0.2 {
+            let d = min(remaining,min(5*dt,remaining*dt/max(dt,stepUntil-time+dt)))
+            remaining -= d
+            step = mapped(direction,yaw+(settings.enableAutoAlignment ? headingCorrection : 0))*d
+        }
+        let quiet = stillness.test(base,gyro:gyroDevice,dt:dt,accLimit:settings.zuptThreshold,gyroLimit:settings.zuptGyroThreshold)
+        let elapsed = nav.tick(time:time,acceleration:mapped(base,yaw+(settings.enableAutoAlignment ? bridge.angle : 0)),gravity:gravity,quiet:quiet,
+                               vehicle:vehicle,walking:walking,gnss:gps,steps:step,
+                               altitude:settings.recordBarometer ? pressure.value(at:time) : nil,
+                               learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
+                               damping:Vector(settings.dampingX,settings.dampingY,1),
+                               fixTime:fix?.time ?? 0,fixSigma:fix?.sigma ?? 1,
+                               fix:satellite.flatMap { $0.time<=wall.timeIntervalSince1970 ? $0 : nil },learned:trusted,
+                               groundSpeed:fix?.speed,footActivity:foot,manualVehicle:transit,forceGap:shift>0.2)
+        guard elapsed > 0 else { return }
+        if settings.recordGNSS {
+            let stamp = wall.timeIntervalSince1970
+            timeline.sample(nav.position,at:stamp)
+            if let sat = satellite,sat.time>boundFixTime,sat.time<=stamp,
+               let local = timeline.location(at:sat.time) {
+                boundFixTime = sat.time
+                binding.observe(sat,point:local,now:stamp)
+                if geoReference != binding.reference {
+                    geoReference = binding.reference
+                    writer?.geoReference = geoReference
+                }
+            }
+        } else if geoReference != nil || boundFixTime.isFinite {
+            boundFixTime = -.infinity
+            geoReference = nil
+            writer?.geoReference = nil
+            binding = WorldBinding()
+            timeline = LocalTimeline()
+        }
+        if nav.stopped { blindV = .zero }
+        else { blindV = (blindV+base*elapsed)*exp(-elapsed) }
+        blind += blindV*elapsed
+        let source: TrackingSource = nav.usedVisual ? .arkitVIO : step != nil ? .pedometerPDR : nav.usedLearned ? .neuralNR : .imuFallback
+        let speedMag = nav.reportedSpeed
+        if !nav.stopped { errorEstimate += sqrt(nav.variance)*elapsed }
+        if time-errorTime >= 1 {
+            secondError = errorEstimate-lastError
+            lastError = errorEstimate
+            errorTime = time
+        }
+        let globalPosition = nav.position
+        var stepDisp = 0.0
+        var hdgChange = 0.0
+        if let p = lastPoint {
+            stepDisp = length(globalPosition-Vector(p.x,p.y,p.z))
+            hdgChange = (heading-p.heading+540).truncatingRemainder(dividingBy:360)-180
+        }
+        let interval = settings.recordingMode == .time ? time-lastSave >= settings.recordIntervalTime : nav.distance-savedDistance >= settings.recordIntervalSpace
+        let save = recoveredDistance > 0 || gap > 0 || lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
+        guard save || ui else { return }
+        let bearingStart = (atan2(globalPosition.x,globalPosition.y)*180 / .pi+360).truncatingRemainder(dividingBy:360)
+        let distStart = length(globalPosition)
+        let residual1s = length(nav.residual)
+        let point = TrackingPoint(
+            id: pointCounter,
+            timestamp: wall.timeIntervalSince1970,
+            source: source,
+            x: globalPosition.x, y: globalPosition.y, z: globalPosition.z,
+            speed: speedMag,
+            heading: heading,
+            stepDisplacement: stepDisp,
+            headingChange: hdgChange,
+            distanceFromStart: distStart,
+            bearingFromStart: bearingStart,
+            cumulativeError: errorEstimate,
+            instantaneousError: secondError,
+            residual: residual1s,
+            accResidual: nav.accelerationResidual,
+            isZUPTActive: nav.stopped,
+            slamConfidence: confidence,
+            recoveredDistance: recoveredDistance>0 ? recoveredDistance : nil,
+            gapSeconds: gap > 0 ? gap : nil,
+            resX: nav.residual.x,
+            resY: nav.residual.y,
+            latitude: settings.recordGNSS ? currentGNSS?.coordinate.latitude : nil,
+            longitude: settings.recordGNSS ? currentGNSS?.coordinate.longitude : nil,
+            gnssAccuracy: settings.recordGNSS ? currentGNSS?.horizontalAccuracy : nil,
+            gnssAltitude: settings.recordGNSS ? currentGNSS?.altitude : nil,
+            barometerAltitude: settings.recordBarometer ? currentBaroAlt : nil,
+            acceleration: settings.recordAcceleration ? accDevice : nil,
+            rotationRate: settings.recordAcceleration ? gyroDevice : nil,
+            bleDevices: time-lastSave > 1 || Int(time) != Int(lastSave.isFinite ? lastSave : 0) ? bleScanner?.currentDevices : nil
+        )
+        if save {
+            recoveredDistance = 0
+            gap = 0
+            savedDistance = nav.distance
+            lastSave = time
+            writer?.append(point,distance:nav.distance)
+            lastPoint = point
+        }
+        pointCounter += 1
+        guard ui else { return }
+        debugState.recurrentStatus = modelFusion.sequenceStatus
+        debugState.mlStatus = modelFusion.shortStatus
+        debugState.mlVelocity = modelFusion.shortVelocity
+        debugState.selectorStatus = modelFusion.summary(applied:nav.usedLearned)
+        localization.advance(nav.position)
+        totalDistance = nav.distance
+        currentSpeed = speedMag
+        currentPoint = point
+        currentResidual = residual1s
+        currentAccResidual = nav.accelerationResidual
+        currentResX = nav.residual.x
+        currentResY = nav.residual.y
+        cumulativeError = errorEstimate
+        isZUPTActive = nav.stopped
+        motionStateStr = riding ? "Transit" : nav.stopped ? "Stationary" : walking ? "Walking" : "Moving"
+        activeEngine = nav.usedLearned ? modelFusion.choice : nav.usedVisual ? "VIO" : step != nil ? "PDR" : fix != nil ? "GNSS + INS" : source.rawValue
+        sensorStatus = !data.magnetic ? "Mag ?" : "ENU"
+        navState = nav.stopped ? "ZUPT" : activeEngine
+        slamConfidence = confidence
+        let depth = depthCoverage.map { "LiDAR 高置信覆盖 " + String(Int($0*100)) + "%" } ?? "视觉惯导 · 无场景深度"
+        depthLabel = time-lastGap < 8 ? "发现采样断档 · 已保留原方向" : depth
+        debugState.arkitState = confidence
+        debugState.arkitPos = arPosition
+        debugState.correctedAcc = nav.corrected
+        debugState.baroAlt = currentBaroAlt ?? 0
+        autoAlignValueDisplay = bridge.angle*180 / .pi
+        if nav.usedVisual { windowAR.append((time,arPosition)); pureARPoints.append(point) }
+        else { pureBlindPoints.append(point) }
+        windowBlind.append((time,blind))
+        windowAR.removeAll { time-$0.0 > 5 }
+        windowBlind.removeAll { time-$0.0 > 5 }
+        if pureARPoints.count>200 { pureARPoints.removeFirst() }
+        if pureBlindPoints.count>200 { pureBlindPoints.removeFirst() }
+        chartPoints.append(point)
+        if chartPoints.count>180 { chartPoints.removeFirst() }
+        let previous = renderPoints.last.map { Vector($0.x,$0.y,$0.z) }
+        if previous.map({ length(globalPosition-$0) >= 0.045 }) ?? true {
+            renderPoints.append(point)
+            if renderPoints.count >= 1536 {
+                renderPoints = stride(from:0,to:renderPoints.count,by:2).map { renderPoints[$0] } + [point]
+            }
+            let radius = renderPoints.reduce(1.0) { max($0,hypot($1.x-point.x,$1.y-point.y)) }
+            renderBounds = RenderBounds(center:CGPoint(x:point.x,y:point.y),maxRange:radius*2.1,minZ:renderPoints.map(\.z).min() ?? 0,maxZ:renderPoints.map(\.z).max() ?? 0)
+        }
+        report(data,source:source)
+        if time-lastLive >= 5 {
+            lastLive = time
+            memorySizeText = "\(renderPoints.count) pts"
+            updateLiveActivity()
+        }
     }
-    
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) { currentGNSS = locations.last }
-    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) { currentHeading = newHeading.trueHeading }
-    private func saveSessionData() { guard let meta = sessionMetadata else { return }; let session = TrackingSession(id: UUID(), metadata: meta, endTime: Date(), points: dbPoints, totalDistance: totalDistance); StorageManager.shared.saveSession(session, format: AppSettings.shared.storageFormat); AppLogger.shared.log("Session Saved.", level: .info) }
-    private func startLiveActivity() { guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }; do { liveActivity = try Activity.request(attributes: INSActivityAttributes(sessionName: "INS"), content: ActivityContent(state: INSActivityAttributes.ContentState(distance: 0, speed: 0, statusText: "Starting", activeEngine: activeEngine, motionState: motionStateStr, isZUPT: false), staleDate: nil), pushType: nil) } catch {} }
-    private func updateLiveActivity() { guard let act = liveActivity else { return }; Task { await act.update(ActivityContent(state: INSActivityAttributes.ContentState(distance: totalDistance, speed: currentSpeed, statusText: statusText, activeEngine: activeEngine, motionState: motionStateStr, isZUPT: isZUPTActive), staleDate: nil)) } }
-    private func stopLiveActivity() { guard let act = liveActivity else { return }; Task { await act.end(ActivityContent(state: INSActivityAttributes.ContentState(distance: totalDistance, speed: 0, statusText: "Completed", activeEngine: "Stopped", motionState: "Stopped", isZUPT: true), staleDate: nil), dismissalPolicy: .default) } }
+    private var activityStart = Date()
+    private var activityUpdate: Task<Void,Never>?
+
+    private func content(ended: Bool = false) -> ActivityContent<INSActivityAttributes.ContentState> {
+        let state = INSActivityAttributes.ContentState(
+            distance:nav.distance,speed:ended ? 0 : nav.reportedSpeed,
+            statusText:ended ? "Completed" : statusText,
+            activeEngine:ended ? "INS" : activeEngine,motionState:motionStateStr,
+            isZUPT:ended || nav.stopped,heading:headingFilter.degrees ?? 0,
+            started:activityStart,gap:!ended && nav.last-lastGap<8)
+        return ActivityContent(state:state,staleDate:ended ? nil : Date().addingTimeInterval(25))
+    }
+
+    private func startLiveActivity() {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        activityStart = Date()
+        activeEngine = "INS"
+        motionStateStr = "Initializing"
+        do {
+            liveActivity = try Activity.request(attributes:INSActivityAttributes(sessionName:"Raysec"),content:content(),pushType:nil)
+        } catch { AppLogger.shared.log(error.localizedDescription,level:.warning) }
+    }
+
+    private func updateLiveActivity() {
+        guard let activity = liveActivity else { return }
+        let snapshot = content()
+        activityUpdate?.cancel()
+        activityUpdate = Task {
+            guard !Task.isCancelled else { return }
+            await activity.update(snapshot)
+        }
+    }
+
+    private func stopLiveActivity() {
+        activityUpdate?.cancel()
+        guard let activity = liveActivity else { return }
+        let snapshot = content(ended:true)
+        Task { await activity.end(snapshot,dismissalPolicy:.immediate) }
+    }
 }
+
+private struct SamplingPolicy {
+    let coreNavMode = AppSettings.shared.coreNavMode
+    let dampingX = AppSettings.shared.dampingX
+    let dampingY = AppSettings.shared.dampingY
+    let driftCompX = AppSettings.shared.driftCompX
+    let driftCompY = AppSettings.shared.driftCompY
+    let enableAutoAlignment = AppSettings.shared.enableAutoAlignment
+    let enableDynamicCalibration = AppSettings.shared.enableDynamicCalibration
+    let enableZUPT = AppSettings.shared.enableZUPT
+    let imuMirrorX = AppSettings.shared.imuMirrorX
+    let imuMirrorY = AppSettings.shared.imuMirrorY
+    let imuYawOffset = AppSettings.shared.imuYawOffset
+    let manualBiasX = AppSettings.shared.manualBiasX
+    let manualBiasY = AppSettings.shared.manualBiasY
+    let manualBiasZ = AppSettings.shared.manualBiasZ
+    let recordAcceleration = AppSettings.shared.recordAcceleration
+    let recordBarometer = AppSettings.shared.recordBarometer
+    let recordGNSS = AppSettings.shared.recordGNSS
+    let recordIntervalSpace = AppSettings.shared.recordIntervalSpace
+    let recordIntervalTime = AppSettings.shared.recordIntervalTime
+    let recordingMode = AppSettings.shared.recordingMode
+    let zuptGyroThreshold = AppSettings.shared.zuptGyroThreshold
+    let zuptThreshold = AppSettings.shared.zuptThreshold
+}
+
+#if DEBUG && targetEnvironment(simulator)
+private extension SensorFusionEngine {
+    func replayMotion(at time: Double) {
+        sample(MotionSample(timestamp:time, heading:359, yaw:0, magnetic:true,
+                            rotation:simd_quatd(angle:0,axis:Vector(0,0,1)),
+                            device:.zero,gyro:.zero,gravity:Vector(0,0,-1),
+                            earth:.zero,globalGyro:.zero,specificForce:Vector(0,0,9.80665),
+                            bodyForce:Vector(0,0,9.80665)))
+    }
+
+    func startLifecycleProbe() {
+        started = ProcessInfo.processInfo.systemUptime-1
+        sessionClock = SessionClock(uptime:started,wall:Date()-1)
+        let meta = SessionMetadata(startTime:Date()-1,recordingMode:"probe",timeInterval:0,spaceInterval:0,
+                                   initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
+        writer = SessionWriter(meta,format:.json)
+        Diagnostics.shared.begin(epoch)
+        isRecording = true
+        replayMotion(at:started)
+        for i in 1...100 {
+            let t = started+Double(i)/100
+            if i%2==0 { nav.observe(Vector(Double(i)/100,0,0),time:t,rejectJumps:true) }
+            replayMotion(at:t)
+        }
+        precondition(nav.usedVisual && nav.distance>0.95 && nav.distance<1.01)
+        try! Data("ready".utf8).write(to:URL.documentsDirectory.appendingPathComponent("probe.ready"))
+    }
+
+    func finishLifecycleProbe() {
+        precondition(isRecording && !nav.usedVisual && !backgroundMode)
+        let t = ProcessInfo.processInfo.systemUptime
+        let distance = nav.distance
+        replayMotion(at:t)
+        for i in 1...20 { replayMotion(at:t+Double(i)/100) }
+        precondition(headingFilter.degrees==359 && nav.distance==distance && lastGap>=t)
+        stopRecording()
+    }
+}
+#endif

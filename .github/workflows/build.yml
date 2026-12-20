@@ -1,73 +1,117 @@
-name: Build and Auto-Release Unsigned IPA
-
+name: Navigation verification
 on:
   push:
-    branches: [ main ]
+    branches: [main, feature/raysec-navigation]
   workflow_dispatch:
-
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
 jobs:
-  build-ios:
+  ios:
     runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select SDK
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Replay
+        run: |
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
+          /tmp/replay
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Handoff.swift -o /tmp/handoff
+          /tmp/handoff
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift Tests/WorldBindingCheck.swift -o /tmp/world
+          /tmp/world
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/RouteRecovery.swift Tests/RouteCheck.swift -o /tmp/route
+          /tmp/route
+          sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
+          /tmp/archive
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift IMUNavigator/Engine/VelocityFusion.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Model.swift -o /tmp/model
+          /tmp/model
+          swiftc -Onone -g IMUNavigator/Engine/Diagnostics.swift Tests/DiagnosticsCheck.swift -o /tmp/diagnostics
+          /tmp/diagnostics
+      - name: Device
+        run: |
+          set -o pipefail
+          xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Release -sdk iphoneos SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
+      - name: Simulator
+        timeout-minutes: 14
+        run: |
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys;print(next(d["udid"] for k,v in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26" in k for d in v if "iPhone" in d["name"]))')
+          xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Debug -sdk iphonesimulator ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl list devices booted
+          xcrun simctl install "$id" build/Debug-iphonesimulator/IMUNavigator.app
+          pid=$(xcrun simctl launch "$id" com.raysec.IMUNavigator --preview-route | awk '{print $NF}')
+          sleep 10
+          kill -0 "$pid"
+          xcrun simctl io "$id" screenshot startup.png
+          bash Tools/simulator_handoff.sh "$id"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator
+          path: startup.png
+      - name: Verify and package unsigned IPA
+        id: package
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/IMUNavigator.app Payload/
+          zip -qr IMUNavigator_Unsigned.ipa Payload
+          python3 Tools/verify_ipa.py IMUNavigator_Unsigned.ipa
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/IMUNavigator.app/Info.plist)
+          [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          shasum -a 256 IMUNavigator_Unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raysec-unsigned
+          if-no-files-found: error
+          path: |
+            IMUNavigator_Unsigned.ipa
+            SHA256SUMS.txt
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: ios
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Select Xcode Version
-        run: |
-          # 动态查找 /Applications 目录下所有 Xcode 26 开头的版本，并选择排序最靠后的一个（最新版）
-          XCODE_PATH=$(ls -d /Applications/Xcode_26*.app | tail -n 1)
-          if [ -z "$XCODE_PATH" ]; then
-            echo "Error: Could not find any Xcode 26 version."
-            echo "Available Xcode versions in /Applications:"
-            ls -d /Applications/Xcode*.app
-            exit 1
-          fi
-          echo "Selected Xcode path: $XCODE_PATH"
-          sudo xcode-select -s "$XCODE_PATH"
-
-      - name: Extract App Version
-        id: get_version
-        run: |
-          VERSION=$(xcodebuild -showBuildSettings -project IMUNavigator.xcodeproj -configuration Release | grep MARKETING_VERSION | head -n 1 | awk -F '= ' '{print $2}')
-          if [ -z "$VERSION" ]; then VERSION="1.0.0"; fi
-          echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
-
-      - name: Build Unsigned App
-        run: |
-          xcodebuild build \
-            -project IMUNavigator.xcodeproj \
-            -configuration Release \
-            -sdk iphoneos \
-            -alltargets \
-            SYMROOT=$(pwd)/build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            IPHONEOS_DEPLOYMENT_TARGET=26.0
-
-      - name: Package to IPA
-        run: |
-          mkdir -p build/Payload
-          cp -r build/Release-iphoneos/*.app build/Payload/ 2>/dev/null || true
-          cd build
-          zip -r IMUNavigator_Unsigned.ipa Payload/
-
-      - name: Create Release and Upload IPA
-        uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@v4
         with:
-          tag_name: v${{ env.APP_VERSION }}-b${{ github.run_number }}
-          name: IMUNavigator v${{ env.APP_VERSION }} (Unsigned)
-          body: |
-            IMUNavigator Release
-            Version: v${{ env.APP_VERSION }}
-            Build: #${{ github.run_number }}
-            Environment: Xcode 26 (Swift 6.2) / Target: iOS 26.0
-            Notice: Unsigned IPA for TrollStore or sideloading tools.
-          draft: false
-          prerelease: false
-          files: build/IMUNavigator_Unsigned.ipa
+          name: raysec-unsigned
+      - name: Publish verified IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.ios.outputs.version }}-b${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          cat > notes.md <<EOF
+          IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
+
+          无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
+          包含相机与惯导接续、双模型验证、乘车模式和本地诊断日志。
+          自动测试包含回放、Core ML、归档、设备编译和模拟器启动。实际性能依赖传感器与后台权限。
+
+          Commit ${GITHUB_SHA}
+          [GitHub Actions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --json targetCommitish -q .targetCommitish)" = "$GITHUB_SHA"
+            gh release download "$TAG" --dir existing
+            cmp existing/IMUNavigator_Unsigned.ipa IMUNavigator_Unsigned.ipa
+            cmp existing/SHA256SUMS.txt SHA256SUMS.txt
+          else
+            gh release create "$TAG" IMUNavigator_Unsigned.ipa SHA256SUMS.txt \
+              --target "$GITHUB_SHA" --title "IMUNavigator $TAG · Unsigned IPA" --notes-file notes.md
+          fi

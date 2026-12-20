@@ -1,3 +1,4 @@
+import CoreMotion
 import SwiftUI
 import UIKit
 import Charts
@@ -40,15 +41,21 @@ struct SettingsView: View {
     @EnvironmentObject var engine: SensorFusionEngine
     
     var body: some View {
-        SettingsFormContent(engine: engine).equatable()
+        SettingsFormContent(engine:engine, recording:engine.isRecording).equatable()
     }
 }
 
 struct SettingsFormContent: View, Equatable {
-    var engine: SensorFusionEngine
+    @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
+    @AppStorage("accelerometerBackup") var accelerometerBackup = false
+    @AppStorage("modelBackend") var modelBackend = "ane"
+    @AppStorage("sceneHUD") var sceneHUD = false
+
+    let engine: SensorFusionEngine
+    let recording: Bool
     
     static func == (lhs: SettingsFormContent, rhs: SettingsFormContent) -> Bool {
-        return true 
+        lhs.engine === rhs.engine && lhs.recording == rhs.recording
     }
     
     @State private var showCalibration = false
@@ -90,8 +97,33 @@ struct SettingsFormContent: View, Equatable {
     let syncTimer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
+                Section {
+                    NavigationLink { DiagnosticsView() } label: {
+                        Label("诊断日志",systemImage:"doc.text.magnifyingglass")
+                    }
+                    if CMSensorRecorder.isAccelerometerRecordingAvailable() {
+                        Toggle("后台加速度备份",isOn:$accelerometerBackup)
+                    }
+                } footer: {
+                    if accelerometerBackup {
+                        Text("进入后台时请求 30 分钟系统加速度记录，停止导航后系统仍可能采集至时限。只读取导航断档的运动强度，不恢复姿态。")
+                    }
+                }
+                Section {
+                    Picker("Core ML",selection:$modelBackend) {
+                        Text("NPU + CPU").tag("ane")
+                        Text("自动").tag("auto")
+                        Text("CPU").tag("cpu")
+                    }.onChange(of:modelBackend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
+                    Toggle("Metal Performance HUD",isOn:$nativeHUD)
+                    Toggle("三维渲染统计",isOn:$sceneHUD)
+                } header: {
+                    Text("硬件加速")
+                } footer: {
+                    Text("显示相机或三维视图的 GPU 性能指标。")
+                }
                 Section(header: Text(l("Core Routing Engine", "核心路由引擎"))) {
                     VStack(alignment: .leading, spacing: 5) {
                         UIKitSegmentedPicker(
@@ -107,20 +139,20 @@ struct SettingsFormContent: View, Equatable {
                         }
                     }
                     
-                    Button(l("Static Bias Calibration", "静态偏置校准")) { showCalibration = true }.foregroundColor(.blue)
+                    Button(l("Static Bias Calibration", "静态偏置校准")) { showCalibration = true }.disabled(recording).foregroundColor(.blue)
                     Button(l("Spatial Alignment Lab", "空间对齐实验室")) { showAlignment = true }.foregroundColor(.orange)
                     
                     NavigationLink(destination: DebugPanelView().environmentObject(engine)) {
                         HStack { Image(systemName: "terminal"); Text(l("System Debug Console", "系统调试控制台")) }
                     }.foregroundColor(.purple)
                     
-                    HStack { Text(l("Bias X", "偏置 X")); Spacer(); TextField("X", text: $biasXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasXStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.manualBiasX = d } } }
-                    HStack { Text(l("Bias Y", "偏置 Y")); Spacer(); TextField("Y", text: $biasYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasYStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.manualBiasY = d } } }
-                    HStack { Text(l("Bias Z", "偏置 Z")); Spacer(); TextField("Z", text: $biasZStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasZStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.manualBiasZ = d } } }
+                    HStack { Text(l("Bias X", "偏置 X")); Spacer(); TextField("X", text: $biasXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasX = d } } }
+                    HStack { Text(l("Bias Y", "偏置 Y")); Spacer(); TextField("Y", text: $biasYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasY = d } } }
+                    HStack { Text(l("Bias Z", "偏置 Z")); Spacer(); TextField("Z", text: $biasZStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 80).onChange(of: biasZStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.manualBiasZ = d } } }
                     
                     Toggle(l("Enable SLAM Position Correction", "启用 SLAM 位置修正"), isOn: $enableSLAM)
                         .onChange(of: enableSLAM) { _, newValue in AppSettings.shared.enableSLAMCorrection = newValue }
-                    Toggle(l("Enable Dynamic Calibration (VIO)", "启用动态校准 (VIO)"), isOn: $enableDynamicCalib)
+                    Toggle(l("Online static bias learning", "静止时在线学习零偏"), isOn: $enableDynamicCalib)
                         .onChange(of: enableDynamicCalib) { _, newValue in AppSettings.shared.enableDynamicCalibration = newValue }
                 }
                 
@@ -137,14 +169,14 @@ struct SettingsFormContent: View, Equatable {
                     }
                     
                     HStack {
-                        Label(l("Global X Drift (m/s)", "全局 X 轴漂移 (m/s)"), systemImage: "move.3d")
+                        Label(l("X residual bias (m/s²)", "X 残余零偏 (m/s²)"), systemImage: "move.3d")
                         Spacer()
-                        TextField("X", text: $driftXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftXStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.driftCompX = d } }
+                        TextField("X", text: $driftXStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftXStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompX = d } }
                     }
                     HStack {
-                        Label(l("Global Y Drift (m/s)", "全局 Y 轴漂移 (m/s)"), systemImage: "move.3d")
+                        Label(l("Y residual bias (m/s²)", "Y 残余零偏 (m/s²)"), systemImage: "move.3d")
                         Spacer()
-                        TextField("Y", text: $driftYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftYStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.driftCompY = d } }
+                        TextField("Y", text: $driftYStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).frame(width: 60).onChange(of: driftYStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.driftCompY = d } }
                     }
                 }
                 
@@ -160,9 +192,9 @@ struct SettingsFormContent: View, Equatable {
                     }
                     
                     if recordingModeIndex == 0 {
-                        HStack { Label(l("Time Interval (s)", "时间间隔 (秒)"), systemImage: "clock"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $timeStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: timeStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.recordIntervalTime = d } } }
+                        HStack { Label(l("Time Interval (s)", "时间间隔 (秒)"), systemImage: "clock"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $timeStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: timeStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.recordIntervalTime = d } } }
                     } else {
-                        HStack { Label(l("Space Interval (m)", "距离间隔 (米)"), systemImage: "ruler"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $spaceStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: spaceStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.recordIntervalSpace = d } } }
+                        HStack { Label(l("Space Interval (m)", "距离间隔 (米)"), systemImage: "ruler"); Spacer(); TextField(l("0 = No limit", "0 = 无限制"), text: $spaceStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: spaceStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.recordIntervalSpace = d } } }
                     }
                 }
                 
@@ -200,7 +232,9 @@ struct SettingsFormContent: View, Equatable {
                     }
                     
                     Toggle(l("Enable Background Logging", "启用后台记录"), isOn: $enableBackgroundRecord)
-                        .onChange(of: enableBackgroundRecord) { _, newValue in AppSettings.shared.enableBackgroundRecording = newValue }
+                        .onChange(of: enableBackgroundRecord) { _, enabled in
+                            engine.setBackgroundEnabled(enabled)
+                        }
                 }
                 
                 Section(header: Text(l("Algorithm Control", "算法控制"))) {
@@ -217,8 +251,8 @@ struct SettingsFormContent: View, Equatable {
                     Toggle(l("Enable ZUPT", "启用 ZUPT (零速修正)"), isOn: $enableZUPT)
                         .onChange(of: enableZUPT) { _, newValue in AppSettings.shared.enableZUPT = newValue }
                     
-                    HStack { Label(l("Accel Threshold", "加速度阈值"), systemImage: "speedometer"); Spacer(); TextField("Accel", text: $zuptAccStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptAccStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.zuptThreshold = d } } }
-                    HStack { Label(l("Gyro Threshold", "陀螺仪阈值"), systemImage: "gyroscope"); Spacer(); TextField("Gyro", text: $zuptGyroStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptGyroStr) { _, newValue in if let d = Double(newValue) { AppSettings.shared.zuptGyroThreshold = d } } }
+                    HStack { Label(l("Accel Threshold (g)", "加速度阈值 (g)"), systemImage: "speedometer"); Spacer(); TextField("Accel", text: $zuptAccStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptAccStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptThreshold = d } } }
+                    HStack { Label(l("Gyro Threshold (rad/s)", "陀螺仪阈值 (rad/s)"), systemImage: "gyroscope"); Spacer(); TextField("Gyro", text: $zuptGyroStr).keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($isInputActive).onChange(of: zuptGyroStr) { _, newValue in if let d = Double(newValue), d.isFinite, abs(d) < 100000 { AppSettings.shared.zuptGyroThreshold = d } } }
                 }
                 
                 Section(header: Text(l("UI Toggles & Extra Logging", "UI 选项与额外日志"))) {
@@ -259,7 +293,7 @@ struct SettingsFormContent: View, Equatable {
                         
                         Divider()
                         
-                        Link(destination: URL(string: "https://github.com/nalaniflynns/imunavigator")!) {
+                        Link(destination: URL(string: "https://github.com/raycsec/imunavigator")!) {
                             HStack {
                                 Image(systemName: "curlybraces")
                                     .frame(width: 24)
@@ -273,7 +307,7 @@ struct SettingsFormContent: View, Equatable {
                         }
                         .padding(.vertical, 4)
                         
-                        Link(destination: URL(string: "https://github.com/nalaniflynns/imunavigator/issues")!) {
+                        Link(destination: URL(string: "https://github.com/raycsec/imunavigator/issues")!) {
                             HStack {
                                 Image(systemName: "ladybug")
                                     .frame(width: 24)
@@ -357,7 +391,7 @@ struct SettingsFormContent: View, Equatable {
     
     private func checkForUpdates(manual: Bool = false, retryCount: Int = 3) {
         if manual { updateStatus = l("Checking...", "检查中...") }
-        let url = URL(string: "https://api.github.com/repos/NalaniFlynns/IMUNavigator/releases/latest")!
+        let url = URL(string: "https://api.github.com/repos/raycsec/IMUNavigator/releases/latest")!
         URLSession.shared.dataTask(with: url) { data, _, error in
             if let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -464,7 +498,7 @@ struct SponsorView: View {
             return
         }
         
-        let urlStr = "https://raw.githubusercontent.com/NalaniFlynns/IMUNavigator/main/IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg"
+        let urlStr = "https://raw.githubusercontent.com/raycsec/IMUNavigator/main/IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg"
         guard let url = URL(string: urlStr) else { return }
         
         URLSession.shared.dataTask(with: url) { data, _, error in
@@ -647,16 +681,18 @@ struct MLInfoTabView: View {
     
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            DebugRow(icon: "cpu", title: l("NR Mode Status", "NR 模式状态"), value: engine.debugState.mlStatus)
-            DebugRow(icon: "move.3d", title: l("NR Predicted Vel", "NR 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
-            DebugRow(icon: "bolt.badge.clock", title: l("NR Processing FPS", "NR 处理帧率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)
+            DebugRow(icon:"speedometer",title:"RMSE · T / R",value:engine.debugState.selectorStatus)
+            DebugRow(icon:"cpu",title:"TartanIMU",value:engine.debugState.recurrentStatus)
+            DebugRow(icon: "cpu", title: l("RoNIN status", "RoNIN 状态"), value: engine.debugState.mlStatus)
+            DebugRow(icon: "move.3d", title: l("RoNIN velocity", "RoNIN 预测速度"), value: String(format: "(%.3f, %.3f) m/s", engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y))
+            DebugRow(icon: "bolt.badge.clock", title: l("Combined model rate", "两模型合计推理频率"), value: String(format: "%.1f Hz", engine.debugState.mlFPS)).foregroundColor(.orange)
             
             Divider()
             
             VStack(alignment: .leading, spacing: 10) {
                 Text(l("Chart Configuration", "图表配置")).font(.headline).foregroundColor(.primary)
                 
-                UIKitSegmentedPicker(selection: $chartModeIndex, items: [l("IMU vs ML", "IMU 与 ML 对比"), l("NR vs AR", "NR 与 AR 对比")])
+                UIKitSegmentedPicker(selection: $chartModeIndex, items: [l("IMU and speed", "IMU 与融合速度"), l("Residuals", "速度残差")])
                     .frame(height: 32)
                 
                 UIKitSegmentedPicker(selection: $timeRangeMode, items: [l("Global History", "全局历史"), l("Time Window", "时间窗口")])
@@ -706,14 +742,14 @@ struct MLInfoTabView: View {
                     HStack {
                         ChartToggle(title: "Acc X", color: .green, isOn: $showAccX)
                         ChartToggle(title: "Acc Y", color: .yellow, isOn: $showAccY)
-                        ChartToggle(title: "ML Speed", color: .purple, isOn: $showSpeed)
+                        ChartToggle(title: "Fused m/s", color: .purple, isOn: $showSpeed)
                     }
                 }
                 .padding(.bottom, 5)
                 
-                let accX = engine.debugState.correctedAcc.x
-                let accY = engine.debugState.correctedAcc.y
-                let mlSpeed = hypot(engine.debugState.mlVelocity.x, engine.debugState.mlVelocity.y)
+                let accX = engine.currentPoint?.acceleration?.x ?? 0
+                let accY = engine.currentPoint?.acceleration?.y ?? 0
+                let fusedSpeed = engine.currentSpeed
                 
                 let avgAccX = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.acceleration?.x }.reduce(0, +) / Double(displayPoints.count)
                 let avgAccY = displayPoints.isEmpty ? 0 : displayPoints.compactMap { $0.acceleration?.y }.reduce(0, +) / Double(displayPoints.count)
@@ -738,11 +774,11 @@ struct MLInfoTabView: View {
                 let c1Span = max(chart1Max - chart1Min, 0.01)
                 let c1Domain = (chart1Min - c1Span * 0.1)...(chart1Max + c1Span * 0.1)
                 
-                DebugRow(icon: "waveform.path", title: "IMU Accel X", value: String(format: "%.3f (Avg: %.3f)", accX, avgAccX))
+                DebugRow(icon: "waveform.path", title: "Device X (g)", value: String(format: "%.3f (Avg: %.3f)", accX, avgAccX))
                     .foregroundColor(showAccX ? .green : .gray.opacity(0.5))
-                DebugRow(icon: "waveform.path", title: "IMU Accel Y", value: String(format: "%.3f (Avg: %.3f)", accY, avgAccY))
+                DebugRow(icon: "waveform.path", title: "Device Y (g)", value: String(format: "%.3f (Avg: %.3f)", accY, avgAccY))
                     .foregroundColor(showAccY ? .yellow : .gray.opacity(0.5))
-                DebugRow(icon: "speedometer", title: "ML Output Speed", value: String(format: "%.3f (Avg: %.3f)", mlSpeed, avgSpeed))
+                DebugRow(icon: "speedometer", title: "Fused speed (m/s)", value: String(format: "%.3f (Avg: %.3f)", fusedSpeed, avgSpeed))
                     .foregroundColor(showSpeed ? .purple : .gray.opacity(0.5))
                 
                 if !engine.chartPoints.isEmpty {
@@ -771,7 +807,7 @@ struct MLInfoTabView: View {
                                     x: .value("Time", time),
                                     y: .value("Value", point.speed)
                                 )
-                                .foregroundStyle(by: .value("Metric", "ML Speed"))
+                                .foregroundStyle(by: .value("Metric", "Fused m/s"))
                             }
                         }
                         
@@ -794,7 +830,7 @@ struct MLInfoTabView: View {
                     .chartForegroundStyleScale([
                         "Acc X": .green,
                         "Acc Y": .yellow,
-                        "ML Speed": .purple
+                        "Fused m/s": .purple
                     ])
                     .chartXScale(domain: domainMin...domainMax)
                     .chartYScale(domain: c1Domain)
@@ -882,7 +918,7 @@ struct MLInfoTabView: View {
                 }
             }
             
-            Text(l("Model Expects: [1, 6, 200] Float32/Double Array\n100Hz Hardware -> 200Hz Lerp Resampling", "模型期望: [1, 6, 200] Float32/Double 数组\n100Hz 硬件采集 -> 200Hz 线性插值重采样"))
+            Text(l("Model Expects: [1, 6, 200] Float32/Double Array\nTimestamp-based resampling to 200 samples", "模型期望: [1, 6, 200] Float32/Double 数组\n按时间戳插值为 200 点，视觉验证后辅助步行"))
                 .font(.caption)
                 .foregroundColor(.gray)
                 .padding(.top)

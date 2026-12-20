@@ -9,6 +9,9 @@ public struct INSActivityAttributes: ActivityAttributes {
         public var activeEngine: String
         public var motionState: String
         public var isZUPT: Bool
+        public var heading: Double
+        public var started: Date
+        public var gap: Bool
     }
     public var sessionName: String
     public init(sessionName: String) { self.sessionName = sessionName }
