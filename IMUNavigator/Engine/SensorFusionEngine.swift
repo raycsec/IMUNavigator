@@ -111,6 +111,21 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     @Published var transit = false
     @Published var cameraActive = false
     @Published var archiveError: String?
+    let localization = Relocalization()
+    private var prefixPath = [Vector]()
+    var trace: [Vector] { prefixPath + renderPoints.map { Vector($0.x,$0.y,$0.z) } }
+
+    func saveCheckpoint() {
+        guard cameraActive, nav.usedVisual else { localization.message = "请等待视觉追踪正常"; return }
+        localization.save(arSession,epoch:epoch,position:nav.position,distance:nav.distance,path:Array(trace.suffix(3072)))
+    }
+
+    func findCheckpoint() {
+        guard cameraActive, !transit else { return }
+        nav.disconnect()
+        localization.restore(arSession)
+    }
+
     let arSession = ARSession()
     private let motion = CMMotionManager()
     private let activity = CMMotionActivityManager()
@@ -209,6 +224,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastError = 0
         secondError = 0
         errorTime = started
+        prefixPath = []
+        localization.backtrack([])
         renderPoints = []
         chartPoints = []
         pureARPoints = []
@@ -279,6 +296,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     @objc private func suspendCamera() {
+        localization.cancel()
         cameraActive = false
         arSession.pause()
         confidence = "Paused"
@@ -295,7 +313,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     @objc private func resume() {
         RoNINModelWrapper.shared.switchToBackgroundMode(false)
-        if isRecording { switchNavMode(to:AppSettings.shared.coreNavMode) }
+        if isRecording {
+            switchNavMode(to:AppSettings.shared.coreNavMode)
+            if localization.belongs(to:epoch) { findCheckpoint() }
+        }
     }
 
     func switchNavMode(to mode: CoreNavMode) {
@@ -323,6 +344,21 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard cameraActive, isRecording else { return }
         let settings = AppSettings.shared
+        if localization.searching {
+            let t = frame.camera.transform.columns.3
+            let camera = Vector(Double(t.x),-Double(t.z),Double(t.y))
+            guard let (checkpoint,point) = localization.match(frame,position:camera) else { return }
+            if checkpoint.epoch != epoch {
+                prefixPath = checkpoint.path
+                renderPoints = []
+                nav.distance = checkpoint.distance
+            }
+            nav.relock(point)
+            lastPoint = nil
+            lastSave = -.infinity
+            remaining = 0
+        }
+        localization.scan(frame)
         switch frame.camera.trackingState {
         case .normal: confidence = "Normal"
         case .limited(let reason):
@@ -520,6 +556,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         pointCounter += 1
         guard ui else { return }
+        if localization.expired(time) {
+            switchNavMode(to:settings.coreNavMode)
+            localization.message = "未识别原点位，已接续局部轨迹"
+        }
+        localization.advance(nav.position)
         totalDistance = nav.distance
         currentSpeed = speedMag
         currentPoint = point

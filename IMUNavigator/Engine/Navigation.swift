@@ -46,6 +46,13 @@ struct Navigation {
     var usedVisual = false
     var corrected = Vector.zero
 
+    mutating func relock(_ point: Vector) {
+        disconnect()
+        position = point
+        visualPosition = point
+        previous = nil
+    }
+
     mutating func disconnect() {
         visualAnchor = nil
         visualTime = -.infinity
@@ -137,5 +144,25 @@ struct Navigation {
         position += delta
         distance += length(delta)
         return dt
+    }
+}
+
+struct LockGate {
+    private var start = 0.0
+    private var last = -Double.infinity
+    private var previous = Vector.zero
+    private var count = 0
+
+    mutating func accept(_ delta: Vector, time: Double) -> Bool {
+        let dt = time-last
+        guard dt > 0, length(delta).isFinite else { return false }
+        if dt > 0.15 || length(delta-previous)>0.05+dt*2 {
+            start = time
+            count = 0
+        }
+        last = time
+        previous = delta
+        count += 1
+        return count >= 10 && time-start >= 0.4
     }
 }

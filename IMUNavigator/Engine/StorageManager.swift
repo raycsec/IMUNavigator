@@ -3,7 +3,7 @@ import SQLite3
 
 nonisolated final class SessionWriter {
     private let queue = DispatchQueue(label: "com.raysec.archive", qos: .utility)
-    private let url: URL
+    let url: URL
     private let json: Bool
     private let metadata: SessionMetadata
     private let id = UUID()

@@ -22,6 +22,16 @@ import simd
             precondition(n.visualPosition == p)
             print("PASS", hz, n.distance)
         }
+        var gate = LockGate()
+        for i in 0..<30 {
+            let matched = gate.accept(Vector(i < 10 ? 0 : 20,0,0),time:Double(i)/30)
+            if i < 22 { precondition(!matched) }
+            if i > 23 { precondition(matched) }
+        }
+        var nav = Navigation()
+        nav.distance = 35
+        nav.relock(Vector(50,30,0))
+        precondition(nav.distance == 35 && nav.position.x == 50)
         var b = BiasLearner()
         for _ in 0..<3000 { _ = b.estimate(gravity:.zero,target:Vector(0.1,0,0),dt:0.01) }
         precondition(abs(b.estimate(gravity:.zero,target:nil,dt:0.01).x-0.1)<0.001)

@@ -3,6 +3,11 @@ on:
   push:
     branches: [main, feature/raysec-navigation]
   workflow_dispatch:
+    inputs:
+      package:
+        type: boolean
+        description: Export unsigned IPA after verification
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -22,25 +27,20 @@ jobs:
         run: |
           swiftc -O IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
           /tmp/replay
+          sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
+          swiftc -O /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
+          /tmp/archive
       - name: Device
         run: |
           set -o pipefail
           xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Release -sdk iphoneos SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
-          mkdir Payload
-          cp -R build/Release-iphoneos/IMUNavigator.app Payload/
-          test -x Payload/IMUNavigator.app/IMUNavigator
-          test -d Payload/IMUNavigator.app/PlugIns/INSLiveActivityExtension.appex
-          zip -qr IMUNavigator_Unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: raysec-unsigned
-          path: IMUNavigator_Unsigned.ipa
       - name: Simulator
+        timeout-minutes: 9
         run: |
-          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys;print(next(d["udid"] for k,v in json.load(sys.stdin)["devices"].items() if "iOS-26" in k for d in v if "iPhone" in d["name"]))')
-          xcrun simctl bootstatus "$id" -b &
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys;print(next(d["udid"] for k,v in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26" in k for d in v if "iPhone" in d["name"]))')
+          xcrun simctl boot "$id"
           xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Debug -sdk iphonesimulator SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
-          wait
+          xcrun simctl bootstatus "$id"
           xcrun simctl install "$id" build/Debug-iphonesimulator/IMUNavigator.app
           pid=$(xcrun simctl launch "$id" com.raysec.IMUNavigator | awk '{print $NF}')
           sleep 6
@@ -50,3 +50,16 @@ jobs:
         with:
           name: simulator
           path: startup.png
+      - name: Package
+        if: inputs.package
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/IMUNavigator.app Payload/
+          test -x Payload/IMUNavigator.app/IMUNavigator
+          test -d Payload/IMUNavigator.app/PlugIns/INSLiveActivityExtension.appex
+          zip -qr IMUNavigator_Unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: raysec-unsigned
+          path: IMUNavigator_Unsigned.ipa
