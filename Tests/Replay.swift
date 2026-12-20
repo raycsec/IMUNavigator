@@ -22,6 +22,13 @@ import simd
             precondition(n.visualPosition == p)
             print("PASS", hz, n.distance)
         }
+        var gateML = VelocityGate()
+        let v = SIMD2<Double>(1.2,0)
+        precondition(gateML.estimate(v,time:0)==nil)
+        for i in 0..<36 { gateML.observe(v,teacher:v,time:Double(i)) }
+        precondition(gateML.estimate(v,time:36) != nil && gateML.estimate(v,time:91)==nil)
+        gateML.observe(v,teacher: -v,time:37)
+        precondition(!gateML.ready)
         var aid = PositionAid()
         let first = SatelliteFix(time:0,latitude:30,longitude:120,accuracy:2)
         precondition(aid.correction(first,estimate:.zero,speed:2,visual:false) == .zero)

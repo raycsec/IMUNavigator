@@ -181,6 +181,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var lastSteps = 0.0
     private var remaining = 0.0
     private var stepUntil = 0.0
+    private var velocityGate = VelocityGate()
+    private var learned: Vector?
     private var mlTime = 0.0
     private var predicting = false
     private var mlCount = 0
@@ -239,6 +241,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
         config = nil
+        velocityGate = VelocityGate()
+        learned = nil
+        RoNINModelWrapper.shared.resetWindow()
         epoch = UUID()
         let token = epoch
         started = ProcessInfo.processInfo.systemUptime
@@ -578,30 +583,41 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                                learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
                                damping:Vector(settings.dampingX,settings.dampingY,1),
                                fixTime:currentGNSS?.timestamp.timeIntervalSince1970 ?? 0,
-                               fixSigma:currentGNSS?.speedAccuracy ?? 1,fix:satellite)
+                               fixSigma:currentGNSS?.speedAccuracy ?? 1,fix:satellite,learned:time-mlTime<0.35 ? learned : nil)
         guard elapsed > 0 else { return }
         if nav.stopped { blindV = .zero }
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }
         blind += blindV*elapsed
         if walking && !riding {
-            RoNINModelWrapper.shared.pushData(timestamp:time,acc:accDevice,gyro:gyroDevice)
+            let rate = rotation.act(gyroDevice)
+            let globalGyro = Vector(-rate.y,rate.x,rate.z)
+            let specificForce = Vector(0,0,9.80665)-raw
+            RoNINModelWrapper.shared.pushData(timestamp:time,acc:specificForce,gyro:globalGyro)
             if !predicting && time-mlTime>0.2 {
                 predicting = true
+                learned = nil
                 mlTime = time
+                let reliable = nav.usedVisual && confidence == "Normal" && rotationSpeed<1 && time>shakeUntil
+                let teacher = reliable ? SIMD2(nav.visualVelocity.x,nav.visualVelocity.y) : nil
                 let token = epoch
                 RoNINModelWrapper.shared.predictVelocity(currentTime:time) { [weak self] value,msg in
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.predicting = false
                         guard token == self.epoch else { return }
+                        guard self.nav.last-time < 0.3 else { return }
                         self.mlCount += 1
-                        self.debugState.mlStatus = msg
+                        if let value {
+                            if let teacher { self.velocityGate.observe(value,teacher:teacher,time:time) }
+                            self.learned = self.velocityGate.estimate(value,time:time)
+                        }
+                        self.debugState.mlStatus = msg+(self.velocityGate.ready ? " · 已验证" : " · 旁路")
                         self.debugState.mlVelocity = value ?? .zero
                     }
                 }
             }
         }
-        let source: TrackingSource = nav.usedVisual ? .arkitVIO : step != nil ? .pedometerPDR : .imuFallback
+        let source: TrackingSource = nav.usedVisual ? .arkitVIO : step != nil ? .pedometerPDR : nav.usedLearned ? .neuralNR : .imuFallback
         let speedMag = length(nav.velocity)
         if !nav.stopped { errorEstimate += sqrt(nav.variance)*elapsed }
         if time-errorTime >= 1 {

@@ -46,6 +46,7 @@ struct SettingsView: View {
 
 struct SettingsFormContent: View, Equatable {
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
+    @AppStorage("modelBackend") var modelBackend = "ane"
     @AppStorage("sceneHUD") var sceneHUD = false
 
     var engine: SensorFusionEngine
@@ -96,10 +97,15 @@ struct SettingsFormContent: View, Equatable {
         NavigationStack {
             Form {
                 Section {
+                    Picker("Core ML",selection:$modelBackend) {
+                        Text("NPU + CPU").tag("ane")
+                        Text("自动").tag("auto")
+                        Text("CPU").tag("cpu")
+                    }.onChange(of:modelBackend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
                     Toggle("Metal Performance HUD",isOn:$nativeHUD)
                     Toggle("三维渲染统计",isOn:$sceneHUD)
                 } header: {
-                    Text("GPU")
+                    Text("硬件加速")
                 } footer: {
                     Text("显示相机或三维视图的 GPU 性能指标。")
                 }
@@ -893,7 +899,7 @@ struct MLInfoTabView: View {
                 }
             }
             
-            Text(l("Model Expects: [1, 6, 200] Float32/Double Array\nTimestamp-based resampling to 200 samples", "模型期望: [1, 6, 200] Float32/Double 数组\n按时间戳插值为 200 点，仅旁路评估"))
+            Text(l("Model Expects: [1, 6, 200] Float32/Double Array\nTimestamp-based resampling to 200 samples", "模型期望: [1, 6, 200] Float32/Double 数组\n按时间戳插值为 200 点，视觉验证后辅助步行"))
                 .font(.caption)
                 .foregroundColor(.gray)
                 .padding(.top)

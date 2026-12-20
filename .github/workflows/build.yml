@@ -30,6 +30,8 @@ jobs:
           sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
           swiftc -O /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
           /tmp/archive
+          swiftc -O IMUNavigator/Engine/RoNINModelWrapper.swift Tests/Model.swift -o /tmp/model
+          /tmp/model
       - name: Device
         run: |
           set -o pipefail

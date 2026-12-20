@@ -23,7 +23,7 @@
 - 速度和残余偏置使用共享的二阶协方差传播。每个新 GNSS 或视觉时间戳只校正一次，创新量超过四倍标准差时提高观测噪声。视觉异常跳跃、过期定位、时钟倒退和无效数值不参与更新。视觉、计步、GNSS 共用一个位移出口。
 - 匀速车内的相机与车厢相对静止。乘车期间屏蔽车厢相对位移和零速约束。失去外部速度后只能外推，停车时需退出手动乘车。
 - 静止时启用重力方向特征、固定隐层和归一化最小均方在线读出层。限制偏置幅值，切换记录即清空权重。训练目标仅来自通过静止门控的样本。
-- [TLIO](https://github.com/CathIAS/TLIO) 的位移和协方差思路适合后续学习观测。[IMUNet](https://github.com/GilShtein/IMUNet) 是轻量候选。[ALIVE-LIO](https://github.com/cocel-postech/alive-lio) 的数据基于激光雷达配套 IMU，不能直接作为 iPhone 车载基准。现有 RoNIN 缺训练预处理清单，先旁路评估。接入前核实权重许可、通道顺序、单位、重力、坐标系、重采样、量化误差和跨设备验证集。
+- [TLIO](https://github.com/CathIAS/TLIO) 的位移和协方差思路适合后续学习观测。[IMUNet](https://github.com/GilShtein/IMUNet) 是轻量候选。[ALIVE-LIO](https://github.com/cocel-postech/alive-lio) 的数据基于激光雷达配套 IMU，不能直接作为 iPhone 车载基准。仓库 RoNIN ResNet1D 采用[上游通道约定](https://github.com/Sachini/ronin/blob/master/source/data_glob_speed.py)，模型权重缺独立训练清单。先旁路评估，用 24 个可靠视觉样本拟合速度的平面相似变换，再用随后 12 个样本检验。RMSE 小于 0.4 m/s 且通过幅度检查后，仅在视觉、GNSS 和计步位移都不可用时短时辅助行走。45 秒没有教师观测就停止辅助。相邻窗口重叠，不能当成独立精度基准。默认前台使用 Core ML 的 cpuAndNeuralEngine，算子分配由系统决定。接入前核实权重许可、通道顺序、单位、重力、坐标系、重采样、量化误差和跨设备验证集。
 - 参考 [Apple 世界地图恢复](https://developer.apple.com/documentation/arkit/arworldtrackingconfiguration/initialworldmap) 和 [Liquid Glass](https://developer.apple.com/documentation/swiftui/glasseffectcontainer)。
 
 ## 验收边界

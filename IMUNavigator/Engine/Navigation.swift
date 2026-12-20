@@ -52,6 +52,7 @@ struct Navigation {
     var residual = Vector.zero
     var accelerationResidual = 0.0
     var visualNoise = 0.025
+    var usedLearned = false
     var usedVisual = false
     var corrected = Vector.zero
 
@@ -112,7 +113,7 @@ struct Navigation {
 
     mutating func tick(time: Double, acceleration: Vector, gravity: Vector, quiet: Bool,
                        vehicle: Bool, walking: Bool, gnss: Vector?, steps: Vector?,
-                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector, fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil) -> Double {
+                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector, fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil, learned: Vector? = nil) -> Double {
         guard time > last, time.isFinite, length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
@@ -134,6 +135,7 @@ struct Navigation {
             if riding { variance = 16 }
         }
         usedVisual = !riding && abs(time-visualTime) < 0.12 && visualAnchor != nil
+        usedLearned = false
         let moving = riding || walking || steps != nil || (gnss.map { length($0) > 0.6 } ?? false)
             || (usedVisual && length(visualVelocity) > 0.10)
         quietTime = quiet && !moving ? quietTime+dt : 0
@@ -177,6 +179,13 @@ struct Navigation {
             appliedFix = fixTime
             correct(gnss,noise:max(0.04,fixSigma*fixSigma),learn:false)
         } else if !usedVisual && gnss == nil { residual = .zero }
+        if !usedVisual && !riding && walking && gnss == nil && steps == nil,
+           let learned, length(learned-velocity)<2.5 {
+            let gain = 1-exp(-dt/0.55)
+            velocity.x += (learned.x-velocity.x)*gain
+            velocity.y += (learned.y-velocity.y)*gain
+            usedLearned = true
+        }
         var delta = (old+velocity)*(0.5*dt)
         if usedVisual {
             delta += (visualPosition-position-delta)*(1-exp(-dt*min(9,0.2/visualNoise)))
@@ -341,5 +350,42 @@ struct PressureAid {
 
     func value(at now: Double) -> Double? {
         now>=time && now-time<3 ? filtered : nil
+    }
+}
+
+struct VelocityGate {
+    private var scale = SIMD2<Double>(1,0)
+    private var count = 0
+    private var validation = [Double]()
+    private var lastTeacher = -Double.infinity
+    private var blocked = false
+    var ready: Bool { validation.count==12 && validation.reduce(0,+)/12 < 0.16 && !blocked }
+
+    private func transform(_ input: SIMD2<Double>) -> SIMD2<Double> {
+        SIMD2(input.x*scale.x-input.y*scale.y,input.x*scale.y+input.y*scale.x)
+    }
+
+    mutating func observe(_ input: SIMD2<Double>, teacher: SIMD2<Double>, time: Double) {
+        guard length(input)>0.2, length(input)<4, length(teacher)>0.4, length(teacher)<4 else { return }
+        if time-lastTeacher>90 { self = VelocityGate() }
+        lastTeacher = time
+        let error = teacher-transform(input)
+        if count<24 {
+            let gradient = SIMD2(dot(input,error),input.x*error.y-input.y*error.x)
+            scale += gradient*(0.2/(0.05+length_squared(input)))
+            count += 1
+            return
+        }
+        blocked = length(error)>0.8 || length(scale)<0.5 || length(scale)>1.8
+        validation.append(length_squared(error))
+        if validation.count>12 { validation.removeFirst() }
+        if validation.count==12 && !ready { self = VelocityGate() }
+    }
+
+    func estimate(_ input: SIMD2<Double>, time: Double) -> Vector? {
+        guard ready,time-lastTeacher<45 else { return nil }
+        let v = transform(input)
+        guard length(v)>0.15,length(v)<3.5 else { return nil }
+        return Vector(v.x,v.y,0)
     }
 }
