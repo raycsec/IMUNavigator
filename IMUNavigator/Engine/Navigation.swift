@@ -42,7 +42,12 @@ struct Navigation {
     private var residualBias = Vector.zero
     private var appliedVisual = -Double.infinity
     private var appliedFix = -Double.infinity
-    private var wasRiding = false
+    private(set) var isRiding = false
+    private(set) var visualReady = false
+    private var seedDistance = 0.0
+    private var visualTravel = 0.0
+    private var speedOnly: Double?
+    var reportedSpeed: Double { speedOnly ?? length(velocity) }
     private var pdrActive = false
     var previous: Vector?
     var visualAnchor: Vector?
@@ -57,42 +62,68 @@ struct Navigation {
     var corrected = Vector.zero
 
     mutating func relock(_ point: Vector) {
+        guard length(point).isFinite else { return }
         disconnect()
         positionAid = PositionAid()
         position = point
         visualPosition = point
         previous = nil
+        quietTime = 0
+        stopped = false
+        pdrActive = false
+        speedOnly = nil
     }
 
     mutating func disconnect() {
         appliedVisual = -.infinity
         visualAnchor = nil
         visualTime = -.infinity
+        visualVelocity = .zero
+        visualTravel = 0
+        visualReady = false
         usedVisual = false
         residual = .zero
         accelerationResidual = 0
     }
 
-    mutating func observe(_ point: Vector, time: Double, rejectJumps: Bool) {
-        guard time > visualTime, length(point).isFinite else { return }
+    private mutating func seed(_ point: Vector, time: Double) {
+        disconnect()
+        visualPosition = position
+        visualAnchor = point
+        visualTime = time
+        seedDistance = distance
+    }
+
+    @discardableResult
+    mutating func observe(_ point: Vector, time: Double, rejectJumps: Bool) -> Bool {
+        guard time.isFinite, time > visualTime, time >= last-0.12, length(point).isFinite else { return false }
         let interval = time-visualTime
-        defer { visualTime = time; visualAnchor = point }
-        guard let anchor = visualAnchor, interval < 0.18 else {
-            visualPosition = position
-            visualVelocity = velocity
-            return
+        guard let anchor = visualAnchor, interval < 0.12 else {
+            seed(point,time:time)
+            return false
         }
         let delta = point-anchor
         let speed = delta/interval
-        if length(speed) > 60 || (rejectJumps && length(speed-visualVelocity) > 4+25*interval) {
-            visualPosition = position
-            visualVelocity = velocity
-            return
+        let jump = visualReady ? length(speed-visualVelocity) > 4+25*interval : length(speed)>10
+        guard length(speed)<=60, !rejectJumps || !jump else {
+            seed(point,time:time)
+            return false
         }
-        let old = visualVelocity
-        visualVelocity += (speed-old)*(1-exp(-interval/0.09))
-        accelerationResidual = length((visualVelocity-old)/interval-corrected)
+        if visualReady {
+            let old = visualVelocity
+            visualVelocity += (speed-old)*(1-exp(-interval/0.09))
+            accelerationResidual = length((visualVelocity-old)/interval-corrected)
+            visualTravel += length(delta)
+        } else {
+            visualVelocity = speed
+            // The INS may already have covered part of the first camera interval.
+            visualTravel = max(0,length(delta)-(distance-seedDistance))
+            visualReady = true
+        }
+        visualAnchor = point
+        visualTime = time
         visualPosition += delta
+        return true
     }
 
     private mutating func correct(_ measurement: Vector, noise: Double, learn: Bool) {
@@ -111,15 +142,35 @@ struct Navigation {
         variance *= 1-gain
     }
 
+    func riding(at time: Double, vehicle: Bool, manualVehicle: Bool, footActivity: Bool, groundSpeed: Double?) -> Bool {
+        if manualVehicle { return true }
+        if footActivity { return false }
+        if vehicle { return true }
+        if let speed = groundSpeed, speed.isFinite, speed >= 0 {
+            if speed <= 0.25 { return false }
+            if speed > 3.5 { return true }
+        }
+        return time < vehicleUntil
+    }
+
     mutating func tick(time: Double, acceleration: Vector, gravity: Vector, quiet: Bool,
                        vehicle: Bool, walking: Bool, gnss: Vector?, steps: Vector?,
-                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector, fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil, learned: Vector? = nil) -> Double {
-        guard time > last, time.isFinite, length(acceleration).isFinite else { return 0 }
+                       altitude: Double?, learn: Bool, zupt: Bool, damping: Vector,
+                       fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil, learned: Vector? = nil,
+                       groundSpeed: Double? = nil, footActivity: Bool = false, manualVehicle: Bool = false,
+                       forceGap: Bool = false) -> Double {
+        guard time.isFinite, time > last || (forceGap && time == last), length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
-        guard dt <= 0.2 else {
+        usedLearned = false
+        speedOnly = nil
+        guard dt <= 0.2, !forceGap else {
             velocity = .zero
             previous = nil
+            positionAid = PositionAid()
+            pdrActive = false
+            vehicleUntil = -.infinity
+            isRiding = false
             variance = 4
             covariance = 0
             quietTime = 0
@@ -127,16 +178,29 @@ struct Navigation {
             disconnect()
             return 0
         }
-        if vehicle || (gnss.map { length($0) > 3.5 } ?? false) { vehicleUntil = time+15 }
-        let riding = time < vehicleUntil
-        if riding != wasRiding {
+        let measured = groundSpeed ?? gnss.map { hypot($0.x,$0.y) }
+        let speed = measured.flatMap { $0.isFinite && $0 >= 0 && $0 < 130 ? $0 : nil }
+        let riding = self.riding(at:time,vehicle:vehicle,manualVehicle:manualVehicle,
+                                 footActivity:footActivity,groundSpeed:speed)
+        let newFix = speed != nil && fixTime.isFinite && fixTime>appliedFix
+        if !riding { vehicleUntil = -.infinity }
+        else if vehicle || (newFix && (speed ?? 0)>3.5) { vehicleUntil = time+15 }
+        if riding != isRiding {
             disconnect()
-            wasRiding = riding
-            if riding { variance = 16 }
+            isRiding = riding
+            variance = riding ? 16 : 1
+            covariance = 0
+            quietTime = 0
+            pdrActive = false
+            if !riding {
+                velocity = .zero
+                previous = nil
+            }
         }
-        usedVisual = !riding && abs(time-visualTime) < 0.12 && visualAnchor != nil
-        usedLearned = false
-        let moving = riding || walking || steps != nil || (gnss.map { length($0) > 0.6 } ?? false)
+        if visualReady && time-visualTime >= 0.12 { disconnect() }
+        usedVisual = !riding && visualReady && abs(time-visualTime)<0.12
+        let lowSpeed = (speed ?? .infinity)<=0.25 && fixSigma<=0.7
+        let moving = (riding && !lowSpeed) || walking || footActivity || steps != nil || (speed ?? 0)>0.6
             || (usedVisual && length(visualVelocity) > 0.10)
         quietTime = quiet && !moving ? quietTime+dt : 0
         stopped = zupt && quietTime >= 0.65
@@ -154,6 +218,10 @@ struct Navigation {
             covariance = 0
             pdrActive = false
             visualPosition = position
+            visualTravel = 0
+            residual = .zero
+            accelerationResidual = 0
+            if newFix { appliedFix = fixTime }
             return dt
         }
         if pdrActive && steps == nil && !usedVisual && !riding {
@@ -163,23 +231,40 @@ struct Navigation {
         pdrActive = false
         let old = velocity
         let averaged = ((previous ?? corrected)+corrected)*0.5
-        velocity += (averaged-residualBias)*dt
+        velocity += (averaged-(learn ? residualBias : .zero))*dt
         variance += dt*(0.08-2*covariance+dt*biasVariance)
         covariance -= dt*biasVariance
         biasVariance = min(0.01,biasVariance+0.000001*dt)
-        if !riding && !usedVisual {
+        if !riding && !usedVisual && speed == nil {
             velocity.x *= pow(max(0.01,damping.x),dt)
             velocity.y *= pow(max(0.01,damping.y),dt)
         }
         velocity.z *= exp(-dt*1.8)
+        let hasStep = !usedVisual && !riding && walking && steps != nil
+        if newFix { appliedFix = fixTime }
         if usedVisual && visualTime > appliedVisual {
+            let first = !appliedVisual.isFinite
+            if first {
+                variance = max(variance,0.25)
+                covariance = 0
+            }
             appliedVisual = visualTime
-            correct(visualVelocity,noise:visualNoise,learn:learn)
-        } else if !usedVisual, let gnss, fixTime > appliedFix {
-            appliedFix = fixTime
-            correct(gnss,noise:max(0.04,fixSigma*fixSigma),learn:false)
-        } else if !usedVisual && gnss == nil { residual = .zero }
-        if !usedVisual && (walking || (riding && length(velocity)<3.5)) && gnss == nil && steps == nil,
+            correct(visualVelocity,noise:max(0.001,visualNoise),learn:learn && !first)
+        } else if !usedVisual, !hasStep, let speed {
+            let horizontal = hypot(velocity.x,velocity.y)
+            if gnss == nil && !lowSpeed { speedOnly = hypot(speed,velocity.z) }
+            if newFix {
+                var observation: Vector?
+                if lowSpeed { observation = Vector(0,0,velocity.z) }
+                else if let gnss, gnss.x.isFinite, gnss.y.isFinite {
+                    observation = Vector(gnss.x,gnss.y,velocity.z)
+                } else if horizontal>0.6 {
+                    observation = Vector(velocity.x*speed/horizontal,velocity.y*speed/horizontal,velocity.z)
+                }
+                if let observation { correct(observation,noise:max(0.04,fixSigma*fixSigma),learn:false) }
+            }
+        } else if !usedVisual { residual = .zero }
+        if !usedVisual && (walking || (riding && length(velocity)<3.5)) && speed == nil && steps == nil,
            let learned, length(learned-velocity)<2.5 {
             let gain = 1-exp(-dt/(riding ? 3 : 0.55))
             velocity.x += (learned.x-velocity.x)*gain
@@ -196,7 +281,8 @@ struct Navigation {
             velocity.x = steps.x/dt
             velocity.y = steps.y/dt
         }
-        let travelled = usedVisual ? length(visualVelocity)*dt : length(delta)
+        let travelled = usedVisual ? visualTravel : speedOnly.map { $0*dt } ?? length(delta)
+        visualTravel = 0
         if !usedVisual && !riding, let altitude, abs(altitude-position.z) < 8 {
             delta.z += (altitude-position.z)*(1-exp(-dt/3))
         }
@@ -362,12 +448,16 @@ struct VelocityGate {
     var rmse: Double? { validation.count==12 ? sqrt(validation.reduce(0,+)/12) : nil }
     var ready: Bool { (rmse ?? .infinity)<0.4 && !blocked }
 
+    func valid(at time: Double) -> Bool {
+        ready && time>=lastTeacher && time-lastTeacher<45
+    }
+
     private func transform(_ input: SIMD2<Double>) -> SIMD2<Double> {
         SIMD2(input.x*scale.x-input.y*scale.y,input.x*scale.y+input.y*scale.x)
     }
 
     mutating func observe(_ input: SIMD2<Double>, teacher: SIMD2<Double>, time: Double) {
-        guard length(teacher)>0.4, length(teacher)<4 else { return }
+        guard time.isFinite,time>lastTeacher,length(teacher)>0.4, length(teacher)<4 else { return }
         guard length(input)>0.2, length(input)<4 else { blocked = true; return }
         if time-lastTeacher>90 { self = VelocityGate() }
         lastTeacher = time
@@ -385,7 +475,7 @@ struct VelocityGate {
     }
 
     func estimate(_ input: SIMD2<Double>, time: Double) -> Vector? {
-        guard ready,time-lastTeacher<45 else { return nil }
+        guard valid(at:time) else { return nil }
         let v = transform(input)
         guard length(v)>0.15,length(v)<3.5 else { return nil }
         return Vector(v.x,v.y,0)

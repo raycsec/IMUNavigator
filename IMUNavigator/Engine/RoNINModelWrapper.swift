@@ -1,143 +1,195 @@
-import Foundation
 import CoreML
+import Foundation
 import simd
 
-nonisolated struct MLBufferData {
+nonisolated struct MLBufferData: Sendable {
     let timestamp: TimeInterval
     let acc: simd_double3
     let gyro: simd_double3
+
+    var valid: Bool {
+        timestamp.isFinite && length(acc)<1_000 && length(gyro)<1_000
+    }
+
+    static func resample(_ samples: [MLBufferData], end: Double, count: Int, into values: inout [Float]) -> Bool {
+        guard let first = samples.first, let last = samples.last,
+              count > 0, values.count >= 6*count, end.isFinite,
+              abs(last.timestamp-end)<0.0001, end-first.timestamp >= 1-1/Double(count)-1e-6,
+              samples.count>=32, samples.allSatisfy({ $0.valid }) else { return false }
+        for i in 1..<samples.count {
+            let dt = samples[i].timestamp-samples[i-1].timestamp
+            guard dt>0, dt<=0.08 else { return false }
+        }
+        var cursor = 0
+        for i in 0..<count {
+            let t = end-Double(count-1-i)/Double(count)
+            while cursor+1<samples.count && samples[cursor].timestamp<t { cursor += 1 }
+            let left = samples[max(0,cursor-1)]
+            let right = samples[cursor]
+            let w = min(1,max(0,(t-left.timestamp)/max(1e-9,right.timestamp-left.timestamp)))
+            let rate = left.gyro+(right.gyro-left.gyro)*w
+            let force = left.acc+(right.acc-left.acc)*w
+            for axis in 0..<3 {
+                values[axis*count+i] = Float(rate[axis])
+                values[(axis+3)*count+i] = Float(force[axis])
+            }
+        }
+        return true
+    }
+}
+
+nonisolated struct ModelEnvironment: Sendable {
+    var policy: @Sendable () -> MLComputeUnits = {
+        switch UserDefaults.standard.string(forKey:"modelBackend") {
+        case "cpu": return .cpuOnly
+        case "auto": return .all
+        default: return .cpuAndNeuralEngine
+        }
+    }
+    var hot: @Sendable () -> Bool = {
+        ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+    }
+    var load: @Sendable (URL, MLModelConfiguration) throws -> MLModel = {
+        try MLModel(contentsOf:$0,configuration:$1)
+    }
+}
+
+// Each runner is owned by a single model queue.
+nonisolated final class VelocityRunner {
+    private let environment: ModelEnvironment
+    private let url: URL?
+    private let shape: [Int]
+    private let outputCount: Int
+    private var model: MLModel?
+    private var tensor: MLMultiArray?
+    private var input = ""
+    private var output = ""
+    private var policy: MLComputeUnits?
+    private var cpuFallback = false
+    private var retryAfter = -Double.infinity
+    private let backgroundLock = NSLock()
+    private var inBackground = false
+
+    init(url: URL?, shape: [Int], outputCount: Int, environment: ModelEnvironment) {
+        self.url = url
+        self.shape = shape
+        self.outputCount = outputCount
+        self.environment = environment
+    }
+
+    func switchToBackgroundMode(_ active: Bool) {
+        backgroundLock.withLock { inBackground = active }
+    }
+
+    func reset() {
+        model = nil
+        tensor = nil
+        policy = nil
+        cpuFallback = false
+        retryAfter = -.infinity
+    }
+
+    private func predict(_ values: [Float], units: MLComputeUnits) throws -> MLMultiArray {
+        if model == nil {
+            let config = MLModelConfiguration()
+            config.computeUnits = units
+            guard let url else { throw CocoaError(.fileNoSuchFile) }
+            let net = try environment.load(url,config)
+            let description = net.modelDescription
+            guard description.inputDescriptionsByName.count==1, description.outputDescriptionsByName.count==1,
+                  let entry = description.inputDescriptionsByName.first,
+                  let spec = entry.value.multiArrayConstraint,
+                  spec.shape.map({ $0.intValue }) == shape,
+                  spec.dataType == .float32 || spec.dataType == .double,
+                  let result = description.outputDescriptionsByName.keys.first else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            tensor = try MLMultiArray(shape:spec.shape,dataType:spec.dataType)
+            input = entry.key
+            output = result
+            model = net
+        }
+        guard let model, let tensor, tensor.count == values.count else { throw CocoaError(.fileReadCorruptFile) }
+        if tensor.dataType == .float32 && tensor.strides.first?.intValue == values.count && tensor.strides.last?.intValue == 1 {
+            tensor.withUnsafeMutableBytes { bytes,_ in values.withUnsafeBytes { bytes.copyMemory(from:$0) } }
+        } else {
+            for i in values.indices { tensor[i] = NSNumber(value:values[i]) }
+        }
+        if units != .cpuOnly && backgroundLock.withLock({ inBackground }) { throw CancellationError() }
+        let provider = try MLDictionaryFeatureProvider(dictionary:[input:tensor])
+        let prediction = try model.prediction(from:provider)
+        guard let y = prediction.featureValue(for:output)?.multiArrayValue,y.count==outputCount else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return y
+    }
+
+    func run(_ values: [Float], background: Bool, started: TimeInterval) -> (MLMultiArray?, String) {
+        let requested: MLComputeUnits = background || backgroundLock.withLock({ inBackground }) ? .cpuOnly : environment.policy()
+        if requested != policy { reset(); policy = requested }
+        guard !environment.hot() else { return (nil,"温控暂停") }
+        guard started>=retryAfter else { return (nil,"等待重试") }
+        var units = cpuFallback ? MLComputeUnits.cpuOnly : requested
+        while true {
+            do {
+                let result = try predict(values,units:units)
+                let ms = (ProcessInfo.processInfo.systemUptime-started)*1000
+                let name = cpuFallback ? "CPU 回退" : units == .cpuOnly ? "CPU" : units == .all ? "Auto" : "ANE + CPU"
+                return (result,name+String(format:" · %.2f ms",ms))
+            } catch {
+                model = nil
+                tensor = nil
+                if units == .cpuOnly {
+                    retryAfter = ProcessInfo.processInfo.systemUptime+5
+                    return (nil,"推理失败 · 惯导接管")
+                }
+                units = .cpuOnly
+                cpuFallback = true
+            }
+        }
+    }
 }
 
 nonisolated final class RoNINModelWrapper: @unchecked Sendable {
     static let shared = RoNINModelWrapper()
     private let queue = DispatchQueue(label:"com.raysec.inference",qos:.userInitiated)
-    private var model: MLModel?
-    private var tensor: MLMultiArray?
-    private var input = ""
-    private var output = ""
-    private var backend = ""
-    private var failed = false
-    private var background = false
+    private let runner: VelocityRunner
     private var buffer = [MLBufferData]()
     private var features = [Float](repeating:0,count:1200)
-    private let url: URL?
 
-    init(url: URL? = Bundle.main.url(forResource:"RoNIN_Navigation",withExtension:"mlmodelc")) {
-        self.url = url
+    init(url: URL? = Bundle.main.url(forResource:"RoNIN_Navigation",withExtension:"mlmodelc"),
+         environment: ModelEnvironment = ModelEnvironment()) {
+        runner = VelocityRunner(url:url,shape:[1,6,200],outputCount:2,environment:environment)
     }
 
-    func switchToBackgroundMode(_ active: Bool) {
-        queue.async {
-            guard self.background != active else { return }
-            self.background = active
-            self.clearModel()
-        }
-    }
-
-    func resetPolicy() { queue.async { self.clearModel() } }
+    func switchToBackgroundMode(_ active: Bool) { runner.switchToBackgroundMode(active) }
+    func resetPolicy() { queue.async { self.runner.reset() } }
     func resetWindow() { queue.async { self.buffer.removeAll(keepingCapacity:true) } }
-
-    private func clearModel() {
-        model = nil
-        tensor = nil
-        failed = false
-    }
-
-    private func load(cpu: Bool = false) -> Bool {
-        guard let url, !failed else { return false }
-        let config = MLModelConfiguration()
-        let policy = UserDefaults.standard.string(forKey:"modelBackend") ?? "ane"
-        if cpu || background || policy == "cpu" {
-            config.computeUnits = .cpuOnly
-            backend = "CPU"
-        } else if policy == "auto" {
-            config.computeUnits = .all
-            backend = "Auto"
-        } else {
-            config.computeUnits = .cpuAndNeuralEngine
-            backend = "ANE + CPU"
-        }
-        do {
-            let network = try MLModel(contentsOf:url,configuration:config)
-            guard let entry = network.modelDescription.inputDescriptionsByName.first,
-                  let spec = entry.value.multiArrayConstraint,
-                  spec.shape.map({ $0.intValue }) == [1,6,200],
-                  let result = network.modelDescription.outputDescriptionsByName.keys.first else {
-                failed = true
-                return false
-            }
-            tensor = try MLMultiArray(shape:spec.shape,dataType:spec.dataType)
-            input = entry.key
-            output = result
-            model = network
-            return true
-        } catch {
-            if config.computeUnits != .cpuOnly { return load(cpu:true) }
-            failed = true
-            return false
-        }
-    }
 
     func pushData(timestamp: Double, acc: simd_double3, gyro: simd_double3) {
         queue.async {
+            let sample = MLBufferData(timestamp:timestamp,acc:acc,gyro:gyro)
+            guard sample.valid else { self.buffer.removeAll(keepingCapacity:true); return }
             if let last = self.buffer.last {
                 guard timestamp>last.timestamp else { return }
                 if timestamp-last.timestamp>0.08 { self.buffer.removeAll(keepingCapacity:true) }
             }
-            self.buffer.append(MLBufferData(timestamp:timestamp,acc:acc,gyro:gyro))
+            self.buffer.append(sample)
             if self.buffer.count>320 { self.buffer.removeFirst(64) }
-        }
-    }
-
-    private func fill(_ array: MLMultiArray, end: Double) {
-        var index = 0
-        for i in 0..<200 {
-            let t = end-Double(199-i)/200
-            while index+1<buffer.count && buffer[index].timestamp<t { index += 1 }
-            let a = buffer[max(0,index-1)]
-            let b = buffer[index]
-            let w = max(0,min(1,(t-a.timestamp)/max(1e-9,b.timestamp-a.timestamp)))
-            let gyro = a.gyro+(b.gyro-a.gyro)*w
-            let acc = a.acc+(b.acc-a.acc)*w
-            for axis in 0..<3 {
-                features[axis*200+i] = Float(gyro[axis])
-                features[(axis+3)*200+i] = Float(acc[axis])
-            }
-        }
-        if array.dataType == .float32 && array.strides.map({$0.intValue}) == [1200,200,1] {
-            array.withUnsafeMutableBytes { bytes,_ in
-                features.withUnsafeBytes { source in bytes.copyMemory(from:source) }
-            }
-        } else {
-            for i in features.indices { array[i] = NSNumber(value:features[i]) }
         }
     }
 
     func predictVelocity(currentTime: Double, completion: @escaping (simd_double2?,String) -> Void) {
         queue.async {
-            guard let first = self.buffer.first, currentTime-first.timestamp>=0.995,
-                  self.buffer.count>=40 else { completion(nil,"采集首秒窗口"); return }
-            guard self.model != nil || self.load(), let model = self.model, let tensor = self.tensor else {
-                completion(nil,"模型不可用"); return
-            }
             let start = ProcessInfo.processInfo.systemUptime
-            self.fill(tensor,end:currentTime)
-            do {
-                let provider = try MLDictionaryFeatureProvider(dictionary:[self.input:tensor])
-                let prediction = try model.prediction(from:provider)
-                guard let y = prediction.featureValue(for:self.output)?.multiArrayValue,y.count>=2 else {
-                    completion(nil,"输出结构不匹配"); return
-                }
-                let v = simd_double2(y[0].doubleValue,y[1].doubleValue)
-                guard length(v).isFinite,length(v)<12 else { completion(nil,"异常速度"); return }
-                let latency = (ProcessInfo.processInfo.systemUptime-start)*1000
-                completion(v,self.backend+String(format:" · %.2f ms",latency))
-            } catch {
-                let retry = self.backend != "CPU"
-                self.clearModel()
-                if retry { _ = self.load(cpu:true) } else { self.failed = true }
-                completion(nil,"推理失败 · 惯导接管")
+            guard MLBufferData.resample(self.buffer,end:currentTime,count:200,into:&self.features) else {
+                completion(nil,"等待连续窗口"); return
             }
+            let (output,status) = self.runner.run(self.features,background:false,started:start)
+            guard let y = output else { completion(nil,status); return }
+            let v = simd_double2(y[0].doubleValue,y[1].doubleValue)
+            guard length(v).isFinite,length(v)<12 else { completion(nil,"异常速度"); return }
+            completion(v,status)
         }
     }
 }

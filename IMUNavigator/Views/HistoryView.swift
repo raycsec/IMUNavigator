@@ -4,11 +4,32 @@ import Charts
 
 struct HistoryView: View {
     @EnvironmentObject var engine: SensorFusionEngine
+    var body: some View {
+        ArchiveList(recording:engine.isRecording, current:engine.currentArchive, finishing:engine.finishingArchives)
+            .equatable()
+    }
+}
+
+private struct ArchiveList: View, Equatable {
+    let recording: Bool
+    let current: URL?
+    let finishing: Set<URL>
     @State private var files: [URL] = []
+
+    static func == (lhs: ArchiveList, rhs: ArchiveList) -> Bool {
+        lhs.recording == rhs.recording && lhs.current == rhs.current && lhs.finishing == rhs.finishing
+    }
+
+    private var visible: [URL] {
+        var reserved = Set(finishing.map(\.lastPathComponent))
+        if let current { reserved.insert(current.lastPathComponent) }
+        return files.filter { !reserved.contains($0.lastPathComponent) }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                ForEach(files, id: \.self) { url in
+                ForEach(visible, id: \.self) { url in
                     NavigationLink(destination: SessionDetailView(fileURL: url, onDeleted: { loadFiles() })) {
                         HStack {
                             Image(systemName: url.pathExtension == "json" ? "doc.text.fill" : "cylinder.split.1x2.fill").foregroundColor(.blue)
@@ -17,13 +38,24 @@ struct HistoryView: View {
                     }
                 }.onDelete(perform: deleteFiles)
             }.navigationTitle("轨迹库").onAppear(perform: loadFiles)
+                .onChange(of:recording) { _,_ in loadFiles() }
+                .onChange(of:finishing) { _,_ in loadFiles() }
         }
     }
     func loadFiles() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        if let urls = try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.fileSizeKey]) { self.files = urls.filter { ($0.pathExtension == "json" || $0.pathExtension == "sqlite") && $0 != engine.currentArchive }.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) }
+        if let urls = try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.fileSizeKey]) {
+            files = urls.filter { $0.pathExtension == "json" || $0.pathExtension == "sqlite" }
+                .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        }
     }
-    func deleteFiles(at offsets: IndexSet) { for index in offsets { try? FileManager.default.removeItem(at: files[index]) }; loadFiles() }
+    func deleteFiles(at offsets: IndexSet) {
+        let visibleFiles = visible
+        for index in offsets where visibleFiles.indices.contains(index) {
+            try? FileManager.default.removeItem(at:visibleFiles[index])
+        }
+        loadFiles()
+    }
     func fileSize(url: URL) -> String { guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path), let size = attrs[.size] as? Int64 else { return "Unknown" }; return String(format: "%.2f MB", Double(size) / 1024.0 / 1024.0) }
 }
 
@@ -34,6 +66,7 @@ struct SessionDetailView: View {
     @State private var renderPoints: [TrackingPoint] = []; @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
     @State private var selectedPoint: TrackingPoint?; @State private var isLoading = true
+    @State private var exportOnly = false
     @State private var showRenameAlert = false; @State private var newName = ""
     @Environment(\.presentationMode) var presentationMode
     
@@ -42,7 +75,15 @@ struct SessionDetailView: View {
     var body: some View {
         VStack {
             if isLoading { ProgressView("正在读取轨迹…") }
-            else if let data = session {
+            else if exportOnly {
+                ContentUnavailableView {
+                    Label("记录过大，无法整段预览",systemImage:"doc.badge.ellipsis")
+                } description: {
+                    Text("JSON 或旧版数据库的单条记录超过 32 MiB。可导出完整文件查看。")
+                } actions: {
+                    ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
+                }
+            } else if let data = session {
                 HStack { Text("里程 \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) 个预览点").foregroundColor(.gray) }.padding().glassEffect(.regular,in:.rect(cornerRadius:22)).padding(.horizontal)
                 Picker("轨迹",selection:$spatial) {
                     Text("3D").tag(true)
@@ -93,6 +134,7 @@ struct SessionDetailView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button(action: { newName = currentURL.deletingPathExtension().lastPathComponent; showRenameAlert = true }) { Label("Rename", systemImage: "pencil") }
+                        .disabled(isLoading)
                     ShareLink(item: currentURL) { Label("Export", systemImage: "square.and.arrow.up") }
                     Button(role: .destructive, action: deleteFile) { Label("Delete", systemImage: "trash") }
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -103,29 +145,61 @@ struct SessionDetailView: View {
     
     func loadSessionDataAsync() {
         isLoading = true
+        exportOnly = false
         let url = currentURL
         DispatchQueue.global(qos: .userInitiated).async {
+            let limit = 32 * 1024 * 1024
+            var tooLarge = false
             var loadedSession: TrackingSession? = nil
             if url.pathExtension == "json" {
-                if let raw = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(TrackingSession.self, from: raw) { loadedSession = decoded }
+                if let file = try? FileHandle(forReadingFrom:url) {
+                    defer { try? file.close() }
+                    if let bytes = try? file.seekToEnd() {
+                        tooLarge = bytes > UInt64(limit)
+                        if !tooLarge {
+                            try? file.seek(toOffset:0)
+                            if let raw = try? file.read(upToCount:limit) {
+                                loadedSession = try? JSONDecoder().decode(TrackingSession.self,from:raw)
+                            }
+                        }
+                    }
+                }
             } else if url.pathExtension == "sqlite" {
-                var db: OpaquePointer?; if sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+                var db: OpaquePointer?
+                defer { sqlite3_close(db) }
+                if sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+                    _ = sqlite3_limit(db,SQLITE_LIMIT_LENGTH,Int32(limit))
                     loadedSession = SessionWriter.read(db)
-                    var stmt: OpaquePointer?; if loadedSession == nil && sqlite3_prepare_v2(db, "SELECT metadata, points, distance FROM session LIMIT 1;", -1, &stmt, nil) == SQLITE_OK {
-                        if sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt,0), let bytes = sqlite3_column_blob(stmt,1) {
+                    tooLarge = loadedSession == nil && sqlite3_errcode(db) == SQLITE_TOOBIG
+                    var stmt: OpaquePointer?
+                    defer { sqlite3_finalize(stmt) }
+                    if loadedSession == nil && !tooLarge && sqlite3_prepare_v2(db, "SELECT metadata, points, distance FROM session LIMIT 1;", -1, &stmt, nil) == SQLITE_OK {
+                        let status = sqlite3_step(stmt)
+                        tooLarge = status == SQLITE_TOOBIG
+                        if status == SQLITE_ROW, let text = sqlite3_column_text(stmt,0), let bytes = sqlite3_column_blob(stmt,1) {
                             let metaString = String(cString:text)
                             let meta = (try? JSONDecoder().decode(SessionMetadata.self, from: Data(metaString.utf8))) ?? SessionMetadata(startTime: Date(), recordingMode: "Unknown", timeInterval: 0, spaceInterval: 0, initialLatitude: nil, initialLongitude: nil, initialBarometerAlt: nil)
                             let ptsLen = sqlite3_column_bytes(stmt, 1)
                             let ptsData = Data(bytes: bytes, count: Int(ptsLen))
-                            let pts = (try? JSONDecoder().decode([TrackingPoint].self, from: ptsData)) ?? []
-                            let dist = sqlite3_column_double(stmt, 2)
-                            loadedSession = TrackingSession(id: UUID(), metadata: meta, endTime: nil, points: pts, totalDistance: dist)
+                            if let pts = try? JSONDecoder().decode([TrackingPoint].self, from: ptsData) {
+                                let dist = sqlite3_column_double(stmt, 2)
+                                loadedSession = TrackingSession(id: UUID(), metadata: meta, endTime: nil, points: pts, totalDistance: dist)
+                            }
                         }
-                    }; sqlite3_finalize(stmt); sqlite3_close(db)
+                    }
                 }
             }
             
-            guard let session = loadedSession else { DispatchQueue.main.async { self.isLoading = false }; return }
+            guard var session = loadedSession else {
+                let export = tooLarge
+                DispatchQueue.main.async {
+                    guard self.currentURL == url else { return }
+                    self.session = nil
+                    self.exportOnly = export
+                    self.isLoading = false
+                }
+                return
+            }
             
             var rPts: [TrackingPoint] = []; var last: TrackingPoint? = nil
             let skip = max(1,(session.points.count+4095)/4096)
@@ -133,7 +207,7 @@ struct SessionDetailView: View {
                 let p = session.points[index]
                 if let l = last {
                     let d = hypot(hypot(p.x - l.x, p.y - l.y),p.z-l.z); let a = abs(p.heading - l.heading)
-                    if d > 0.2 || a > 5.0 { rPts.append(p); last = p }
+                    if d > 0.2 || a > 5.0 || p.gapSeconds != nil || p.recoveredDistance != nil { rPts.append(p); last = p }
                 } else { rPts.append(p); last = p }
             }
             
@@ -147,8 +221,11 @@ struct SessionDetailView: View {
             let step = max(1, rPts.count / 200)
             let cPoints = stride(from: 0, to: rPts.count, by: step).map { rPts[$0] }
             
+            session.points = rPts
+            let preview = session
             DispatchQueue.main.async {
-                self.session = session; self.renderPoints = rPts; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
+                guard self.currentURL == url else { return }
+                self.session = preview; self.renderPoints = preview.points; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
             }
         }
     }

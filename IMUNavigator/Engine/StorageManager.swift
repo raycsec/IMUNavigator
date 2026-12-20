@@ -27,8 +27,8 @@ nonisolated final class SessionWriter: @unchecked Sendable {
         }
     }
 
-    func flush(_ distance: Double, finish: Bool = false, completion: (() -> Void)? = nil) {
-        let batch = TrackingSession(id:id, metadata:metadata, endTime:finish ? Date() : nil,
+    func flush(_ distance: Double, finish: Bool = false, end: Date = Date(), completion: (() -> Void)? = nil) {
+        let batch = TrackingSession(id:id, metadata:metadata, endTime:finish ? end : nil,
                                     points:pending, totalDistance:distance)
         pending = []
         queue.async {

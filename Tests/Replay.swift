@@ -3,6 +3,8 @@ import simd
 
 @main struct Replay {
     static func main() {
+        verifyTransitions()
+        verifyVisualRecovery()
         for hz in [40,60,100,200] {
             var n = Navigation()
             func advance(_ i: Int, _ a: Double, _ riding: Bool = false) {
@@ -101,5 +103,80 @@ import simd
         var b = BiasLearner()
         for _ in 0..<3000 { _ = b.estimate(gravity:.zero,target:Vector(0.1,0,0),dt:0.01) }
         precondition(abs(b.estimate(gravity:.zero,target:nil,dt:0.01).x-0.1)<0.001)
+    }
+}
+
+private extension Replay {
+    @discardableResult
+    static func sample(_ nav: inout Navigation, _ t: Double, course: Vector? = nil,
+                       speed: Double? = nil, stamp: Double = 0, manual: Bool = false,
+                       foot: Bool = false, quiet: Bool = true, gap: Bool = false) -> Double {
+        nav.tick(time:t,acceleration:.zero,gravity:Vector(0,0,-1),quiet:quiet,
+                 vehicle:false,walking:foot,gnss:course,steps:nil,altitude:nil,
+                 learn:false,zupt:true,damping:Vector(repeating:1),fixTime:stamp,
+                 groundSpeed:speed,footActivity:foot,manualVehicle:manual,forceGap:gap)
+    }
+
+    static func verifyTransitions() {
+        var nav = Navigation()
+        for i in 0...100 { sample(&nav,Double(i)/100) }
+        precondition(nav.stopped)
+        sample(&nav,1.01,speed:13,stamp:1)
+        precondition(nav.isRiding && !nav.stopped && nav.reportedSpeed==13)
+        for i in 102...200 { sample(&nav,Double(i)/100,speed:13,stamp:1) }
+        precondition(abs(nav.distance-13)<1e-6 && nav.position == .zero)
+        sample(&nav,2.01,course:Vector(12,0,0),stamp:2)
+        precondition(nav.velocity.x>10)
+        sample(&nav,2.02,course:Vector(4,0,0),stamp:3,foot:true)
+        precondition(!nav.isRiding && nav.velocity.x<5 && nav.velocity.x>0)
+        sample(&nav,2.03,speed:12,stamp:4,manual:true,foot:true)
+        precondition(nav.isRiding)
+        for i in 204...280 { sample(&nav,Double(i)/100,speed:0,stamp:5,manual:true) }
+        precondition(nav.isRiding && nav.stopped && nav.velocity == .zero)
+        sample(&nav,2.81,manual:true)
+        precondition(nav.isRiding && !nav.stopped)
+        sample(&nav,2.82)
+        precondition(!nav.isRiding && nav.velocity == .zero)
+        nav.velocity = Vector(0,0,3)
+        sample(&nav,2.83,course:Vector(1,0,-100),stamp:6,quiet:false)
+        precondition(abs(nav.velocity.z-3*exp(-0.018))<1e-8)
+        let v = nav.velocity.x
+        sample(&nav,2.84,course:Vector(-1,0,0),stamp:6,quiet:false)
+        precondition(abs(nav.velocity.x-v)<1e-8)
+        let before = nav.distance
+        precondition(sample(&nav,2.84,gap:true)==0)
+        precondition(nav.distance==before && nav.velocity == .zero && !nav.stopped)
+        print("PASS speed-only, vehicle exit, horizontal GNSS, suspended clock")
+    }
+
+    static func verifyVisualRecovery() {
+        var nav = Navigation()
+        sample(&nav,0)
+        nav.velocity = Vector(30,0,0)
+        precondition(!nav.observe(.zero,time:0.01,rejectJumps:true))
+        precondition(!nav.visualReady && !nav.usedVisual)
+        let p = Vector(0.04,0,0)
+        precondition(nav.observe(p,time:0.05,rejectJumps:true))
+        precondition(abs(nav.visualVelocity.x-1)<1e-8)
+        sample(&nav,0.05)
+        precondition(nav.usedVisual && abs(nav.distance-0.04)<1e-8)
+        for i in 6...10 { sample(&nav,Double(i)/100) }
+        precondition(abs(nav.distance-0.04)<1e-8)
+        precondition(!nav.observe(p,time:0.05,rejectJumps:true))
+        precondition(!nav.observe(Vector(900,0,0),time:0.11,rejectJumps:true))
+        precondition(!nav.visualReady && !nav.usedVisual && nav.visualVelocity == .zero)
+        precondition(nav.observe(Vector(900.04,0,0),time:0.15,rejectJumps:true))
+        sample(&nav,0.15)
+        precondition(abs(nav.distance-0.08)<1e-8)
+        sample(&nav,0.3)
+        precondition(!nav.usedVisual && !nav.visualReady)
+        let before = nav.distance
+        precondition(!nav.observe(Vector(4,2,0),time:0.31,rejectJumps:true))
+        precondition(nav.observe(Vector(4,2,0),time:0.35,rejectJumps:true))
+        sample(&nav,0.35)
+        precondition(nav.distance==before && nav.visualVelocity == .zero)
+        sample(&nav,0.36,gap:true)
+        precondition(!nav.visualReady && !nav.usedVisual && nav.velocity == .zero)
+        print("PASS VIO seed, jump rejection, no repeated mileage and reacquisition")
     }
 }

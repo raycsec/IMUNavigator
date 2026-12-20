@@ -29,12 +29,11 @@ nonisolated struct MotionSample: Sendable {
         device = Vector(a.x,a.y,a.z)
         gyro = Vector(g.x,g.y,g.z)
         gravity = Vector(down.x,down.y,down.z)
-        let world = rotation.act(device)
-        let rate = rotation.act(gyro)
-        earth = Vector(-world.y,world.x,world.z)*9.80665
-        globalGyro = Vector(-rate.y,rate.x,rate.z)
-        specificForce = Vector(0,0,9.80665)-earth
-        bodyForce = -(device+gravity)*9.80665
+        let forces = MotionAxes.force(user:device,gravity:gravity,attitude:rotation)
+        bodyForce = forces.0
+        specificForce = forces.1
+        earth = forces.2
+        globalGyro = MotionAxes.enu(gyro,attitude:rotation)
         guard timestamp.isFinite,heading.isFinite,yaw.isFinite,length(earth).isFinite,
               length(globalGyro).isFinite,length(gravity).isFinite else { return nil }
     }

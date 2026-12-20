@@ -41,7 +41,7 @@ struct SettingsView: View {
     @EnvironmentObject var engine: SensorFusionEngine
     
     var body: some View {
-        SettingsFormContent(engine: engine).equatable()
+        SettingsFormContent(engine:engine, recording:engine.isRecording).equatable()
     }
 }
 
@@ -51,10 +51,11 @@ struct SettingsFormContent: View, Equatable {
     @AppStorage("modelBackend") var modelBackend = "ane"
     @AppStorage("sceneHUD") var sceneHUD = false
 
-    var engine: SensorFusionEngine
+    let engine: SensorFusionEngine
+    let recording: Bool
     
     static func == (lhs: SettingsFormContent, rhs: SettingsFormContent) -> Bool {
-        return true 
+        lhs.engine === rhs.engine && lhs.recording == rhs.recording
     }
     
     @State private var showCalibration = false
@@ -138,7 +139,7 @@ struct SettingsFormContent: View, Equatable {
                         }
                     }
                     
-                    Button(l("Static Bias Calibration", "静态偏置校准")) { showCalibration = true }.disabled(engine.isRecording).foregroundColor(.blue)
+                    Button(l("Static Bias Calibration", "静态偏置校准")) { showCalibration = true }.disabled(recording).foregroundColor(.blue)
                     Button(l("Spatial Alignment Lab", "空间对齐实验室")) { showAlignment = true }.foregroundColor(.orange)
                     
                     NavigationLink(destination: DebugPanelView().environmentObject(engine)) {
@@ -231,7 +232,9 @@ struct SettingsFormContent: View, Equatable {
                     }
                     
                     Toggle(l("Enable Background Logging", "启用后台记录"), isOn: $enableBackgroundRecord)
-                        .onChange(of: enableBackgroundRecord) { _, newValue in AppSettings.shared.enableBackgroundRecording = newValue }
+                        .onChange(of: enableBackgroundRecord) { _, enabled in
+                            engine.setBackgroundEnabled(enabled)
+                        }
                 }
                 
                 Section(header: Text(l("Algorithm Control", "算法控制"))) {

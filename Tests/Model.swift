@@ -2,45 +2,176 @@ import CoreML
 import Foundation
 import simd
 
+private final class PolicyProbe: @unchecked Sendable {
+    var requested = MLComputeUnits.cpuAndNeuralEngine
+    var attempted = [MLComputeUnits]()
+    var hot = false
+    var rejectCPU = false
+
+    var environment: ModelEnvironment {
+        ModelEnvironment(policy:{ self.requested }, hot:{ self.hot }, load:{ url,config in
+            self.attempted.append(config.computeUnits)
+            guard config.computeUnits == .cpuOnly, !self.rejectCPU else { throw CocoaError(.fileReadUnknown) }
+            return try MLModel(contentsOf:url,configuration:config)
+        })
+    }
+}
+
 @main struct ModelCheck {
+    private static func window(_ second: Int, at offset: Int? = nil) -> [MLBufferData] {
+        var batch = [MLBufferData]()
+        for i in 0..<40 {
+            let t = Double(second)+Double(i)/40
+            let stamp = Double(offset ?? second)+Double(i)/40
+            let gyro = Vector(0.3*sin(t*8),0.25*cos(t*4),0.01)
+            let force = Vector(2*sin(t*6),1.5*cos(t*5),9.80665+2*cos(t*12))
+            batch.append(MLBufferData(timestamp:stamp,acc:force,gyro:gyro))
+        }
+        return batch
+    }
+
+    private static func run(_ stream: StreamingVelocity, _ samples: [MLBufferData], token: UUID, vehicle: Bool = false, background: Bool = true) async -> Vector? {
+        await withCheckedContinuation { c in
+            stream.infer(samples,vehicle:vehicle,token:token,background:background) { v,status in
+                if v == nil { print("Tartan guarded",status) }
+                c.resume(returning:v)
+            }
+        }
+    }
+
+    private static func ronin(_ wrapper: RoNINModelWrapper, at time: Double) async -> SIMD2<Double>? {
+        await withCheckedContinuation { c in
+            wrapper.predictVelocity(currentTime:time) { velocity,status in
+                print("RoNIN",status,velocity as Any)
+                c.resume(returning:velocity)
+            }
+        }
+    }
+
+    private static func checkResampling() {
+        var sampled = [Float](repeating:0,count:240)
+        let reference = window(0)
+        precondition(MLBufferData.resample(reference,end:0.975,count:40,into:&sampled))
+        for i in 0..<40 {
+            for axis in 0..<3 {
+                precondition(abs(Double(sampled[axis*40+i])-reference[i].gyro[axis])<1e-5)
+                precondition(abs(Double(sampled[(axis+3)*40+i])-reference[i].acc[axis])<1e-5)
+            }
+        }
+        var malformed = reference
+        malformed.swapAt(5,6)
+        precondition(!MLBufferData.resample(malformed,end:0.975,count:40,into:&sampled))
+        malformed = reference
+        malformed.removeSubrange(10...14)
+        precondition(!MLBufferData.resample(malformed,end:0.975,count:40,into:&sampled))
+        malformed = reference
+        malformed[4] = MLBufferData(timestamp:0.1,acc:Vector(.nan,0,0),gyro:.zero)
+        precondition(!MLBufferData.resample(malformed,end:0.975,count:40,into:&sampled))
+    }
+
+    @MainActor
+    private static func integration(shortURL: URL, sequenceURL: URL) async throws {
+        let cpu = ModelEnvironment(policy:{ .cpuOnly },hot:{ false })
+        var time = 0.0
+        let engine = VelocityFusion(short:RoNINModelWrapper(url:shortURL,environment:cpu),
+                                    sequence:StreamingVelocity(url:sequenceURL,environment:cpu),clock:{ time })
+        let attitude = simd_quatd(angle:0,axis:Vector(0,0,1))
+        let force = Vector(0,0,9.80665)
+        func window(_ start: Double, vehicle: Bool, hot: Bool) {
+            for i in 0...200 {
+                time = start+Double(i)/200
+                if i%4==0 { engine.visual(time:time,point:Vector(time,0,0)) }
+                let fix = vehicle ? GroundObservation(time:time,speed:2,velocity:Vector(2,0,0),sigma:0.3) : nil
+                let output = engine.tick(time:time,rotation:attitude,force:force,gyro:.zero,
+                    specific:force,globalRate:.zero,walking:!vehicle,riding:vehicle,fix:fix,
+                    visual:!vehicle,hot:hot,yaw:0)
+                precondition(output == nil)
+            }
+        }
+        window(0,vehicle:false,hot:false)
+        engine.setBackground(true)
+        try await Task.sleep(for:.milliseconds(100))
+        precondition(engine.sequenceCount==0 && engine.shortCount==0)
+        engine.setBackground(false)
+        window(2,vehicle:false,hot:false)
+        for _ in 0..<100 where engine.sequenceCount<1 || engine.shortCount<1 { try await Task.sleep(for:.milliseconds(30)) }
+        precondition(engine.shortCount==1 && engine.sequenceCount==1)
+        engine.setBackground(true)
+        window(4,vehicle:true,hot:false)
+        for _ in 0..<100 where engine.sequenceCount<2 { try await Task.sleep(for:.milliseconds(30)) }
+        precondition(engine.sequenceCount==2 && engine.shortCount==1)
+        window(6,vehicle:false,hot:true)
+        precondition(engine.choice=="旁路" && engine.sequenceCount==2 && engine.shortCount==1)
+        print("PASS end-to-end Core ML dispatch, background stale rejection and vehicle routing")
+    }
+
+
     static func main() async throws {
+        checkResampling()
         let path = URL(fileURLWithPath:"IMUNavigator/RoNIN_Navigation.mlmodel")
         let compiled = try await MLModel.compileModel(at:path)
-        let wrapper = RoNINModelWrapper(url:compiled)
-        wrapper.switchToBackgroundMode(true)
+        let probe = PolicyProbe()
+        let wrapper = RoNINModelWrapper(url:compiled,environment:probe.environment)
         for i in 0...200 {
             wrapper.pushData(timestamp:Double(i)/200,acc:simd_double3(0,0,9.80665),gyro:.zero)
         }
-        let passed: Bool = await withCheckedContinuation { continuation in
-            wrapper.predictVelocity(currentTime:1) { velocity,status in
-                print("Core ML smoke",status,velocity as Any)
-                continuation.resume(returning:velocity != nil)
-            }
-        }
-        precondition(passed)
+        let stale = await ronin(wrapper,at:2)
+        precondition(stale == nil && probe.attempted.isEmpty)
+        guard let stationary = await ronin(wrapper,at:1) else { fatalError("RoNIN fallback failed") }
+        precondition(length(stationary)<0.2 && probe.attempted == [.cpuAndNeuralEngine,.cpuOnly])
+        wrapper.switchToBackgroundMode(true)
+        let background = await ronin(wrapper,at:1)
+        precondition(background != nil && probe.attempted == [.cpuAndNeuralEngine,.cpuOnly,.cpuOnly])
+        wrapper.pushData(timestamp:1.3,acc:.zero,gyro:.zero)
+        let gap = await ronin(wrapper,at:1.3)
+        precondition(gap == nil)
         let streamURL = try await MLModel.compileModel(at:URL(fileURLWithPath:"IMUNavigator/TartanVelocity.mlmodel"))
         for vehicle in [false,true] {
-            let stream = StreamingVelocity(url:streamURL)
+            let stream = StreamingVelocity(url:streamURL,environment:PolicyProbe().environment)
             let token = UUID()
-            var last = Vector.zero
+            let expected: [Vector] = vehicle ? [
+                Vector(-0.142497,0.142627,-0.002430), Vector(-0.090965,0.071747,-0.005663),
+                Vector(-0.259857,0.018522,-0.016555), Vector(0.770079,-0.065774,-0.001823)
+            ] : [
+                Vector(-0.006942,-0.002459,0.079728), Vector(-0.007625,0.001838,0.461937),
+                Vector(-0.001675,-0.010962,0.346862), Vector(-0.166791,0.075053,0.440150)
+            ]
+            var first = Vector.zero
             for j in 0..<4 {
-                var batch = [MLBufferData]()
-                for i in 0..<40 {
-                    let t = Double(j)+Double(i)/40
-                    let gyro = Vector(0.3*sin(t*8),0.25*cos(t*4),0.01)
-                    let force = Vector(2*sin(t*6),1.5*cos(t*5),9.80665+2*cos(t*12))
-                    batch.append(MLBufferData(timestamp:t,acc:force,gyro:gyro))
+                guard let result = await run(stream,window(j),token:token,vehicle:vehicle) else {
+                    fatalError("Tartan model failed")
                 }
-                last = await withCheckedContinuation { continuation in
-                    stream.infer(batch,vehicle:vehicle,token:token,background:true) { v,info in
-                        guard let v else { fatalError(info) }
-                        continuation.resume(returning:v)
-                    }
-                }
+                let error = length(result-expected[j])
+                print("Tartan parity",vehicle,j,result,error)
+                precondition(error<0.035)
+                if j==0 { first = result }
             }
-            let expected = vehicle ? Vector(0.770079,-0.065774,-0.001823) : Vector(-0.166791,0.075053,0.440150)
-            print("Tartan parity",vehicle,last,length(last-expected))
-            precondition(length(last-expected)<0.035)
+            let reordered = await run(stream,window(1),token:token,vehicle:vehicle)
+            precondition(reordered == nil)
+            guard let reset = await run(stream,window(0,at:8),token:token,vehicle:vehicle) else { fatalError() }
+            precondition(length(first-reset)<0.0001)
+            _ = await run(stream,window(1,at:9),token:token,vehicle:!vehicle)
+            guard let switched = await run(stream,window(0,at:10),token:token,vehicle:vehicle) else { fatalError() }
+            precondition(length(first-switched)<0.0001)
+            guard let newSession = await run(stream,window(0),token:UUID(),vehicle:vehicle) else { fatalError() }
+            precondition(length(first-newSession)<0.0001)
         }
+
+        let policy = PolicyProbe()
+        let stream = StreamingVelocity(url:streamURL,environment:policy.environment)
+        let token = UUID()
+        policy.hot = true
+        let paused = await run(stream,window(0),token:token,background:false)
+        precondition(paused == nil && policy.attempted.isEmpty)
+        policy.hot = false
+        policy.rejectCPU = true
+        let failed = await run(stream,window(1),token:token,background:false)
+        precondition(failed == nil && policy.attempted == [.cpuAndNeuralEngine,.cpuOnly])
+        policy.requested = .all
+        policy.rejectCPU = false
+        let resumed = await run(stream,window(2),token:token,background:false)
+        precondition(resumed != nil && policy.attempted == [.cpuAndNeuralEngine,.cpuOnly,.all,.cpuOnly])
+        try await integration(shortURL:compiled,sequenceURL:streamURL)
+        print("PASS model fallback, temperature, session and platform reset")
     }
 }
