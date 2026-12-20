@@ -5,6 +5,7 @@ names = set()
 for target in ('IMUNavigator', 'INSLiveActivity'):
     for file in Path(target).rglob('*.swift'):
         for line in file.read_text(encoding='utf-8').splitlines():
+            line = re.sub(r'\.accessibilityIdentifier\(\s*"[^"]*"\s*\)', '', line)
             if re.search(r'\b(?:UIImage|Image)\(\s*(?:named:\s*)?"', line):
                 if not any(x in line for x in ['Image("RaysecBrand")','UIImage(named:"RaysecBrand")','UIImage(named:"SponsorCode")']):
                     raise SystemExit(f"Unexpected custom image in {file.name}")
@@ -18,6 +19,8 @@ for target in ('IMUNavigator', 'INSLiveActivity'):
                 literals = re.findall(r'"([a-z][a-z0-9]*(?:\.[a-z0-9]+)+)"',line)
                 names.update(x for x in literals if not x.startswith(('settings.', 'alignment.', 'com.')))
             names.update(re.findall(r'symbol:\s*"([a-z0-9.]+)"',line))
+if {'navigation.background', 'navigation.done'} & names:
+    raise SystemExit('Accessibility IDs must be excluded from the SF Symbols inventory')
 if any(n.startswith(('brain', 'cpu', 'memorychip')) for n in names):
     raise SystemExit('Do not use detailed hardware or anatomical glyphs')
 if not {'chart.bar', 'bolt', 'doc.text', 'camera', 'scope', 'cube', 'record.circle', 'stop.fill', 'clock.fill'} <= names:
