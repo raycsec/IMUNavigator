@@ -25,6 +25,27 @@ import simd
         precondition(abs(route.distanceLeft-10)<0.001 && (route.target?.x ?? 10)<7.5)
         route.advance(to:Vector(8,0,0))
         precondition(abs(route.distanceLeft-8)<0.001)
+        route.begin(aisle)
+        route.advance(to:Vector(10,0,0))
+        for i in (0...100).reversed() { route.advance(to:Vector(Double(i)/10,1.1,0)) }
+        precondition(route.target==Vector.zero && abs(route.distanceLeft-1.1)<0.001)
+        route.advance(to:.zero)
+        precondition(route.target==nil)
+        for offset in [Vector(0,1.1,3),Vector(0,2.1,0)] {
+            route.begin(aisle)
+            route.advance(to:Vector(10,0,0))
+            for i in (0...100).reversed() { route.advance(to:Vector(Double(i)/10,0,0)+offset) }
+            precondition((route.target?.x ?? 0)>8 && route.distanceLeft>15)
+        }
+        route.begin(aisle)
+        route.advance(to:Vector(8.5,0,0))
+        route.advance(to:Vector(10,0,0))
+        let before = route.target!
+        func transform(_ v: Vector) -> Vector { Vector(-v.y+4,v.x+2,v.z+3) }
+        route.rebase(transform)
+        precondition(route.target==transform(before))
+        for i in (0...100).reversed() { route.advance(to:transform(Vector(Double(i)/10,0,0))) }
+        precondition(route.target==nil && route.distanceLeft==0)
         route.begin([.zero,Vector(0,0,3),Vector(1,0,3)])
         route.advance(to:.zero)
         precondition(route.target==Vector(1,0,3))
@@ -50,6 +71,6 @@ import simd
         precondition(abs(timeline.location(at:2.25)!.x-22.5)<1e-8)
         timeline.sample(.zero,at:10)
         precondition(timeline.location(at:2.25)==nil && timeline.location(at:9.95)==nil)
-        print("PASS endpoint reverse path, height, anchor identity, interrupted matching, timeout, relock and timestamp alignment")
+        print("PASS endpoint reverse path, corridor offset, rebase, height, anchor identity, interrupted matching, timeout, relock and timestamp alignment")
     }
 }

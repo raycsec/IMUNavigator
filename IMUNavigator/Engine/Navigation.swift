@@ -153,6 +153,11 @@ struct Navigation {
     private var visualTravel = 0.0
     private var speedOnly: Double?
     var reportedSpeed: Double { speedOnly ?? length(velocity) }
+    var vehicleCourse: Double? {
+        guard isRiding,!track.exhausted,!track.reacquiring,track.scalar == nil,
+              hypot(velocity.x,velocity.y)>0.65 else { return nil }
+        return (atan2(velocity.x,velocity.y)*180 / .pi+360).truncatingRemainder(dividingBy:360)
+    }
     private var pdrActive = false
     var previous: Vector?
     var visualAnchor: Vector?
@@ -271,7 +276,8 @@ struct Navigation {
                        fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil, learned: Vector? = nil,
                        groundSpeed: Double? = nil, footActivity: Bool = false, manualVehicle: Bool = false,
                        forceGap: Bool = false, sessionYaw: Double = 0,
-                       vehicleGyro: Vector? = nil, vehicleMounted: Bool = false) -> Double {
+                       vehicleGyro: Vector? = nil, vehicleMounted: Bool = false,
+                       pressureMotion: Bool = false) -> Double {
         guard time.isFinite, time > last || (forceGap && time == last), length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
@@ -342,6 +348,14 @@ struct Navigation {
             let adjustment = positionAid.correction(fix,estimate:position,speed:length(velocity),
                                                     visual:usedVisual || stopped,sessionYaw:sessionYaw)
             position += adjustment
+        }
+        // The cabin can be stationary in camera space while its height changes.
+        if pressureMotion, !riding, let altitude, abs(altitude-position.z)<16,
+           !usedVisual || abs(visualVelocity.z)<0.12 {
+            let dz = (altitude-position.z)*(1-exp(-dt/0.45))
+            let shift = max(-5*dt,min(5*dt,dz))
+            position.z += shift
+            if visualAnchor != nil { visualPosition.z += shift }
         }
         if stopped {
             velocity = .zero
@@ -426,7 +440,7 @@ struct Navigation {
         }
         let travelled = usedVisual ? visualTravel : speedOnly.map { $0*dt } ?? length(delta)
         visualTravel = 0
-        if !usedVisual && !riding, let altitude, abs(altitude-position.z) < 8 {
+        if !usedVisual && !riding && !pressureMotion, let altitude, abs(altitude-position.z) < 8 {
             delta.z += (altitude-position.z)*(1-exp(-dt/3))
         }
         position += delta
@@ -536,21 +550,63 @@ struct PositionAid {
 }
 
 struct PressureAid {
-    private var anchor: Double?
+    private var anchor = 0.0
     private var time = -Double.infinity
     private var previous = 0.0
+    private var previousZ = 0.0
     private var filtered = 0.0
+    private var rise = 0.0
+    private var duration = 0.0
+    private var intervals = 0
+    private var settleUntil = -Double.infinity
+    private var inVehicle = false
+    private(set) var uncertain = false
+    var sustained: Bool { time.isFinite && time<settleUntil }
 
-    mutating func ingest(height: Double, stamp: Double, z: Double, constrained: Bool) {
-        guard height.isFinite, stamp>time else { return }
+    mutating func interrupt(duration: Double) {
+        guard duration.isFinite, duration>5 else { return }
+        self = PressureAid()
+        uncertain = true
+    }
+
+    mutating func ingest(height: Double, stamp: Double, z: Double, constrained: Bool, riding: Bool = false) {
+        guard height.isFinite, stamp.isFinite, z.isFinite, stamp>time else { return }
         let dt = stamp-time
-        defer { time = stamp; previous = height }
-        if constrained || anchor == nil || dt>5 || abs(height-previous)>max(1.5,dt*4) {
+        let change = height-previous
+        defer { time = stamp; previous = height; previousZ = z; inVehicle = riding }
+        if dt>5 || riding || inVehicle || abs(change)>max(1.5,dt*4) {
+            if time.isFinite && dt>5 { uncertain = true }
             anchor = height-z
             filtered = z
+            rise = 0
+            settleUntil = -.infinity
             return
         }
-        if let anchor { filtered += (height-anchor-filtered)*(1-exp(-dt/1.2)) }
+        if abs(change)>max(0.02,0.15*dt) {
+            if change*rise<=0 {
+                anchor = previous-previousZ
+                rise = 0
+                duration = 0
+                intervals = 0
+                settleUntil = -.infinity
+            }
+            rise += change
+            duration += dt
+            intervals += 1
+            let residual = height-anchor-z
+            let missing = residual*rise>0 && abs(residual)>max(0.5,0.4*abs(rise))
+            if intervals>=2 && duration>=1.2 && abs(rise)>0.75 && (sustained || missing) {
+                settleUntil = stamp+2.5
+            }
+        } else if stamp>=settleUntil { rise = 0 }
+        if stamp<settleUntil {
+            filtered = height-anchor
+        } else if constrained {
+            if rise == 0 { anchor = height-z }
+            filtered = z
+        } else {
+            filtered += (height-anchor-filtered)*(1-exp(-dt/1.2))
+        }
     }
 
     func value(at now: Double) -> Double? {

@@ -5,6 +5,7 @@ import simd
     static func main() {
         verifyTransitions()
         verifyVisualRecovery()
+        verifyPressure()
         for hz in [40,60,100,200] {
             var n = Navigation()
             func advance(_ i: Int, _ a: Double, _ riding: Bool = false) {
@@ -101,6 +102,66 @@ import simd
 }
 
 private extension Replay {
+    static func verifyPressure() {
+        func replay(camera: Bool, visibleClimb: Bool = false, riding: Bool = false) {
+            var pressure = PressureAid()
+            var nav = Navigation()
+            nav.position.z = 1.75
+            var detected = false
+            for i in 0...1_700 {
+                let t = Double(i)/100
+                let height = max(0,min(4,min(t-2,14-t)))
+                if camera && i%2==0 {
+                    nav.observe(Vector(0,0,visibleClimb ? height : 0),time:t,rejectJumps:true)
+                }
+                if i%100==0 {
+                    pressure.ingest(height:60+height,stamp:t,z:nav.position.z,
+                                    constrained:nav.usedVisual || nav.stopped,riding:riding)
+                    detected = detected || pressure.sustained
+                }
+                _ = nav.tick(time:t,acceleration:.zero,gravity:Vector(0,0,-1),quiet:true,
+                             vehicle:riding,walking:false,gnss:nil,steps:nil,altitude:pressure.value(at:t),
+                             learn:false,zupt:true,damping:Vector(repeating:1),pressureMotion:pressure.sustained)
+                if i==850 {
+                    precondition(abs(nav.position.z-(riding ? 1.75 : 5.75))<0.12)
+                    if !riding { precondition(nav.stopped) }
+                }
+            }
+            precondition(detected == (!riding && !visibleClimb))
+            precondition(abs(nav.position.z-1.75)<0.12)
+            precondition(abs(nav.distance-(visibleClimb ? 8 : 0))<0.12)
+        }
+        replay(camera:true)
+        replay(camera:false)
+        replay(camera:true,visibleClimb:true)
+        replay(camera:false,riding:true)
+
+        var pressure = PressureAid()
+        for i in 0...180 {
+            let t = Double(i)
+            let height = 0.025*t+0.03*sin(t)+(i==30 ? 1.1 : 0)
+            pressure.ingest(height:height,stamp:t,z:2,constrained:true)
+            precondition(!pressure.sustained && pressure.value(at:t)==2)
+        }
+        pressure = PressureAid()
+        pressure.ingest(height:20,stamp:1,z:2,constrained:true)
+        pressure.ingest(height:21,stamp:2,z:2,constrained:true)
+        pressure.interrupt(duration:2)
+        pressure.ingest(height:23,stamp:4,z:2,constrained:true)
+        precondition(pressure.sustained && pressure.value(at:4)==5 && !pressure.uncertain)
+        pressure.ingest(height:50,stamp:3,z:2,constrained:true)
+        precondition(pressure.value(at:4)==5)
+        pressure.interrupt(duration:10)
+        precondition(pressure.uncertain && !pressure.sustained && pressure.value(at:14)==nil)
+        pressure.ingest(height:35,stamp:14,z:5,constrained:true)
+        precondition(pressure.value(at:14)==5)
+        pressure.ingest(height:37,stamp:15,z:5,constrained:false,riding:true)
+        pressure.ingest(height:39,stamp:16,z:5,constrained:false,riding:true)
+        pressure.ingest(height:42,stamp:17,z:5,constrained:false)
+        precondition(!pressure.sustained && pressure.value(at:17)==5)
+        print("PASS lift, visible ascent, pressure drift, vehicle and altitude gaps")
+    }
+
     @discardableResult
     static func sample(_ nav: inout Navigation, _ t: Double, course: Vector? = nil,
                        speed: Double? = nil, stamp: Double = 0, manual: Bool = false,

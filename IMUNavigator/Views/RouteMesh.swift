@@ -12,6 +12,14 @@ nonisolated struct RouteMesh: Sendable {
     let faces: Data
     let guides: Data
     let hasRoute: Bool
+    let center: Sample
+    let scale: Double
+
+    func project(_ point: Sample) -> Position? {
+        let value = (point-center)*scale
+        guard hasRoute, length_squared(value)<4 else { return nil }
+        return Position(Float(value.x),Float(value.z),Float(-value.y))
+    }
 
     private static func data<T>(_ values: [T]) -> Data {
         values.withUnsafeBytes { Data($0) }
@@ -65,7 +73,7 @@ nonisolated struct RouteMesh: Sendable {
         let last = points.last ?? .zero
         guard points.count>1 else {
             return RouteMesh(start:first,end:last,floor:floor,vertices:Data(),colors:Data(),
-                             faces:Data(),guides:Data(),hasRoute:false)
+                             faces:Data(),guides:Data(),hasRoute:false,center:center,scale:scale)
         }
         let sides = inset ? 6 : 9
         let tube: Float = inset ? 0.016 : 0.011
@@ -133,6 +141,6 @@ nonisolated struct RouteMesh: Sendable {
             }
         }
         return RouteMesh(start:first,end:last,floor:floor,vertices:data(vertices),colors:data(colors),
-                         faces:data(indices),guides:data(guides),hasRoute:true)
+                         faces:data(indices),guides:data(guides),hasRoute:true,center:center,scale:scale)
     }
 }

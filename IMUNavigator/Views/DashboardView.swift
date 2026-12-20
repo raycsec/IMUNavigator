@@ -8,7 +8,7 @@ struct DashboardView: View {
     var body: some View {
         NavigationWorkspace(engine:engine,visible:isVisible,recording:engine.isRecording,
                             camera:engine.cameraActive,canMap:engine.presentation.hasMap,
-                            vehicle:engine.transit,hasPath:engine.presentation.hasPath)
+                            vehicle:engine.transit || engine.presentation.riding,hasPath:engine.presentation.hasPath)
             .equatable()
     }
 }
@@ -113,7 +113,7 @@ private struct NavigationWorkspace: View, Equatable {
         HStack(spacing:9) {
             SignalStatus(engine:engine)
             Spacer(minLength:0)
-            if recording && hasPath && !vehicle && engine.motionStateStr != "Transit" {
+            if recording && hasPath && !vehicle {
                 ReturnControl(engine:engine,map:engine.localization)
             }
             Button { showDetails = true } label: {
@@ -167,8 +167,8 @@ private struct SignalStatus: View {
     @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
     private var label: String {
         if engine.isRecording {
-            if engine.localization.returning && !engine.positionUnreliable { return "原路回溯" }
             if engine.transit || engine.motionStateStr == "Transit" { return "乘车" }
+            if engine.localization.returning && !engine.positionUnreliable { return "原路回溯" }
             if engine.isZUPTActive { return "静止" }
             return engine.cameraActive ? "融合导航" : "惯性导航"
         }
@@ -193,11 +193,11 @@ private struct SignalStatus: View {
 
 private struct Readings: View {
     let engine: SensorFusionEngine
-    private func value(_ title: String,_ reading: Double?,_ unit: String) -> some View {
+    private func value(_ title: String,_ reading: Double?,_ unit: String, estimated: Bool = false) -> some View {
         VStack(alignment:.leading,spacing:5) {
             Text(L(title)).foregroundStyle(.white.opacity(0.72)).font(.caption.weight(.medium))
             HStack(alignment:.firstTextBaseline,spacing:4) {
-                Text(reading.map { String(format:"%.1f",$0) } ?? "—")
+                Text(reading.map { (estimated ? "≈" : "")+String(format:"%.1f",$0) } ?? "—")
                     .font(.system(.title2,design:.rounded,weight:.semibold)).monospacedDigit()
                 Text(unit).font(.caption2.weight(.medium)).foregroundStyle(Color.rayAccent)
             }
@@ -215,7 +215,7 @@ private struct Readings: View {
             } else {
                 value("速度",engine.currentSpeed,"m/s")
             }
-            value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m")
+            value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m",estimated:engine.heightUncertain)
         }.padding(.horizontal,17).padding(.vertical,15)
             .background(Color.rayCard,in:.rect(cornerRadius:24)).contentShape(Rectangle())
     }
@@ -262,7 +262,7 @@ private struct RouteMenu: View {
                             engine.toggleBacktrack()
                         } label: {
                             Label(L(map.returning ? "结束回溯" : "原路返回"),systemImage:map.returning ? "stop.circle" : "arrow.uturn.left")
-                        }.disabled(!hasPath || map.searching || engine.waitingForEndpoint || vehicle)
+                        }.disabled(!hasPath || map.busy || map.searching || engine.waitingForEndpoint || (vehicle && !map.returning))
                         Button("保存终点并停止",systemImage:"flag") { engine.saveEndpointAndStop() }
                             .disabled(!camera || map.busy || map.searching || vehicle || !hasPath || engine.waitingForEndpoint)
                     } else {
@@ -319,11 +319,12 @@ private struct NavigationStage: View {
 
     var body: some View {
         let revision = engine.presentation.stage
+        let goal = movingVehicle ? nil : engine.localization.target
         GeometryReader { geo in
             ZStack(alignment:.bottomTrailing) {
                 Group {
                     if display == .map, let ref = engine.geoReference {
-                        WorldMapView(reference:ref,points:engine.trace,target:engine.localization.target,live:engine.isRecording)
+                        WorldMapView(reference:ref,points:engine.trace,target:goal,live:engine.isRecording)
                             .equatable()
                     } else if cameraMode && !previewDepth {
                         CameraFeed(session:engine.arSession,engine:engine,revision:revision)
@@ -331,9 +332,9 @@ private struct NavigationStage: View {
                         if display == .plane {
                             TrajectoryCanvas(points:engine.renderPoints,bounds:engine.renderBounds,
                                              previous:engine.priorTrace,heading:engine.currentPoint?.heading,
-                                             northAngle:engine.geoReference?.sessionYaw ?? 0,destination:engine.localization.target)
+                                             northAngle:engine.geoReference?.sessionYaw ?? 0,destination:goal)
                         } else {
-                            SpatialScene(path:engine.trace,hud:hud)
+                            SpatialScene(path:engine.trace,hud:hud,destination:goal)
                                 .overlay(alignment:.top) {
                                     if let p = engine.currentPoint, !cameraMode && !hud && geo.size.height>190 {
                                         OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0)
@@ -361,7 +362,7 @@ private struct NavigationStage: View {
                             .overlay { RoundedRectangle(cornerRadius:22).stroke(.white.opacity(0.2),lineWidth:1) }
                             .padding(expanded ? 0 : 9)
                     } else if hasPath {
-                        SpatialScene(path:engine.trace,hud:false,inset:true)
+                        SpatialScene(path:engine.trace,hud:false,inset:true,destination:goal)
                             .frame(width:geo.size.width*0.43,height:min(140,geo.size.height*0.40))
                             .background(.black.opacity(0.55),in:.rect(cornerRadius:20)).clipShape(.rect(cornerRadius:20)).padding(9)
                     }
@@ -455,7 +456,7 @@ private struct RouteGuidance: View {
                     Text(LF("剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(LF("高差 %+.1f m",d.z))
+                Text((engine.heightUncertain ? "≈" : "")+LF("高差 %+.1f m",d.z))
             }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
                 .background(Color.rayCard,in:.rect(cornerRadius:20))
         } else if !engine.isRecording && map.endpointAvailable && !engine.renderPoints.isEmpty {

@@ -44,6 +44,8 @@ import simd
             inspect(RouteMesh.build(turn,inset:inset),inset:inset)
             let mesh = RouteMesh.build(long,inset:inset)
             inspect(mesh,inset:inset)
+            precondition(mesh.project(long.first!)==mesh.start && mesh.project(long.last!)==mesh.end)
+            precondition(mesh.project(Point(.nan,0,0))==nil && empty.project(.zero)==nil)
             precondition(mesh.end.y>mesh.start.y && length(mesh.end)<1 && length(mesh.start)<1)
             print("PASS bounded route mesh",inset,mesh.vertices.count/16,"vertices")
         }

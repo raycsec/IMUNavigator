@@ -21,6 +21,12 @@ import Foundation
         precondition(first == [.stage,.readings,.signal])
         precondition(policy.due(20.11,visible:true,recording:true,limited:true).isEmpty)
         precondition(policy.due(21.2,visible:true,recording:false,limited:false) == .signal)
+        presentation.update(.signal,path:true,map:false,riding:true)
+        precondition(presentation.riding && presentation.stage==UInt64(stage))
+        presentation.update([],path:false,map:false,riding:false)
+        precondition(presentation.riding && presentation.hasPath)
+        presentation.update(.readings,path:true,map:false,riding:false)
+        precondition(!presentation.riding && presentation.hasPath)
         print("PASS independent presentation clocks at 200 Hz, foreground",stage,readings,status,"hidden 0")
     }
 }

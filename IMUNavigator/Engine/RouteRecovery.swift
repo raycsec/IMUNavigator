@@ -4,6 +4,7 @@ import simd
 struct RouteRecovery {
     private var path = [Vector]()
     private var previous: Vector?
+    private var passed: Vector?
     private var remaining = 0.0
     private(set) var distanceLeft = 0.0
     private(set) var target: Vector?
@@ -48,9 +49,30 @@ struct RouteRecovery {
     mutating func begin(_ positions: [Vector]) {
         path = positions
         previous = nil
+        passed = nil
         target = path.last
         remaining = zip(path,path.dropFirst()).reduce(0.0) { $0+length($1.1-$1.0) }
         distanceLeft = remaining
+    }
+
+    mutating func rebase(_ transform: (Vector) -> Vector) {
+        path = path.map(transform)
+        target = target.map(transform)
+        previous = previous.map(transform)
+        passed = passed.map(transform)
+    }
+
+    private func follows(_ delta: Vector, to next: Vector, at position: Vector) -> Bool {
+        guard path.count>1, let passed else { return false }
+        let segment = next-passed
+        let offset = position-next
+        let n = hypot(segment.x,segment.y)
+        let travel = hypot(delta.x,delta.y)
+        guard n>0.001, abs(segment.z)<0.6*n, abs(offset.z)<0.75, travel>0.008, travel<3 else { return false }
+        let axis = Vector(segment.x/n,segment.y/n,0)
+        let along = dot(offset,axis)
+        return along>=0 && along<2.5 && dot(delta,axis)>0.55*travel &&
+               length_squared(offset-axis*along)<1.6*1.6
     }
 
     mutating func advance(to position: Vector) {
@@ -59,13 +81,19 @@ struct RouteRecovery {
         let line = position-start
         let squared = length_squared(line)
         previous = position
+        var projected = 0.0
         while let next = path.last {
             var closest = position
             if squared>0.0001 && squared<9 {
                 let t = max(0,min(1,dot(next-start,line)/squared))
                 closest = start+line*t
             }
-            guard length(next-closest)<0.85 else { break }
+            if length_squared(next-closest)>=0.85*0.85 {
+                guard follows(line,to:next,at:position), let from = passed else { break }
+                projected += length(next-from)
+                if projected>3.5 { break }
+            }
+            passed = next
             path.removeLast()
             if let following = path.last { remaining = max(0,remaining-length(following-next)) }
         }
@@ -74,12 +102,13 @@ struct RouteRecovery {
         let first = immediate-position
         distanceLeft = remaining+length(first)
         guard length(first)<2.5 else { return }
-        let direction = normalize(first)
+        let tangent = immediate-(passed ?? position)
+        let direction = length_squared(tangent)>1e-6 ? normalize(tangent) : normalize(first)
         var distance = length(first)
         var last = immediate
         for p in path.dropLast().reversed().prefix(48) {
             distance += length(p-last)
-            let offset = p-position
+            let offset = p-immediate
             let along = dot(offset,direction)
             guard distance<=3.5, along>0, abs(p.z-immediate.z)<1.1,
                   length(offset-direction*along)<0.65 else { break }

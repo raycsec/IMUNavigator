@@ -25,7 +25,7 @@ struct ActivityPresentation {
         return state.source
     }
     var direction: String {
-        if unavailable { return "—" }
+        if unavailable || state.heading == nil { return "—" }
         return state.cardinal + " " + state.degrees
     }
     var range: String { NavigationReadout.range(state.distance) }
@@ -33,7 +33,9 @@ struct ActivityPresentation {
         guard !unavailable else { return "—" }
         return state.transit ? String(format:"%.1f km/h",state.speed*3.6) : String(format:"%.1f m/s",state.speed)
     }
-    var height: String { unavailable ? "—" : String(format:"%+.1f m",leg?.climb ?? state.height) }
+    var height: String {
+        unavailable ? "—" : (state.heightUncertain == true ? "≈" : "")+String(format:"%+.1f m",leg?.climb ?? state.height)
+    }
 
     @ViewBuilder var symbol: some View {
         if stale || state.phase == .interrupted {
@@ -45,7 +47,7 @@ struct ActivityPresentation {
             else { Image(systemName:"arrow.up.and.down") }
         } else if state.phase == .searching || state.phase == .matching {
             Image(systemName:"viewfinder")
-        } else if state.phase == .riding {
+        } else if state.phase == .riding || state.phase == .coasting || state.phase == .uncertain {
             Image(systemName:"car.fill")
         } else if state.phase == .still {
             Image(systemName:"pause.circle.fill")
@@ -82,10 +84,10 @@ struct ActivityPresentation {
     }
 
     private var compactLabel: String {
+        if state.phase == .searching { return L("重扫") }
         if unavailable { return L("等待") }
         if let turn = leg?.turn { return "\(Int(abs(turn).rounded()))°" }
         if leg != nil { return leg?.instruction ?? "" }
-        if state.phase == .searching { return L("重扫") }
         return state.cardinal
     }
 

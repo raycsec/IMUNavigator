@@ -297,6 +297,12 @@ final class Relocalization: ObservableObject {
         returning = target != nil
     }
 
+    func rebase(_ transform: (Vector) -> Vector) {
+        guard returning else { return }
+        route.rebase(transform)
+        target = route.target
+    }
+
     var distanceLeft: Double { route.distanceLeft }
 
     func advance(_ position: Vector) {

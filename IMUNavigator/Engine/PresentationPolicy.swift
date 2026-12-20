@@ -38,8 +38,10 @@ nonisolated struct PresentationPolicy {
     private(set) var signal: UInt64 = 0
     private(set) var hasPath = false
     private(set) var hasMap = false
+    private(set) var riding = false
 
-    func update(_ output: PresentationPolicy.Output, path: Bool, map: Bool) {
+    func update(_ output: PresentationPolicy.Output, path: Bool, map: Bool, riding: Bool = false) {
+        if !output.isEmpty && self.riding != riding { self.riding = riding }
         if output.contains(.stage) {
             if hasPath != path { hasPath = path }
             if hasMap != map { hasMap = map }

@@ -22,6 +22,10 @@ import Foundation
         let bytes = try JSONEncoder().encode(left)
         let decoded = try JSONDecoder().decode(Snapshot.self,from:bytes)
         precondition(bytes.count<1024 && left==decoded)
+        var approximate = left
+        approximate.heightUncertain = true
+        let afterGap = try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(approximate))
+        precondition(afterGap.heightUncertain == true && decoded.heightUncertain == nil)
         print("PASS live activity state, cardinal, return legs, height and update cadence")
     }
 }

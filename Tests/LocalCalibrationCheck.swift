@@ -31,6 +31,11 @@ import simd
         precondition(abs(course.correction(at:6)-corrected)<0.02)
         course.interrupt()
         precondition(course.correction(at:8)>1.5 && course.correction(at:120)==0)
+        for i in 0...14 {
+            let t = 120+Double(i)/30
+            course.observe(time:t,point:V(t,0,0),heading:90,rate:0,walking:true)
+        }
+        precondition(course.correction(at:121)==0)
         var reverse = WalkingAlignment()
         for i in 0...90 {
             let t = Double(i)/30

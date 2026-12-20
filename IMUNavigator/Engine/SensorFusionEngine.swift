@@ -182,7 +182,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     private func publish(_ output: PresentationPolicy.Output) {
         guard dashboardVisible && awake && !backgroundMode && !output.isEmpty else { return }
-        presentation.update(output,path:!renderPoints.isEmpty || !prefixPath.isEmpty,map:geoReference != nil)
+        presentation.update(output,path:!renderPoints.isEmpty || !prefixPath.isEmpty,map:geoReference != nil,
+                            riding:isRecording && nav.isRiding)
     }
 
     private func configureMotion() {
@@ -209,6 +210,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var retryRequired = false
     var waitingForEndpoint: Bool { returnRequested }
     var positionUnreliable: Bool { nav.coastExhausted || nav.reacquiring }
+    var heightUncertain: Bool { pressure.uncertain && config?.recordBarometer == true }
     var relativeEstimate: Bool { nav.outageSeconds>0 }
     private var usingReturnCamera = false
     private var recoveredName: String?
@@ -274,7 +276,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     func findCheckpoint() {
-        guard cameraActive,!transit,!nav.isRiding,!localization.busy,!localization.searching else { return }
+        guard isRecording, cameraActive || returnRequested, !backgroundMode, awake, !transit, !nav.isRiding,
+              !localization.busy, !localization.searching, localization.selectedAvailable else { return }
+        let access = AVCaptureDevice.authorizationStatus(for:.video)
+        guard access != .denied && access != .restricted else {
+            localization.message = "请允许访问相机"
+            return
+        }
         retryRequired = false
         restoreCamera()
     }
@@ -392,8 +400,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             renderBounds.minZ = 0
             renderBounds.maxZ = 4.8
             if ProcessInfo.processInfo.arguments.contains("--preview-return") {
-                localization.backtrack(trace)
-                localization.advance(trace.last!)
+                isRecording = true
+                nav.position = trace.last!
+                nav.distance = totalDistance
+                toggleBacktrack()
                 precondition(localization.returning && localization.distanceLeft>40)
             }
         }
@@ -539,8 +549,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 guard let self, self.epoch == token, let data else { return }
                 let altitude = data.relativeAltitude.doubleValue
                 self.currentBaroAlt = altitude
-                let constrained = self.transit || self.nav.isRiding || self.nav.usedVisual || self.nav.stopped
-                self.pressure.ingest(height:altitude,stamp:data.timestamp,z:self.nav.position.z,constrained:constrained)
+                let constrained = self.nav.usedVisual || self.nav.stopped
+                self.pressure.ingest(height:altitude,stamp:data.timestamp,z:self.nav.position.z,constrained:constrained,
+                                     riding:self.transit || self.nav.isRiding)
             }
         }
         if CMMotionActivityManager.isActivityAvailable() {
@@ -620,6 +631,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             fields["coast_exhausted"] = String(nav.coastExhausted)
             fields["gnss_recheck"] = String(nav.reacquiring)
             fields["gnss_sigma"] = currentGNSS.map { f($0.horizontalAccuracy) } ?? "-"
+            fields["baro_motion"] = String(pressure.sustained)
+            fields["baro_uncertain"] = String(pressure.uncertain)
             fields["barometer_m"] = currentBaroAlt.map(f) ?? "-"
             fields["ronin"] = debugState.mlStatus
             fields["tartan"] = debugState.recurrentStatus
@@ -806,6 +819,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         suspendCamera()
+        if returnRequested {
+            retryRequired = true
+            localization.message = "当前无法恢复视觉定位"
+        }
         statusText = "INS · AR unavailable"
         AppLogger.shared.log(error.localizedDescription,level:.warning)
     }
@@ -874,6 +891,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 prefixPath = checkpoint.path + trace.map(rebase.apply)
                 writer?.prefixPath = checkpoint.path
                 writer?.rebase = rebase
+                localization.rebase(rebase.apply)
                 let ref = checkpoint.geoReference ?? geoReference?.rebased(shift:shift,angle:delta)
                 binding.restore(settings.recordGNSS ? ref : nil)
                 geoReference = binding.reference
@@ -1018,7 +1036,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             closeStepInterval()
             blindV = .zero
             modelFusion.reset(calibration:dt.isFinite)
-            pressure = PressureAid()
+            pressure.interrupt(duration:dt)
             stillness = Stillness()
             walkingAlignment.interrupt()
         }
@@ -1091,7 +1109,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                                fixTime:fix?.time ?? 0,fixSigma:fix?.sigma ?? 1,
                                fix:satellite.flatMap { $0.time<=wall.timeIntervalSince1970 ? $0 : nil },learned:trusted,
                                groundSpeed:fix?.speed,footActivity:foot,manualVehicle:transit,forceGap:shift>0.2,sessionYaw:sessionYaw,
-                               vehicleGyro:gyroDevice,vehicleMounted:settings.vehicleMounted)
+                               vehicleGyro:gyroDevice,vehicleMounted:settings.vehicleMounted,
+                               pressureMotion:settings.recordBarometer && pressure.sustained)
         guard elapsed > 0 else { return }
         if settings.recordGNSS {
             let stamp = wall.timeIntervalSince1970
@@ -1124,11 +1143,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             errorTime = time
         }
         let globalPosition = nav.position
+        let course = nav.vehicleCourse ?? heading
         var stepDisp = 0.0
         var hdgChange = 0.0
         if let p = lastPoint {
             stepDisp = length(globalPosition-Vector(p.x,p.y,p.z))
-            hdgChange = (heading-p.heading+540).truncatingRemainder(dividingBy:360)-180
+            hdgChange = (course-p.heading+540).truncatingRemainder(dividingBy:360)-180
         }
         let interval = settings.recordingMode == .time ? time-lastSave >= settings.recordIntervalTime : nav.distance-savedDistance >= settings.recordIntervalSpace
         let save = recoveredDistance > 0 || gap > 0 || lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
@@ -1142,7 +1162,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             source: source,
             x: globalPosition.x, y: globalPosition.y, z: globalPosition.z,
             speed: speedMag,
-            heading: heading,
+            heading: course,
             stepDisplacement: stepDisp,
             headingChange: hdgChange,
             distanceFromStart: distStart,
@@ -1185,7 +1205,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         debugState.mlStatus = modelFusion.shortStatus
         debugState.mlVelocity = modelFusion.shortVelocity
         debugState.selectorStatus = modelFusion.summary(applied:nav.usedLearned)
-        localization.advance(nav.position)
+        if !riding && !returnRequested && !localization.searching { localization.advance(nav.position) }
         totalDistance = nav.distance
         currentSpeed = speedMag
         currentPoint = point
@@ -1196,7 +1216,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         cumulativeError = errorEstimate
         isZUPTActive = nav.stopped
         motionStateStr = riding ? "Transit" : nav.stopped ? "Stationary" : walking ? "Walking" : "Moving"
-        activeEngine = nav.usedLearned ? modelFusion.choice : nav.usedVisual ? "VIO" : step != nil ? "PDR" : fix != nil ? "GNSS + INS" : source.rawValue
+        activeEngine = nav.usedLearned ? L(modelFusion.choice) : nav.usedVisual ? "VIO" : step != nil ? "PDR" : fix != nil ? "GNSS + INS" : source.rawValue
         sensorStatus = !data.magnetic ? "Mag ?" : "ENU"
         navState = nav.stopped ? "ZUPT" : activeEngine
         slamConfidence = confidence
@@ -1257,14 +1277,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private func activitySnapshot(ended: Bool = false) -> NavigationReadout {
         let phase = activityPhase(ended:ended)
         let ready = phase != .starting && phase != .interrupted && phase != .searching && phase != .uncertain
-        let local = ready ? headingFilter.degrees : nil
+        let local = ready ? (nav.isRiding ? nav.vehicleCourse : headingFilter.degrees) : nil
         let heading = local.map { NavigationReadout.normalized($0+(geoReference?.sessionYaw ?? 0)*180 / .pi) }
-        let delta = ready ? localization.target.map { $0-nav.position } : nil
+        let delta = ready && !nav.isRiding && !transit ? localization.target.map { $0-nav.position } : nil
         let leg = NavigationReadout.Leg(delta:delta,localHeading:local)
         let engine = activeEngine == "Pure_IMU" ? "INS" : activeEngine
         return NavigationReadout(phase:phase,started:activityStart,background:backgroundMode,distance:nav.distance,
             speed:ended ? 0 : nav.reportedSpeed,height:nav.position.z,heading:heading,leg:leg,
-            transit:transit || nav.isRiding,source:engine)
+            transit:transit || nav.isRiding,source:engine,heightUncertain:heightUncertain)
     }
 
     func setActivityEnabled(_ enabled: Bool) {
@@ -1355,6 +1375,9 @@ private extension SensorFusionEngine {
             replayMotion(at:t)
         }
         precondition(nav.usedVisual && nav.distance>0.95 && nav.distance<1.01)
+        localization.backtrack([Vector(-4,0,0),nav.position])
+        localization.advance(nav.position)
+        precondition(localization.target==Vector(-4,0,0))
         try! Data("ready".utf8).write(to:URL.documentsDirectory.appendingPathComponent("probe.ready"))
     }
 
@@ -1365,6 +1388,9 @@ private extension SensorFusionEngine {
         replayMotion(at:t)
         for i in 1...20 { replayMotion(at:t+Double(i)/100) }
         precondition(headingFilter.degrees==359 && nav.distance==distance && lastGap>=t)
+        precondition(localization.returning && localization.target==Vector(-4,0,0))
+        toggleBacktrack()
+        precondition(!localization.returning && localization.target==nil)
         stopRecording()
     }
 }

@@ -171,6 +171,7 @@ struct SpatialScene: UIViewRepresentable {
     let path: [Vector]
     let hud: Bool
     var inset = false
+    var destination: Vector? = nil
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     @Environment(\.scenePhase) var phase
 
@@ -183,6 +184,9 @@ struct SpatialScene: UIViewRepresentable {
         private let finish = SCNNode()
         private let halo = SCNNode()
         private let foot = SCNNode()
+        private let waypoint = SCNNode()
+        private var destination: Vector?
+        private var installed: RouteMesh?
         private let tubeMaterial = State.material(.white)
         private let guideMaterial = State.material(UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).withAlphaComponent(0.32))
         private var pending: ([Vector],Bool)?
@@ -237,10 +241,12 @@ struct SpatialScene: UIViewRepresentable {
             layer(SCNSphere(radius:0.023*size),color:.white,on:finish)
             layer(SCNSphere(radius:0.041*size),color:UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).withAlphaComponent(0.27),on:halo)
             layer(SCNTorus(ringRadius:0.041*size,pipeRadius:0.003*size),color:UIColor(red:0.725,green:0.851,blue:0.91,alpha:1),on:foot)
+            layer(SCNTorus(ringRadius:0.044*size,pipeRadius:0.007*size),color:.systemOrange,on:waypoint)
+            waypoint.isHidden = true
             start.isHidden = true
             grid.position.y = -0.09
             foot.position.y = -0.085
-            for node in [grid,guides,tube,start,finish,halo,foot,camera] { scene.rootNode.addChildNode(node) }
+            for node in [grid,guides,tube,start,finish,halo,foot,waypoint,camera] { scene.rootNode.addChildNode(node) }
             camera.camera = SCNCamera()
             camera.camera?.fieldOfView = 42
             camera.camera?.automaticallyAdjustsZRange = true
@@ -269,6 +275,7 @@ struct SpatialScene: UIViewRepresentable {
             generation &+= 1
             pending = nil
             last = nil
+            installed = nil
         }
 
         func setVisible(_ value: Bool) {
@@ -284,7 +291,18 @@ struct SpatialScene: UIViewRepresentable {
             }
         }
 
-        func submit(_ path: [Vector], inset: Bool, foreground: Bool) {
+        private func updateWaypoint() {
+            let point = destination.flatMap { installed?.project($0) }
+            waypoint.isHidden = point == nil
+            if let point { waypoint.simdPosition = point }
+        }
+
+        func submit(_ path: [Vector], inset: Bool, foreground: Bool, goal: Vector?) {
+            if destination != goal {
+                destination = goal
+                updateWaypoint()
+                viewport?.setNeedsDisplay()
+            }
             if foreground != active {
                 active = foreground
                 generation &+= 1
@@ -340,6 +358,8 @@ struct SpatialScene: UIViewRepresentable {
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
             defer { SCNTransaction.commit() }
+            installed = mesh
+            updateWaypoint()
             grid.position.y = mesh.floor
             start.isHidden = !mesh.hasRoute
             start.simdPosition = mesh.start
@@ -399,7 +419,7 @@ struct SpatialScene: UIViewRepresentable {
         let limited = info.isLowPowerModeEnabled || info.thermalState == .fair
         let rate = hot ? 15 : (limited || inset ? 30 : 60)
         if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
-        context.coordinator.submit(path,inset:inset,foreground:phase == .active)
+        context.coordinator.submit(path,inset:inset,foreground:phase == .active,goal:destination)
     }
 
     static func dismantleUIView(_ view: SCNView,coordinator:State) {

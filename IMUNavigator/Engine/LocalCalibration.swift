@@ -67,6 +67,7 @@ nonisolated struct WalkingAlignment {
     private var last = -Double.infinity
     private var recent = [XY]()
     private var lastFit = -Double.infinity
+    private var lastWindow = -Double.infinity
     private(set) var angle = 0.0
     private(set) var confidence = 0.0
 
@@ -106,8 +107,9 @@ nonisolated struct WalkingAlignment {
         let forward = normalize(w.direction)
         let course = chord/distance
         let matched = XY(dot(forward,course),forward.x*course.y-forward.y*course.x)
-        if time-lastFit>4 { recent.removeAll(keepingCapacity:true) }
-        lastFit = time
+        if time-lastWindow>4 { recent.removeAll(keepingCapacity:true) }
+        if time-lastFit>90 { confidence = 0 }
+        lastWindow = time
         recent.append(matched)
         if recent.count>7 { recent.removeFirst() }
         guard recent.count>=3 else { return }
@@ -122,6 +124,7 @@ nonisolated struct WalkingAlignment {
             if count>=score { best = total; score = count }
         }
         guard score>=3, score*3>=recent.count*2 else { confidence *= 0.9; return }
+        lastFit = time
         let fit = atan2(best.y,best.x)
         let innovation = atan2(sin(fit-angle),cos(fit-angle))
         if confidence<0.55 || (abs(innovation)>0.8 && score>=5) { angle = fit }

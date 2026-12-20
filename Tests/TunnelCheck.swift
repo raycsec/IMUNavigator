@@ -42,6 +42,8 @@ import simd
         precondition(length(mount.velocity-Vector(0,10,0))<0.01)
         precondition(length(handheld.position-origin-Vector(100,0,0))<0.01)
         precondition(handheld.vehicleUncertainty>mount.vehicleUncertainty)
+        let angle = mount.vehicleCourse ?? 180
+        precondition(min(angle,360-angle)<0.1 && handheld.vehicleCourse==90)
         for i in 1...(6*hz) {
             let time = Double(10*hz+i+1)*step
             sample(&mount,time,acceleration:Vector(0,-2,0),mounted:true)
@@ -80,7 +82,7 @@ import simd
         sample(&nav,0)
         sample(&nav,0.01,speed:15,stamp:1)
         for i in 2...6000 { sample(&nav,Double(i)/100) }
-        precondition(nav.position == .zero && abs(nav.distance-900)<0.01)
+        precondition(nav.position == .zero && abs(nav.distance-900)<0.01 && nav.vehicleCourse==nil)
         for i in 6001...9000 { sample(&nav,Double(i)/100) }
         precondition(nav.coastExhausted && !nav.stopped && nav.isRiding)
         precondition(nav.position == .zero && abs(nav.distance-900)<0.2)

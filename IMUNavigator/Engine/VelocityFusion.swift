@@ -85,7 +85,7 @@ final class VelocityFusion {
     func summary(applied: Bool) -> String {
         let a = sequenceGate.rmse.map { String(format:"%.2f",$0) } ?? "—"
         let b = shortGate.rmse.map { String(format:"%.2f",$0) } ?? "—"
-        return (applied ? choice : L("旁路"))+" · "+a+" / "+b+" m/s"
+        return (applied ? L(choice) : L("旁路"))+" · "+a+" / "+b+" m/s"
     }
 
     func tick(time: Double, rotation: simd_quatd, force: Vector, gyro: Vector,
