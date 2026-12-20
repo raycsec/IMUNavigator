@@ -1,14 +1,14 @@
 import Foundation
 import simd
 
-enum TrackingSource: String, Codable {
+nonisolated enum TrackingSource: String, Codable {
     case arkitVIO = "VIO"
     case pedometerPDR = "PDR"
     case neuralNR = "NR"
     case imuFallback = "Pure_IMU"
 }
 
-struct SessionMetadata: Codable {
+nonisolated struct SessionMetadata: Codable {
     let startTime: Date
     let recordingMode: String
     let timeInterval: Double
@@ -18,7 +18,7 @@ struct SessionMetadata: Codable {
     let initialBarometerAlt: Double?
 }
 
-struct TrackingSession: Codable, Identifiable {
+nonisolated struct TrackingSession: Codable, Identifiable {
     let id: UUID
     let metadata: SessionMetadata
     var endTime: Date?
@@ -26,7 +26,7 @@ struct TrackingSession: Codable, Identifiable {
     var totalDistance: Double
 }
 
-struct TrackingPoint: Codable, Identifiable {
+nonisolated struct TrackingPoint: Codable, Identifiable {
     let id: Int
     let timestamp: TimeInterval
     let source: TrackingSource
@@ -56,4 +56,4 @@ struct TrackingPoint: Codable, Identifiable {
     let bleDevices: [BLEDevice]?
 }
 
-struct BLEDevice: Codable { let identifier: String; let rssi: Int }
+nonisolated struct BLEDevice: Codable { let identifier: String; let rssi: Int }

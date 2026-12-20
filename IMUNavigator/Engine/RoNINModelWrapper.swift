@@ -24,7 +24,7 @@ class RoNINModelWrapper {
     init() {
         self.modelURL = Bundle.main.url(forResource: "RoNIN_Navigation", withExtension: "mlmodelc")
         // 初始启动时使用前台模式 (GPU/ANE)
-        loadModel(cpuOnly: false)
+        mlQueue.async { self.loadModel(cpuOnly: false) }
     }
     
     func switchToBackgroundMode(_ isBackground: Bool) {
@@ -85,9 +85,12 @@ class RoNINModelWrapper {
                 completion(nil, "Array init failed"); return
             }
             
+            var cursor = 0
             for i in 0..<200 {
                 let tTarget = startTime + (Double(i) / 199.0) * targetDuration
-                if let rIdx = validData.firstIndex(where: { $0.timestamp >= tTarget }) {
+                while cursor+1 < validData.count && validData[cursor].timestamp < tTarget { cursor += 1 }
+                let rIdx = cursor
+                do {
                     let lIdx = max(0, rIdx - 1)
                     let left = validData[lIdx]; let right = validData[rIdx]
                     let weight = (right.timestamp == left.timestamp) ? 0 : (tTarget - left.timestamp) / (right.timestamp - left.timestamp)
@@ -98,21 +101,13 @@ class RoNINModelWrapper {
                     inputArray[[0, 3, i] as [NSNumber]] = NSNumber(value: left.gyro.x + (right.gyro.x - left.gyro.x) * weight)
                     inputArray[[0, 4, i] as [NSNumber]] = NSNumber(value: left.gyro.y + (right.gyro.y - left.gyro.y) * weight)
                     inputArray[[0, 5, i] as [NSNumber]] = NSNumber(value: left.gyro.z + (right.gyro.z - left.gyro.z) * weight)
-                } else {
-                    let last = validData.last!
-                    inputArray[[0, 0, i] as [NSNumber]] = NSNumber(value: last.acc.x)
-                    inputArray[[0, 1, i] as [NSNumber]] = NSNumber(value: last.acc.y)
-                    inputArray[[0, 2, i] as [NSNumber]] = NSNumber(value: last.acc.z)
-                    inputArray[[0, 3, i] as [NSNumber]] = NSNumber(value: last.gyro.x)
-                    inputArray[[0, 4, i] as [NSNumber]] = NSNumber(value: last.gyro.y)
-                    inputArray[[0, 5, i] as [NSNumber]] = NSNumber(value: last.gyro.z)
                 }
             }
             
             do {
                 let featureProvider = try MLDictionaryFeatureProvider(dictionary: [self.inputFeatureName: inputArray])
                 let prediction = try model.prediction(from: featureProvider)
-                guard let outputArray = prediction.featureValue(for: self.outputFeatureName)?.multiArrayValue else {
+                guard let outputArray = prediction.featureValue(for: self.outputFeatureName)?.multiArrayValue, outputArray.count >= 2 else {
                     completion(nil, "Output parse failed"); return
                 }
                 

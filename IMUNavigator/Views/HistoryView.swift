@@ -41,7 +41,7 @@ struct SessionDetailView: View {
         VStack {
             if isLoading { ProgressView("Loading Large Session...") }
             else if let data = session {
-                HStack { Text("Total Dist: \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) raw pts").foregroundColor(.gray) }.padding(.horizontal)
+                HStack { Text("Total Dist: \(String(format: "%.1f", data.totalDistance))m").bold(); Spacer(); Text("\(data.points.count) preview pts").foregroundColor(.gray) }.padding(.horizontal)
                 TrajectoryCanvas(points: renderPoints, bounds: renderBounds, onPointSelected: { pt in selectedPoint = pt }).frame(minHeight: 200, maxHeight: .infinity).background(Color.black.opacity(0.05)).cornerRadius(12).padding(.horizontal)
                 
                 VStack(alignment: .leading) {
@@ -95,8 +95,9 @@ struct SessionDetailView: View {
             if self.currentURL.pathExtension == "json" {
                 if let raw = try? Data(contentsOf: self.currentURL), let decoded = try? JSONDecoder().decode(TrackingSession.self, from: raw) { loadedSession = decoded }
             } else if self.currentURL.pathExtension == "sqlite" {
-                var db: OpaquePointer?; if sqlite3_open(self.currentURL.path, &db) == SQLITE_OK {
-                    var stmt: OpaquePointer?; if sqlite3_prepare_v2(db, "SELECT metadata, points, distance FROM session LIMIT 1;", -1, &stmt, nil) == SQLITE_OK {
+                var db: OpaquePointer?; if sqlite3_open_v2(self.currentURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+                    loadedSession = SessionWriter.read(db)
+                    var stmt: OpaquePointer?; if loadedSession == nil && sqlite3_prepare_v2(db, "SELECT metadata, points, distance FROM session LIMIT 1;", -1, &stmt, nil) == SQLITE_OK {
                         if sqlite3_step(stmt) == SQLITE_ROW {
                             let metaString = String(cString: sqlite3_column_text(stmt, 0))
                             let meta = (try? JSONDecoder().decode(SessionMetadata.self, from: Data(metaString.utf8))) ?? SessionMetadata(startTime: Date(), recordingMode: "Unknown", timeInterval: 0, spaceInterval: 0, initialLatitude: nil, initialLongitude: nil, initialBarometerAlt: nil)
