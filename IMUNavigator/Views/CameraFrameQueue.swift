@@ -22,8 +22,8 @@ nonisolated final class CameraFrameQueue: @unchecked Sendable {
     private var generation: UInt64 = 0
     private let layer: CAMetalLayer
     private let device: MTLDevice
-    private lazy var commands = device.makeCommandQueue()
-    private lazy var context = CIContext(mtlDevice:device,options:[.cacheIntermediates:false])
+    private var commands: MTLCommandQueue?
+    private var context: CIContext?
     private let rgb = CGColorSpaceCreateDeviceRGB()
 
     init(layer: CAMetalLayer, device: MTLDevice) {
@@ -65,7 +65,10 @@ nonisolated final class CameraFrameQueue: @unchecked Sendable {
     private func encode(_ packet: CameraPacket, id: UInt64) {
         var sent = false
         defer { if !sent { schedule() } }
-        guard valid(id),let command = commands?.makeCommandBuffer() else { return }
+        guard valid(id) else { return }
+        if commands == nil { commands = device.makeCommandQueue() }
+        if context == nil { context = CIContext(mtlDevice:device,options:[.cacheIntermediates:false]) }
+        guard let context, let command = commands?.makeCommandBuffer() else { return }
         let overlay = packet.projection?.render()
         let image = CIImage(cvPixelBuffer:packet.pixels).oriented(packet.orientation)
         guard valid(id),let drawable = layer.nextDrawable(),valid(id) else { return }

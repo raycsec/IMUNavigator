@@ -3,7 +3,7 @@ import SceneKit
 import QuartzCore
 import os
 
-nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, ObservableObject, @unchecked Sendable {
+nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
     struct Reading: Sendable {
         let fps: Int
         let triangles: Int
@@ -43,13 +43,16 @@ struct OrbitPanel: View {
     let hud: Bool
     var destination: Vector? = nil
     var memory: CloudSnapshot? = nil
-    @StateObject private var meter = OrbitMeter()
+    @State private var meter: OrbitMeter?
 
     var body: some View {
         VStack(spacing:0) {
             SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:hud ? meter : nil)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-            if hud { OrbitReadings(meter:meter).layoutPriority(1) }
+            if hud, let meter { OrbitReadings(meter:meter).layoutPriority(1) }
+        }
+        .onChange(of:hud,initial:true) { _,enabled in
+            meter = enabled ? OrbitMeter() : nil
         }
     }
 }
