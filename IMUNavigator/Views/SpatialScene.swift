@@ -184,7 +184,7 @@ struct SpatialScene: UIViewRepresentable {
         private let halo = SCNNode()
         private let foot = SCNNode()
         private let tubeMaterial = State.material(.white)
-        private let guideMaterial = State.material(UIColor.systemMint.withAlphaComponent(0.32))
+        private let guideMaterial = State.material(UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).withAlphaComponent(0.32))
         private var pending: ([Vector],Bool)?
         private var last: ([Vector],Bool)?
         private let meshQueue = DispatchQueue(label:"com.raysec.orbit.mesh",qos:.userInitiated)
@@ -221,7 +221,7 @@ struct SpatialScene: UIViewRepresentable {
             }
             let edge = SCNGeometryElement(indices:lines.indices.map { Int32($0) },primitiveType:.line)
             let geometry = SCNGeometry(sources:[SCNGeometrySource(vertices:lines)],elements:[edge])
-            layer(geometry,color:UIColor.systemTeal.withAlphaComponent(major ? 0.44 : 0.15),on:node)
+            layer(geometry,color:UIColor(red:0.52,green:0.66,blue:0.77,alpha:1).withAlphaComponent(major ? 0.44 : 0.15),on:node)
             return node
         }
 
@@ -235,8 +235,8 @@ struct SpatialScene: UIViewRepresentable {
             grid.addChildNode(gridLayer(major:true))
             layer(SCNSphere(radius:0.02*size),color:.systemOrange,on:start)
             layer(SCNSphere(radius:0.023*size),color:.white,on:finish)
-            layer(SCNSphere(radius:0.041*size),color:UIColor.systemMint.withAlphaComponent(0.27),on:halo)
-            layer(SCNTorus(ringRadius:0.041*size,pipeRadius:0.003*size),color:.systemMint,on:foot)
+            layer(SCNSphere(radius:0.041*size),color:UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).withAlphaComponent(0.27),on:halo)
+            layer(SCNTorus(ringRadius:0.041*size,pipeRadius:0.003*size),color:UIColor(red:0.725,green:0.851,blue:0.91,alpha:1),on:foot)
             start.isHidden = true
             grid.position.y = -0.09
             foot.position.y = -0.085
@@ -250,7 +250,7 @@ struct SpatialScene: UIViewRepresentable {
             view.allowsCameraControl = true
             view.defaultCameraController.target = SCNVector3Zero
             view.defaultCameraController.interactionMode = .orbitTurntable
-            view.accessibilityLabel = "三维轨迹，橙色起点，白色当前位置"
+            view.accessibilityLabel = L("三维轨迹，橙色起点，白色当前位置")
         }
 
         func fit(_ size: CGSize) {

@@ -26,10 +26,10 @@ private struct SpatialLabContent: View, Equatable {
                     SpatialPreview(engine:engine,yaw:yaw,draft:draft,mirrorX:mirrorX,mirrorY:mirrorY)
                     InstrumentCard(title:"航向校正",icon:"location.north.line") {
                         Toggle(isOn:$automatic) {
-                            Label("自动校正步行航向",systemImage:"scope")
+                            Label("步行航向自动校正",systemImage:"scope")
                         }
                         TimelineView(.periodic(from:.now,by:0.25)) { _ in
-                            LabeledContent("视觉坐标系对齐角",value:String(format:"%.1f°",engine.autoAlignValueDisplay))
+                            LabeledContent("视觉对齐角",value:String(format:"%.1f°",engine.autoAlignValueDisplay))
                                 .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                         }
                         Divider()
@@ -47,7 +47,7 @@ private struct SpatialLabContent: View, Equatable {
                     }.buttonStyle(.glass)
                 }.padding()
             }
-            .background(InspectorBackground()).tint(.mint)
+            .background(InspectorBackground()).tint(Color.rayAccent)
             .navigationTitle("空间对齐").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.confirmationAction) {
@@ -77,8 +77,8 @@ private struct SpatialPreview: View {
     var body: some View {
         VStack(spacing:10) {
             HStack(spacing:14) {
-                Label("视觉轨迹",systemImage:"camera").foregroundStyle(.mint)
-                Label("惯性预览",systemImage:"waveform.path").foregroundStyle(.orange)
+                Label("视觉轨迹",systemImage:"camera").foregroundStyle(Color.rayAccent)
+                Label("惯性预览",systemImage:"waveform.path").foregroundStyle(Color(red:0.92,green:0.74,blue:0.55))
                 Spacer()
                 Button {
                     pan = .zero
@@ -91,8 +91,7 @@ private struct SpatialPreview: View {
                 let visual = engine.windowAR
                 let inertial = engine.windowBlind
                 if visual.isEmpty && inertial.isEmpty {
-                    ContentUnavailableView("等待采集",systemImage:"rotate.right",
-                                           description:Text("开启视觉融合记录后可比较最近 5 秒的轨迹。"))
+                    ContentUnavailableView("等待视觉融合数据",systemImage:"rotate.right")
                 } else {
                     let offset = CGSize(width:pan.width+drag.width,height:pan.height+drag.height)
                     let rotation = (draft.value ?? yaw)+engine.autoAlignValueDisplay
@@ -101,10 +100,10 @@ private struct SpatialPreview: View {
                 }
             }
             .frame(height:220).frame(maxWidth:.infinity)
-            .background(.black.opacity(0.26),in:.rect(cornerRadius:18))
+            .background(Color.rayInset,in:.rect(cornerRadius:18))
             .clipShape(.rect(cornerRadius:18)).contentShape(Rectangle())
             .gesture(manipulation)
-        }.padding(14).background(.thinMaterial,in:.rect(cornerRadius:24))
+        }.padding(14).background(Color.rayCard,in:.rect(cornerRadius:24))
     }
 
     private func clamp(_ value:CGFloat) -> CGFloat { min(30,max(0.1,value)) }
@@ -150,8 +149,8 @@ private struct SpatialCanvasView: View {
             context.translateBy(x:size.width/2+pan.width,y:size.height/2+pan.height)
             context.scaleBy(x:scale,y:scale)
             context.translateBy(x:-bounds.midX,y:-bounds.midY)
-            context.stroke(arPath,with:.color(.mint),lineWidth:3/scale)
-            context.stroke(imuPath,with:.color(.orange),lineWidth:2/scale)
+            context.stroke(arPath,with:.color(Color.rayAccent),lineWidth:3/scale)
+            context.stroke(imuPath,with:.color(Color(red:0.92,green:0.74,blue:0.55)),lineWidth:2/scale)
         }
     }
 

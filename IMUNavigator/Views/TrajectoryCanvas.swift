@@ -99,6 +99,7 @@ struct TrajectoryCanvas: View {
     var previous: [Vector] = []
     var heading: Double? = nil
     var northAngle = 0.0
+    var destination: Vector? = nil
     @AppStorage("autoRotateCanvas") private var followHeading = true
     @StateObject private var preparation = PlotPreparation()
     @State private var manual: PlotTransform?
@@ -108,10 +109,10 @@ struct TrajectoryCanvas: View {
     @GestureState private var rotation: Angle = .zero
 
     private static let colors: [Color] = [
-        Color(red:0.29,green:0.59,blue:1),
-        Color(red:0.16,green:0.93,blue:0.86),
-        Color(red:0.84,green:0.94,blue:0.56),
-        Color(red:1,green:0.62,blue:0.29)
+        Color(red:0.39,green:0.58,blue:0.83),
+        Color.rayAccent,
+        Color(red:0.87,green:0.88,blue:0.79),
+        Color.rayWarm
     ]
     private static let palette = (0..<24).map { i -> Color in
         let fraction = Double(i)*3/23
@@ -208,7 +209,7 @@ struct TrajectoryCanvas: View {
                 HStack(spacing:7) {
                     Image(systemName:"location.north.fill").rotationEffect(.radians(t.angle-northAngle))
                         .foregroundStyle(.orange)
-                    Text(manual != nil ? "自由视角" : followHeading ? "航向向上" : "北向上")
+                    Text(L(manual != nil ? "自由视角" : followHeading ? "航向向上" : "北向上"))
                 }.frame(minHeight:30)
             }.buttonStyle(.glass).accessibilityLabel("切换航向跟随与北向上")
             Spacer()
@@ -235,10 +236,10 @@ struct TrajectoryCanvas: View {
                 }.frame(width:m*t.scale+2,height:7)
             }
             Spacer(minLength:4)
-            Text("低 \(low,specifier:"%.1f")")
+            Text(LF("低 %.1f",low))
             LinearGradient(colors:Self.colors,startPoint:.leading,endPoint:.trailing)
                 .frame(minWidth:24,maxWidth:76).frame(height:6).clipShape(Capsule())
-            Text("高 \(high,specifier:"%.1f") m")
+            Text(LF("高 %.1f m",high))
         }.font(.caption.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
             .padding(.horizontal,12)
     }
@@ -246,6 +247,7 @@ struct TrajectoryCanvas: View {
     private func plot(_ t:PlotTransform,size:XY,geometry:PlotGeometry?) -> some View {
         let palette = Self.palette
         let selected = self.selected
+        let target = destination.map { XY($0.x,$0.y) }
         let headingAngle = t.angle+bearing * .pi/180
         return Canvas(rendersAsynchronously:true) { ctx,canvas in
             func project(_ xy:XY) -> CGPoint {
@@ -289,6 +291,9 @@ struct TrajectoryCanvas: View {
                 pin.rotate(by:.radians(headingAngle))
                 pin.draw(arrow,at:.zero)
             }
+            if let target,let pin = ctx.resolveSymbol(id:3) {
+                ctx.draw(pin,at:project(target))
+            }
             if let selected,let marker = ctx.resolveSymbol(id:2) {
                 ctx.draw(marker,at:project(selected))
             }
@@ -296,9 +301,11 @@ struct TrajectoryCanvas: View {
             Image(systemName:"flag.circle.fill").symbolRenderingMode(.palette)
                 .foregroundStyle(.black,.white).font(.title2).accessibilityLabel("起点").tag(0)
             Image(systemName:"location.north.circle.fill").symbolRenderingMode(.palette)
-                .foregroundStyle(.black,.mint).font(.title).accessibilityLabel("当前航向").tag(1)
+                .foregroundStyle(.black,Color.rayAccent).font(.title).accessibilityLabel("当前航向").tag(1)
             Image(systemName:"scope").font(.title).foregroundStyle(.yellow)
                 .accessibilityLabel("选中的轨迹点").tag(2)
+            Image(systemName:"scope").font(.title2.bold()).foregroundStyle(Color.rayWarm)
+                .accessibilityLabel("回溯目标").tag(3)
         }
         .accessibilityLabel("平面轨迹")
     }

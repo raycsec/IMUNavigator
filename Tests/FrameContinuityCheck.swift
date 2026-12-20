@@ -78,6 +78,93 @@ import simd
         precondition(!bridge.ready)
     }
 
+    static func checkRotationTiming() {
+        let x = Vector(1,0,0)
+        func run(offset: Double, constant: Bool = false) -> FrameContinuity {
+            var bridge = FrameContinuity()
+            bridge.begin(at:0,reset:true)
+            func roll(_ t: Double) -> simd_quatd {
+                simd_quatd(angle:1.1+(constant ? 0 : 0.08*sin(8.1*t)),axis:x)
+            }
+            func yaw(_ t: Double) -> Double { constant ? 1.2*t : 0.22*sin(6.3*t) }
+            for i in 0...2_000 {
+                let t = Double(i)/200
+                let rate = constant ? 1.2 : 1.386*cos(6.3*t)
+                let pitch = constant ? 0.0 : 0.648*cos(8.1*t)
+                let gyro = roll(t).inverse.act(up)*rate+x*pitch
+                bridge.push(time:t,attitude:turn(yaw(t)-Double.pi/2)*roll(t),gyro:gyro)
+                if i%4 != 0 { continue }
+                let exposure = t+offset
+                let noise = i%508 == 0 && i>0 ? 0.8 : 0.0003*sin(79*t)
+                let q = turn(yaw(exposure)-0.24+noise)*roll(exposure)
+                let basis = simd_double3x3(q)
+                let previous = bridge.timeOffset
+                bridge.fit(time:t,x: -basis[1],y:basis[0],z:basis[2])
+                precondition(abs(bridge.timeOffset-previous)<0.00601)
+                precondition(abs(bridge.timeOffset)<=0.024 && (0...1).contains(bridge.timeConfidence))
+            }
+            return bridge
+        }
+        for offset in [-0.014,0.016,0] {
+            var bridge = run(offset:offset)
+            precondition(bridge.ready && bridge.timeConfidence>0.45)
+            precondition(abs(bridge.timeOffset-offset)<0.0015)
+            precondition(abs(bridge.yawResidual ?? 1)<0.006)
+            var suspended = bridge
+            for i in 1...80 {
+                pose(&suspended,t:10+Double(i)/200,yaw:0)
+            }
+            precondition(suspended.timeOffset==0 && suspended.timeConfidence==0)
+            bridge.gap()
+            precondition(bridge.timeOffset==0 && bridge.timeConfidence==0 && bridge.yawResidual==nil)
+        }
+        let uniform = run(offset:0.012,constant:true)
+        precondition(uniform.ready && uniform.timeOffset==0 && uniform.timeConfidence==0)
+        let outside = run(offset:0.04)
+        precondition(outside.timeOffset==0 && outside.timeConfidence==0)
+    }
+
+    static func checkTunnel() {
+        var bridge = FrameContinuity()
+        bridge.begin(at:0,reset:true)
+        pose(&bridge,t:0,yaw:0)
+        let wrong = simd_double3x3(tilt)
+        precondition(!bridge.fit(time:0,x:wrong[0],y:wrong[1],z:wrong[2]))
+        for i in 1...12 {
+            let t = Double(i)/50
+            pose(&bridge,t:t,yaw:0)
+            image(&bridge,t:t,yaw:0,frame:0.35)
+        }
+        precondition(bridge.ready)
+        pose(&bridge,t:0.26,yaw:0)
+        precondition(!image(&bridge,t:0.26,yaw:0,frame:2.5) && bridge.ready)
+        checkAngle(bridge.angle,0)
+        pose(&bridge,t:0.28,yaw:0)
+        precondition(image(&bridge,t:0.28,yaw:0,frame:0.35))
+        bridge.gap()
+        bridge.begin(at:14,reset:false)
+        var corrected = false
+        for i in 0...12 {
+            let t = 14+Double(i)/50
+            pose(&bridge,t:t,yaw:1.25,offset:0.84)
+            image(&bridge,t:t,yaw:1.25,frame:0.35)
+            corrected = corrected || bridge.didRestoreHeading
+        }
+        precondition(bridge.ready && corrected)
+        checkAngle(bridge.angle,-0.84)
+        checkAngle(bridge.cameraYaw,0.35)
+        bridge.gap()
+        bridge.begin(at:31,reset:true)
+        for i in 0...12 {
+            let t = 31+Double(i)/50
+            pose(&bridge,t:t,yaw:1.25+Double.pi,offset:0.84)
+            image(&bridge,t:t,yaw:1.25+Double.pi,frame: -0.37)
+        }
+        precondition(bridge.ready)
+        checkAngle(bridge.angle,-0.84)
+        checkAngle(bridge.cameraYaw,-0.37)
+    }
+
     static func checkDropouts() {
         var bridge = FrameContinuity()
         bridge.begin(at:0,reset:true)
@@ -195,9 +282,11 @@ import simd
         checkRotationAndResume()
         checkConfidence()
         checkDropouts()
+        checkRotationTiming()
+        checkTunnel()
         checkBiasAndCompass()
         checkMap()
         checkSatellite()
-        print("PASS session frames, gyro discontinuity, AR resume, pinned map, overlay and GPS axes")
+        print("PASS gyro time offsets, degenerate motion, garage recovery, AR resume, pinned map and GPS axes")
     }
 }

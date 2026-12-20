@@ -128,7 +128,7 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
         pass.colorAttachments[0].texture = job.drawable.texture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(red:0.02,green:0.065,blue:0.09,alpha:1)
+        pass.colorAttachments[0].clearColor = MTLClearColor(red:0.058,green:0.078,blue:0.106,alpha:1)
         pass.depthAttachment.texture = job.zBuffer
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.storeAction = .dontCare

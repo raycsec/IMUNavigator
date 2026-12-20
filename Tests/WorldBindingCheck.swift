@@ -23,6 +23,7 @@ import simd
     }
 
     static func main() throws {
+        verifyTranslationRecovery()
         var stationary = WorldBinding()
         for _ in 0..<12 { stationary.observe(fix(0,east:0),point:.zero,now:epoch) }
         stationary.observe(fix(1,east:0),point:.zero,now:epoch+3)
@@ -87,5 +88,41 @@ import simd
             precondition(error(polar,Vector(42,5,0),fix(9,east:42,north:5,lat:lat,lon:-170))<0.06)
         }
         print("PASS ENU binding · freshness, multipath, yaw, dateline, high latitude, tunnel and translated map")
+    }
+
+    static func verifyTranslationRecovery() {
+        var binding = WorldBinding()
+        func feed(_ t: Int, drift: Double, outlier: Double = 0) {
+            let x = 6*Double(t)
+            let observation = fix(Double(t),east:x+outlier,lon:179.99995)
+            let local = Vector(0,-x+drift,0)
+            binding.observe(observation,point:local,now:observation.time)
+        }
+        for t in 0...8 { feed(t,drift:0) }
+        guard let initial = binding.reference, initial.aligned else { fatalError("initial alignment") }
+        feed(30,drift:26,outlier:120)
+        for t in 31...34 { feed(t,drift:26) }
+        precondition(binding.reference==initial)
+        var previous = initial
+        for t in 35...52 {
+            let jump = t==38
+            feed(t,drift:26,outlier:jump ? 80 : 0)
+            guard let current = binding.reference else { fatalError("lost reference") }
+            let p = Vector(0,-6*Double(t)+26,0)
+            let expected = fix(Double(t),east:6*Double(t),lon:179.99995)
+            let change = error(previous,p,expected)-error(current,p,expected)
+            precondition(change>=(-0.01) && change<2.02)
+            if jump { precondition(current==previous) }
+            precondition(abs(current.sessionYaw-initial.sessionYaw)<0.001)
+            previous = current
+        }
+        precondition(error(previous,Vector(0,-286,0),fix(52,east:312,lon:179.99995))<0.1)
+        binding.restore(initial)
+        for t in 60...72 {
+            let stationary = fix(Double(t),east:90,lon:179.99995)
+            binding.observe(stationary,point:.zero,now:stationary.time)
+        }
+        precondition(binding.reference==initial)
+        print("PASS bounded translation recovery after tunnel and isolated multipath rejection")
     }
 }

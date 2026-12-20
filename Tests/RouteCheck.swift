@@ -19,6 +19,15 @@ import simd
         route.begin([.zero,Vector(2,0,3),Vector(2,0,0)])
         route.advance(to:Vector(2,0,0))
         precondition(route.target == Vector(2,0,3))
+        let aisle = (0...100).map { Vector(Double($0)/10,0,0) }
+        route.begin(aisle)
+        route.advance(to:Vector(10,0,0))
+        precondition(abs(route.distanceLeft-10)<0.001 && (route.target?.x ?? 10)<7.5)
+        route.advance(to:Vector(8,0,0))
+        precondition(abs(route.distanceLeft-8)<0.001)
+        route.begin([.zero,Vector(0,0,3),Vector(1,0,3)])
+        route.advance(to:.zero)
+        precondition(route.target==Vector(1,0,3))
         var lock = RouteLock()
         func align(_ t: Double, _ name: String?, normal: Bool=true) -> Vector? {
             lock.resolve(expected:"end",observed:name,time:t,launched:1,normal:normal,

@@ -1,0 +1,6 @@
+"NSBluetoothAlwaysUsageDescription" = "记录附近的蓝牙信标。";
+"NSCameraUsageDescription" = "用相机定位和识别回溯终点。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "在前后台使用定位校正轨迹。";
+"NSLocationWhenInUseUsageDescription" = "用卫星位置和速度校正轨迹。";
+"NSMotionUsageDescription" = "用运动传感器和步数推算轨迹。";
+"NSPhotoLibraryAddUsageDescription" = "将赞赏码保存到相册。";

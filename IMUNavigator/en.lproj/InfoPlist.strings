@@ -1,0 +1,6 @@
+"NSBluetoothAlwaysUsageDescription" = "Record nearby Bluetooth beacons.";
+"NSCameraUsageDescription" = "Use the camera for positioning and recognizing saved endpoints.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Correct the track using location in the foreground and background.";
+"NSLocationWhenInUseUsageDescription" = "Correct the track using satellite position and speed.";
+"NSMotionUsageDescription" = "Estimate movement using motion sensors and steps.";
+"NSPhotoLibraryAddUsageDescription" = "Save the support QR code to Photos.";

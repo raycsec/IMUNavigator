@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
 jobs:
   ios:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 38
     outputs:
       version: ${{ steps.package.outputs.version }}
     steps:
@@ -28,6 +28,11 @@ jobs:
         run: |
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
           /tmp/replay
+          python3 Tools/check_locales.py
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/TunnelCheck.swift -o /tmp/tunnels
+          /tmp/tunnels
+          swiftc -Onone -g IMUNavigator/Engine/LocalCalibration.swift Tests/LocalCalibrationCheck.swift -o /tmp/calibration
+          /tmp/calibration
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Handoff.swift -o /tmp/handoff
           /tmp/handoff
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift Tests/WorldBindingCheck.swift -o /tmp/world
@@ -45,7 +50,7 @@ jobs:
           /tmp/presentation
           swiftc -Onone IMUNavigator/Views/RouteMesh.swift Tests/RouteMeshCheck.swift -o /tmp/mesh
           /tmp/mesh
-          swiftc -Onone IMUNavigator/Shared/NavigationReadout.swift Tests/ActivityCheck.swift -o /tmp/live
+          swiftc -Onone IMUNavigator/Shared/NavigationReadout.swift IMUNavigator/Shared/Localization.swift Tests/ActivityCheck.swift -o /tmp/live
           /tmp/live
       - name: Route and archive
         timeout-minutes: 5
@@ -58,16 +63,16 @@ jobs:
       - name: Model and diagnostics
         timeout-minutes: 5
         run: |
-          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift IMUNavigator/Engine/VelocityFusion.swift IMUNavigator/Engine/ObservationPolicy.swift Tests/Model.swift -o /tmp/model
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift IMUNavigator/Engine/VelocityFusion.swift IMUNavigator/Engine/ObservationPolicy.swift IMUNavigator/Shared/Localization.swift Tests/Model.swift -o /tmp/model
           /tmp/model
-          swiftc -Onone -g IMUNavigator/Engine/Diagnostics.swift Tests/DiagnosticsCheck.swift -o /tmp/diagnostics
+          swiftc -Onone -g IMUNavigator/Engine/Diagnostics.swift IMUNavigator/Shared/Localization.swift Tests/DiagnosticsCheck.swift -o /tmp/diagnostics
           /tmp/diagnostics
       - name: Device
         run: |
           set -o pipefail
           xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Release -sdk iphoneos SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
       - name: Simulator
-        timeout-minutes: 14
+        timeout-minutes: 18
         run: |
           id="$SIMULATOR_ID"
           xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Debug -sdk iphonesimulator ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
@@ -77,7 +82,7 @@ jobs:
           symbols=$(python3 Tools/symbols.py)
           echo "Checking SF Symbols: $symbols"
           export SIMCTL_CHILD_RAYSEC_SYMBOLS="$symbols"
-          pid=$(xcrun simctl launch "$id" com.raysec.IMUNavigator --preview-route | awk '{print $NF}')
+          pid=$(xcrun simctl launch "$id" com.raysec.IMUNavigator --preview-route -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | awk '{print $NF}')
           sleep 10
           kill -0 "$pid"
           report="$(xcrun simctl get_app_container "$id" com.raysec.IMUNavigator data)/Documents/symbol-audit.txt"
@@ -94,9 +99,17 @@ jobs:
           done
           /tmp/verify-scene startup.png
           dir=$(dirname "$report")
-          for scene in 2d settings history activity depth; do
-            args=("--preview-$scene")
-            if [[ "$scene" == 2d || "$scene" == depth ]]; then args+=(--preview-route); fi
+          for scene in 2d settings history activity depth return settings-en history-en return-en activity-en; do
+            kind=${scene%-en}
+            args=("--preview-$kind")
+            if [[ "$kind" == 2d || "$kind" == depth || "$kind" == return ]]; then args+=(--preview-route); fi
+            if [[ "$scene" == *-en ]]; then
+              args+=(-AppleLanguages '(en)' -AppleLocale en_US)
+              export SIMCTL_CHILD_RAYSEC_LANGUAGE=en
+            else
+              args+=(-AppleLanguages '(zh-Hans)' -AppleLocale zh_CN)
+              export SIMCTL_CHILD_RAYSEC_LANGUAGE=zh
+            fi
             rm -f "$dir/depth.ready" "$dir/depth.error"
             pid=$(xcrun simctl launch --terminate-running-process "$id" com.raysec.IMUNavigator "${args[@]}" | awk '{print $NF}')
             sleep 5
@@ -112,6 +125,8 @@ jobs:
             kill -0 "$pid"
             xcrun simctl io "$id" screenshot "$scene.png"
           done
+          unset SIMCTL_CHILD_RAYSEC_LANGUAGE
+          echo "PASS Chinese and English app launches"
           bash Tools/simulator_handoff.sh "$id"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -124,6 +139,11 @@ jobs:
             history.png
             activity.png
             depth.png
+            return.png
+            settings-en.png
+            history-en.png
+            return-en.png
+            activity-en.png
       - name: Slider interaction under sensor load
         timeout-minutes: 8
         run: bash Tools/ui_test.sh "$SIMULATOR_ID"
@@ -167,7 +187,7 @@ jobs:
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
 
           无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
-          新版导航、轨迹与设置，新增高置信深度场景、方向接续和旋转重定位验证。
+          简体中文 / English。支持原路回溯、终点重定位、相机与 IMU 动态校准和限时失锁推算。
           自动测试包含回放、Core ML、归档、设备编译和模拟器启动。实际性能依赖传感器与后台权限。
 
           Commit ${GITHUB_SHA}

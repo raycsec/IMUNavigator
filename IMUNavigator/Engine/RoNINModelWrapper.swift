@@ -127,21 +127,21 @@ nonisolated final class VelocityRunner {
     func run(_ values: [Float], background: Bool, started: TimeInterval) -> (MLMultiArray?, String) {
         let requested: MLComputeUnits = background || backgroundLock.withLock({ inBackground }) ? .cpuOnly : environment.policy()
         if requested != policy { reset(); policy = requested }
-        guard !environment.hot() else { return (nil,"温控暂停") }
-        guard started>=retryAfter else { return (nil,"等待重试") }
+        guard !environment.hot() else { return (nil,L("温控暂停")) }
+        guard started>=retryAfter else { return (nil,L("等待重试")) }
         var units = cpuFallback ? MLComputeUnits.cpuOnly : requested
         while true {
             do {
                 let result = try predict(values,units:units)
                 let ms = (ProcessInfo.processInfo.systemUptime-started)*1000
-                let name = cpuFallback ? "CPU 回退" : units == .cpuOnly ? "CPU" : units == .all ? "Auto" : "ANE + CPU"
+                let name = cpuFallback ? L("CPU 回退") : units == .cpuOnly ? "CPU" : units == .all ? "Auto" : "ANE + CPU"
                 return (result,name+String(format:" · %.2f ms",ms))
             } catch {
                 model = nil
                 tensor = nil
                 if units == .cpuOnly {
                     retryAfter = ProcessInfo.processInfo.systemUptime+5
-                    return (nil,"推理失败 · 惯导接管")
+                    return (nil,L("推理失败 · 惯导接管"))
                 }
                 units = .cpuOnly
                 cpuFallback = true
@@ -183,12 +183,12 @@ nonisolated final class RoNINModelWrapper: @unchecked Sendable {
         queue.async {
             let start = ProcessInfo.processInfo.systemUptime
             guard MLBufferData.resample(self.buffer,end:currentTime,count:200,into:&self.features) else {
-                completion(nil,"等待连续窗口"); return
+                completion(nil,L("等待连续窗口")); return
             }
             let (output,status) = self.runner.run(self.features,background:false,started:start)
             guard let y = output else { completion(nil,status); return }
             let v = simd_double2(y[0].doubleValue,y[1].doubleValue)
-            guard length(v).isFinite,length(v)<12 else { completion(nil,"异常速度"); return }
+            guard length(v).isFinite,length(v)<12 else { completion(nil,L("异常速度")); return }
             completion(v,status)
         }
     }

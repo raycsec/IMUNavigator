@@ -18,7 +18,7 @@ private enum Display: Int, Hashable {
     static var initial: Self {
         #if DEBUG && targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("--preview-2d") { return .plane }
+        if args.contains("--preview-2d") || args.contains("--preview-return") { return .plane }
         if args.contains("--preview-route") && !args.contains("--preview-depth") { return .orbit }
         #endif
         return .camera
@@ -58,10 +58,7 @@ private struct NavigationWorkspace: View, Equatable {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors:[Color(red:0.035,green:0.11,blue:0.145),Color(red:0.016,green:0.065,blue:0.092)],
-                           startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
-            RadialGradient(colors:[.teal.opacity(0.14),.clear],center:.trailing,startRadius:4,endRadius:420)
-                .ignoresSafeArea().allowsHitTesting(false)
+            Color.rayBackground.ignoresSafeArea()
             if visible {
                 if vertical == .compact {
                     HStack(spacing:16) {
@@ -85,13 +82,16 @@ private struct NavigationWorkspace: View, Equatable {
                 }
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.white).tint(Color.rayAccent)
         .onChange(of:visible && !showDetails && !calibrate,initial:true) { _,active in
             engine.displayDashboard(active)
         }
         .onDisappear { engine.displayDashboard(false) }
         .onChange(of:showMap) { _,ok in if !ok && display == .map { display = .plane } }
-        .onChange(of:camera) { _,on in if !on { expandDepth = false } }
+        .onChange(of:camera) { _,on in
+            if !on { expandDepth = false }
+            else if engine.waitingForEndpoint { display = .camera }
+        }
         .onChange(of:display) { _,_ in expandDepth = false }
         .sheet(isPresented:$showDetails) {
             NavigationStack {
@@ -106,13 +106,16 @@ private struct NavigationWorkspace: View, Equatable {
         }
         .alert("无法开始记录",isPresented:$sensorAlert) {
             Button("知道了",role:.cancel) {}
-        } message: { Text("当前设备没有可用的运动数据。请检查运动与健身权限。") }
+        } message: { Text("请检查运动权限。") }
     }
 
     private var header: some View {
         HStack(spacing:9) {
             SignalStatus(engine:engine)
             Spacer(minLength:0)
+            if recording && hasPath && !vehicle && engine.motionStateStr != "Transit" {
+                ReturnControl(engine:engine,map:engine.localization)
+            }
             Button { showDetails = true } label: {
                 Image(systemName:"waveform.path").frame(width:24,height:32)
             }.buttonStyle(.glass).accessibilityLabel("传感器、模型与曲线")
@@ -151,10 +154,10 @@ private struct NavigationWorkspace: View, Equatable {
                     else { engine.startRecording() }
                 }
             } label: {
-                Label(recording ? "停止" : "开始",systemImage:recording ? "stop.fill" : "record.circle")
+                Label(L(recording ? "停止" : "开始"),systemImage:recording ? "stop.fill" : "record.circle")
                     .font(.headline).lineLimit(1).minimumScaleFactor(0.8).frame(minWidth:78,minHeight:36)
-            }.buttonStyle(.glassProminent).tint(recording ? .red : .mint)
-                .foregroundStyle(recording ? Color.white : Color.black)
+            }.buttonStyle(.glassProminent).tint(recording ? Color.red : Color.rayButton)
+                .foregroundStyle(recording ? Color.white : Color.rayAccent)
         }
     }
 }
@@ -164,6 +167,7 @@ private struct SignalStatus: View {
     @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
     private var label: String {
         if engine.isRecording {
+            if engine.localization.returning && !engine.positionUnreliable { return "原路回溯" }
             if engine.transit || engine.motionStateStr == "Transit" { return "乘车" }
             if engine.isZUPTActive { return "静止" }
             return engine.cameraActive ? "融合导航" : "惯性导航"
@@ -176,12 +180,12 @@ private struct SignalStatus: View {
         let _ = engine.presentation.signal
         HStack(spacing:9) {
             Image(systemName:engine.isRecording ? "record.circle.fill" : "location.fill")
-                .foregroundStyle(.mint)
-            Text(label).font(.subheadline.bold())
+                .foregroundStyle(Color.rayAccent)
+            Text(L(label)).font(.subheadline.bold())
             let hz = engine.debugState.imuFPS
             if hz>0 {
                 Text("\(Int(hz.rounded())) Hz").font(.caption.bold()).monospacedDigit()
-                    .foregroundStyle(hz>=30 ? Color.mint : .orange)
+                    .foregroundStyle(hz>=30 ? Color.rayAccent : .orange)
             }
         }.lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,15).frame(height:43).glassEffect()
     }
@@ -189,13 +193,13 @@ private struct SignalStatus: View {
 
 private struct Readings: View {
     let engine: SensorFusionEngine
-    private func value(_ title: String,_ reading: Double,_ unit: String) -> some View {
+    private func value(_ title: String,_ reading: Double?,_ unit: String) -> some View {
         VStack(alignment:.leading,spacing:5) {
-            Text(title).foregroundStyle(.white.opacity(0.72)).font(.caption.weight(.medium))
+            Text(L(title)).foregroundStyle(.white.opacity(0.72)).font(.caption.weight(.medium))
             HStack(alignment:.firstTextBaseline,spacing:4) {
-                Text(reading,format:.number.precision(.fractionLength(1)))
+                Text(reading.map { String(format:"%.1f",$0) } ?? "—")
                     .font(.system(.title2,design:.rounded,weight:.semibold)).monospacedDigit()
-                Text(unit).font(.caption2.weight(.medium)).foregroundStyle(.mint)
+                Text(unit).font(.caption2.weight(.medium)).foregroundStyle(Color.rayAccent)
             }
         }.lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth:.infinity,alignment:.leading)
             .accessibilityElement(children:.combine)
@@ -206,10 +210,26 @@ private struct Readings: View {
         let d = engine.totalDistance
         HStack(spacing:10) {
             value("累计距离",d<1000 ? d : d/1000,d<1000 ? "m" : "km")
-            value("当前速度",engine.currentSpeed,"m/s")
+            if engine.isRecording && engine.positionUnreliable {
+                value("速度",nil,"m/s")
+            } else {
+                value("速度",engine.currentSpeed,"m/s")
+            }
             value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m")
-        }.padding(.horizontal,17).padding(.vertical,13)
-            .glassEffect(.regular,in:.rect(cornerRadius:24)).contentShape(Rectangle())
+        }.padding(.horizontal,17).padding(.vertical,15)
+            .background(Color.rayCard,in:.rect(cornerRadius:24)).contentShape(Rectangle())
+    }
+}
+
+private struct ReturnControl: View {
+    let engine: SensorFusionEngine
+    @ObservedObject var map: Relocalization
+    var body: some View {
+        Button { engine.toggleBacktrack() } label: {
+            Image(systemName:map.returning ? "stop.circle" : "arrow.uturn.left")
+                .frame(width:22,height:32).foregroundStyle(map.returning ? Color.rayWarm : Color.rayAccent)
+        }.buttonStyle(.glass).disabled(map.busy || map.searching || engine.waitingForEndpoint)
+            .accessibilityLabel(L(map.returning ? "结束回溯" : "原路返回"))
     }
 }
 
@@ -224,41 +244,60 @@ private struct RouteMenu: View {
     @AppStorage("showDepthInset") private var depth = true
     @AppStorage("sceneHUD") private var hud = false
     @State private var confirmErase = false
+    @State private var eraseRoute = false
 
     var body: some View {
         Menu {
             Section("导航") {
                 Toggle(isOn:Binding(get:{ engine.transit },set:{ engine.transit = $0 })) {
                     Label("乘车模式",systemImage:"car.fill")
-                }
+                }.disabled(map.returning || map.searching)
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
             }
-            Section("环扫定位") {
-                if recording {
-                    Button("保存定位点",systemImage:"mappin") { engine.saveCheckpoint() }
-                        .disabled(!camera || map.busy || map.searching || vehicle)
-                    Button("保存终点并停止",systemImage:"flag") { engine.saveEndpointAndStop() }
-                        .disabled(!camera || map.busy || map.searching || vehicle)
-                    Button("重扫并接续",systemImage:"viewfinder") { display = .camera; engine.findCheckpoint() }
-                        .disabled(!map.available || !camera || map.busy || map.searching || vehicle)
-                    Button {
-                        map.backtrack(engine.trace)
-                    } label: {
-                        Label(map.returning ? "结束回溯" : "沿轨迹回溯",systemImage:map.returning ? "stop.circle" : "arrow.uturn.left")
-                    }.disabled(!map.returning && !hasPath)
-                } else {
-                    Button("从已存终点回溯",systemImage:"arrow.uturn.left") {
-                        display = .camera
-                        engine.startReturnFromCheckpoint()
-                    }.disabled(!map.available || map.busy || vehicle)
+            if recording || map.endpointAvailable || map.available {
+                Section("回溯") {
+                    if recording {
+                        Button {
+                            engine.toggleBacktrack()
+                        } label: {
+                            Label(L(map.returning ? "结束回溯" : "原路返回"),systemImage:map.returning ? "stop.circle" : "arrow.uturn.left")
+                        }.disabled(!hasPath || map.searching || engine.waitingForEndpoint || vehicle)
+                        Button("保存终点并停止",systemImage:"flag") { engine.saveEndpointAndStop() }
+                            .disabled(!camera || map.busy || map.searching || vehicle || !hasPath || engine.waitingForEndpoint)
+                    } else {
+                        Button("从终点回溯",systemImage:"arrow.uturn.left") {
+                            display = .camera
+                            engine.startReturnFromCheckpoint()
+                        }.disabled(map.busy || vehicle)
+                        if map.endpointAvailable {
+                            Button("删除回溯路线",systemImage:"trash",role:.destructive) { eraseRoute = true }
+                        }
+                    }
                 }
-                Button("删除定位点",systemImage:"trash",role:.destructive) { confirmErase = true }
-                    .disabled(!map.available || map.busy || map.searching)
+            }
+            if (recording && camera) || map.available {
+                Section("定位点") {
+                    if recording && camera {
+                        Button("保存定位点",systemImage:"mappin") { engine.saveCheckpoint() }
+                            .disabled(map.busy || map.searching || vehicle || engine.waitingForEndpoint || map.endpoint)
+                        if map.selectedAvailable {
+                            Button("重扫并接续",systemImage:"viewfinder") { display = .camera; engine.findCheckpoint() }
+                                .disabled(map.busy || map.searching || vehicle)
+                        }
+                    }
+                    if map.available {
+                        Button("删除定位点",systemImage:"trash",role:.destructive) { confirmErase = true }
+                            .disabled(map.busy || map.searching)
+                    }
+                }
             }
         } label: { Image(systemName:"ellipsis").frame(width:24,height:32) }
         .buttonStyle(.glass).accessibilityLabel("定位点与回溯")
-        .confirmationDialog("删除本机定位点和对应地图？",isPresented:$confirmErase) {
+        .confirmationDialog("删除回溯路线？",isPresented:$eraseRoute,titleVisibility:.visible) {
+            Button("删除",role:.destructive) { map.eraseEndpoint() }
+        }
+        .confirmationDialog("删除定位点和地图？",isPresented:$confirmErase) {
             Button("删除定位点",role:.destructive) { map.erase() }
         }
     }
@@ -292,7 +331,7 @@ private struct NavigationStage: View {
                         if display == .plane {
                             TrajectoryCanvas(points:engine.renderPoints,bounds:engine.renderBounds,
                                              previous:engine.priorTrace,heading:engine.currentPoint?.heading,
-                                             northAngle:engine.geoReference?.sessionYaw ?? 0)
+                                             northAngle:engine.geoReference?.sessionYaw ?? 0,destination:engine.localization.target)
                         } else {
                             SpatialScene(path:engine.trace,hud:hud)
                                 .overlay(alignment:.top) {
@@ -302,7 +341,7 @@ private struct NavigationStage: View {
                                 }
                         }
                     } else {
-                        StartGuide(engine:engine,display:display)
+                        StartGuide(engine:engine,map:engine.localization,display:display)
                     }
                 }.frame(width:geo.size.width,height:geo.size.height)
                 if cameraMode && !movingVehicle {
@@ -316,7 +355,7 @@ private struct NavigationStage: View {
                                 Button { expandDepth.toggle() } label: {
                                     Image(systemName:expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                                         .font(.caption.bold()).frame(width:24,height:26)
-                                }.buttonStyle(.glass).padding(7).accessibilityLabel(expanded ? "缩小深度场景" : "展开深度场景")
+                                }.buttonStyle(.glass).padding(7).accessibilityLabel(L(expanded ? "缩小深度场景" : "展开深度场景"))
                             }
                             .clipShape(.rect(cornerRadius:22))
                             .overlay { RoundedRectangle(cornerRadius:22).stroke(.white.opacity(0.2),lineWidth:1) }
@@ -343,7 +382,7 @@ private struct OrbitLegend: View {
             Text("距起点")
             Text(NavigationReadout.range(point.distanceFromStart)).foregroundStyle(.white)
             Spacer(minLength:8)
-            Image(systemName:"location.north.fill").rotationEffect(.degrees(heading)).foregroundStyle(.mint)
+            Image(systemName:"location.north.fill").rotationEffect(.degrees(heading)).foregroundStyle(Color.rayAccent)
             Text("航向")
             Text("\(Int(heading.rounded())%360)°").foregroundStyle(.white)
         }.lineLimit(1).minimumScaleFactor(0.75).font(.caption.weight(.medium))
@@ -354,30 +393,23 @@ private struct OrbitLegend: View {
 
 private struct StartGuide: View {
     let engine: SensorFusionEngine
+    @ObservedObject var map: Relocalization
     let display: Display
-    @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
-    @AppStorage("enableBackgroundRecording") private var background = true
     var body: some View {
-        ViewThatFits(in:.vertical) {
-            VStack(spacing:18) {
-                Image("RaysecBrand").resizable().frame(width:80,height:80)
-                    .clipShape(.rect(cornerRadius:20)).shadow(color:.black.opacity(0.3),radius:16,y:8)
-                title
-                HStack(spacing:16) {
-                    Label(mode == .fusion ? "视觉融合" : "惯性传感",systemImage:mode == .fusion ? "viewfinder" : "waveform")
-                    Label(background ? "允许后台" : "仅前台",systemImage:background ? "moon.fill" : "sun.max")
-                }.foregroundStyle(.mint).font(.caption.weight(.medium))
+        VStack(spacing:20) {
+            ViewThatFits(in:.vertical) {
+                Image("RaysecBrand").resizable().frame(width:76,height:76)
+                    .clipShape(.rect(cornerRadius:19))
+                EmptyView()
             }
-            title
-        }
-    }
-
-    private var title: some View {
-        VStack(spacing:8) {
-            Text(display == .plane ? "平面轨迹" : display == .orbit ? "空间轨迹" : "准备出发")
+            Text(L(display == .plane ? "平面轨迹" : display == .orbit ? "空间轨迹" : "准备出发"))
                 .font(.title2.bold())
-            Text(mode == .fusion ? "开始后，缓慢环视周围建立定位点" : "开始前，将设备平放并保持静止")
-                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if map.endpointAvailable || map.available {
+                Button { engine.startReturnFromCheckpoint() } label: {
+                    Label("从终点回溯",systemImage:"arrow.uturn.left")
+                        .font(.subheadline.weight(.medium)).frame(minWidth:104,minHeight:34)
+                }.buttonStyle(.glass).foregroundStyle(Color.rayAccent).disabled(engine.transit)
+            }
         }
     }
 }
@@ -389,45 +421,70 @@ private struct RouteGuidance: View {
     private var riding: Bool { engine.transit || engine.motionStateStr == "Transit" }
     private var status: String {
         switch engine.slamConfidence {
-        case "Normal": return "追踪正常"
-        case "Limited": return "特征不足"
-        case "晃动": return "请放慢移动"
-        case "对齐中": return "请稳定相机并略微倾斜"
-        default: return "等待对齐"
+        case "Normal": return L("跟踪正常")
+        case "Limited": return L("特征不足")
+        case "晃动": return L("请放慢移动")
+        case "对齐中": return L("略微倾斜手机")
+        default: return L("对齐中")
         }
     }
 
     @ViewBuilder var body: some View {
         let _ = engine.presentation.readings
         if let error = engine.archiveError {
-            Label(error,systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
+            Label(error,systemImage:"exclamationmark.triangle.fill").foregroundStyle(Color.rayWarm).font(.caption)
+        } else if engine.isRecording && riding {
+            Label(engine.travelStatus,systemImage:"car.fill").font(.caption.bold())
+                .foregroundStyle(engine.relativeEstimate || engine.positionUnreliable ? Color.rayWarm : Color.rayAccent)
+        } else if map.searching || engine.waitingForEndpoint {
+            HStack {
+                Label(map.searching ? L("对准原场景") : L(map.message),systemImage:"viewfinder")
+                Spacer()
+                if map.searching { ProgressView() }
+                else { Button("重扫") { engine.findCheckpoint() }.buttonStyle(.glass) }
+            }.font(.subheadline).padding(.horizontal,10)
         } else if let target = map.target,let p = engine.currentPoint {
             let d = target-Vector(p.x,p.y,p.z)
-            let turn = atan2(d.x,d.y)*180 / .pi-p.heading
+            let leg = NavigationReadout.Leg(delta:d,localHeading:p.heading)
             HStack(spacing:10) {
-                Image(systemName:"location.north.fill").rotationEffect(.degrees(turn)).foregroundStyle(.mint)
-                Text("回溯 · 下一点 \(length(d),specifier:"%.1f") m")
+                if let turn = leg?.turn {
+                    Image(systemName:"location.north.fill").rotationEffect(.degrees(turn))
+                } else { Image(systemName:"arrow.up.and.down") }
+                VStack(alignment:.leading,spacing:3) {
+                    Text(leg?.instruction ?? L("回溯"))
+                    Text(LF("剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
-                Text("高差 \(d.z,specifier:"%+.1f") m")
-            }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14).glassEffect()
-        } else if engine.isRecording && riding {
-            Label("乘车中 · 已暂停车厢视觉约束",systemImage:"car.fill").font(.caption.bold()).foregroundStyle(.orange)
-        } else if engine.cameraActive && (display == .camera || map.searching || map.busy || map.message != "环视周围环境，建立定位点") {
+                Text(LF("高差 %+.1f m",d.z))
+            }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
+                .background(Color.rayCard,in:.rect(cornerRadius:20))
+        } else if !engine.isRecording && map.endpointAvailable && !engine.renderPoints.isEmpty {
+            Button("从终点回溯",systemImage:"arrow.uturn.left") { engine.startReturnFromCheckpoint() }
+                .buttonStyle(.glass).disabled(engine.transit)
+        } else if map.message == "已回到起点" && engine.isRecording {
+            Label("已回到起点",systemImage:"flag.fill").foregroundStyle(Color.rayAccent)
+        } else if engine.cameraActive && (display == .camera || map.busy || map.message != "环视周围环境，建立定位点") {
             VStack(spacing:7) {
                 HStack {
-                    Text(map.progress>=1 && map.message == "环视周围环境，建立定位点" ? "环扫完成，可保存定位点" : map.message)
+                    if map.progress>=1 && !map.busy && engine.totalDistance>=1 && map.message == "环视周围环境，建立定位点" {
+                        Button("保存终点并停止",systemImage:"flag") { engine.saveEndpointAndStop() }
+                            .buttonStyle(.glass)
+                    } else {
+                        Text(map.message == "环视周围环境，建立定位点" ? L("原地环扫") : L(map.message))
+                    }
                     Spacer(minLength:4)
-                    Text(status).foregroundStyle(engine.slamConfidence=="Normal" ? Color.mint : .orange)
-                }.font(.caption.weight(.medium)).minimumScaleFactor(0.8)
-                if !map.searching && !map.busy {
+                    Text(status).foregroundStyle(engine.slamConfidence=="Normal" ? Color.rayAccent : Color.rayWarm)
+                }.font(.caption.weight(.medium)).lineLimit(2).minimumScaleFactor(0.75)
+                if !map.busy {
                     HStack(spacing:12) {
-                        ProgressView(value:map.progress).tint(.mint)
-                        Text(engine.depthLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+                        ProgressView(value:map.progress).tint(Color.rayAccent)
+                        Text(engine.depthLabel).font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.75)
                     }
                 }
-            }.padding(13).glassEffect(.regular,in:.rect(cornerRadius:20))
-        } else if engine.isRecording && engine.depthLabel.contains("断档") {
-            Label("采样中断 · 正在核对方向",systemImage:"clock.fill").font(.caption).foregroundStyle(.orange)
+            }.padding(13).background(Color.rayCard,in:.rect(cornerRadius:20))
+        } else if engine.isRecording && engine.interruptedSamples {
+            Label("采样恢复中",systemImage:"clock.fill").font(.caption).foregroundStyle(Color.rayWarm)
         }
     }
 }

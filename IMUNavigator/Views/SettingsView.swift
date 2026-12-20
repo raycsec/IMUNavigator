@@ -6,14 +6,13 @@ import Photos
 
 struct InspectorBackground: View {
     var body: some View {
-        LinearGradient(colors:[Color(red:0.05,green:0.17,blue:0.19),Color(red:0.025,green:0.06,blue:0.09),.black],
-                       startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
+        Color.rayBackground.ignoresSafeArea()
     }
 }
 
 extension View {
     func inspectorStyle() -> some View {
-        scrollContentBackground(.hidden).background(InspectorBackground()).tint(.mint)
+        scrollContentBackground(.hidden).background(InspectorBackground()).tint(Color.rayAccent)
     }
 }
 
@@ -38,9 +37,9 @@ struct InspectorSlider: View {
     var body: some View {
         VStack(spacing:6) {
             HStack {
-                Label(title,systemImage:symbol).font(.subheadline)
+                Label(L(title),systemImage:symbol).font(.subheadline)
                 Spacer()
-                Text(text).font(.subheadline.monospacedDigit().weight(.medium)).foregroundStyle(.mint)
+                Text(text).font(.subheadline.monospacedDigit().weight(.medium)).foregroundStyle(Color.rayAccent)
             }
             Slider(value:Binding(get:{ displayed },set:{ draft = $0 }),in:range,step:step,onEditingChanged:{ active in
                 if active {
@@ -49,7 +48,7 @@ struct InspectorSlider: View {
                     editingChanged(true)
                 } else { finish() }
             })
-            .accessibilityLabel(title).accessibilityValue(text).accessibilityIdentifier(identifier ?? title)
+            .accessibilityLabel(L(title)).accessibilityValue(text).accessibilityIdentifier(identifier ?? title)
         }
         .padding(.vertical,4)
         .onChange(of:draft) { _,newValue in
@@ -84,13 +83,13 @@ private struct ScalarInput: View {
 
     var body: some View {
         HStack {
-            Text(title).font(.subheadline)
+            Text(L(title)).font(.subheadline)
             Spacer()
-            TextField(title,text:Binding(get:{ draft ?? String(value) },set:{ draft = $0 }))
+            TextField(L(title),text:Binding(get:{ draft ?? String(value) },set:{ draft = $0 }))
                 .keyboardType(.numbersAndPunctuation).submitLabel(.done)
                 .focused($focused).multilineTextAlignment(.trailing)
                 .font(.body.monospacedDigit()).frame(minWidth:76,maxWidth:130)
-                .foregroundStyle(draft != nil && parsed == nil ? Color.orange : .mint)
+                .foregroundStyle(draft != nil && parsed == nil ? Color(red:0.92,green:0.74,blue:0.55) : Color.rayAccent)
                 .onSubmit { focused = false }
                 .onChange(of:focused) { _,active in if !active { commit() } }
             Text(unit).font(.caption).foregroundStyle(.secondary).frame(minWidth:42,alignment:.trailing)
@@ -130,26 +129,26 @@ private struct SettingsFormContent: View, Equatable {
                     shortcuts
                     VStack(spacing:0) {
                         NavigationLink { RecordingSettings() } label: {
-                            preference("采样与存储","时间、距离与传感器记录","archivebox")
+                            preference("采样与存储","archivebox")
                         }
                         Divider().padding(.leading,46)
                         NavigationLink { FilterSettings() } label: {
-                            preference("融合与校正","视觉跟踪、零速与漂移","slider.horizontal.3")
+                            preference("融合与校正","slider.horizontal.3")
                         }
                         Divider().padding(.leading,46)
                         NavigationLink { DisplaySettings(engine:engine) } label: {
-                            preference("显示与实时活动","方向、图表与灵动岛","rectangle")
+                            preference("显示与实时活动","rectangle")
                         }
                         Divider().padding(.leading,46)
                         NavigationLink { HardwareSettings() } label: {
-                            preference("性能与渲染","Core ML 与 Metal HUD","bolt")
+                            preference("性能与渲染","bolt")
                         }
                     }
                     .padding(.horizontal,16).buttonStyle(.plain)
-                    .background(.thinMaterial,in:.rect(cornerRadius:22))
+                    .background(Color.rayCard,in:.rect(cornerRadius:22))
                 }.padding(.horizontal,16).padding(.vertical,12)
             }
-            .background(InspectorBackground()).tint(.mint)
+            .background(InspectorBackground()).tint(Color.rayAccent)
             .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement:.topBarTrailing) {
@@ -172,7 +171,7 @@ private struct SettingsFormContent: View, Equatable {
                 Label("导航模式",systemImage:"location.fill").font(.headline)
                 Spacer()
                 if recording {
-                    Label("记录中",systemImage:"record.circle").foregroundStyle(.mint).font(.caption)
+                    Label("记录中",systemImage:"record.circle").foregroundStyle(Color.rayAccent).font(.caption)
                 }
             }
             Picker("导航模式",selection:$mode) {
@@ -191,15 +190,11 @@ private struct SettingsFormContent: View, Equatable {
                 Button { alignment = true } label: {
                     Label("空间对齐",systemImage:"rotate.right").frame(maxWidth:.infinity)
                 }.accessibilityIdentifier("settings.alignment")
-            }.font(.subheadline.weight(.medium)).buttonStyle(.glass).controlSize(.regular)
-            if recording {
-                Text("停止记录后可进行零偏校准。").font(.caption).foregroundStyle(.secondary)
-            }
+            }.font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.76)
+                .buttonStyle(.glass).controlSize(.regular)
         }
         .padding(16)
-        .background(LinearGradient(colors:[Color.mint.opacity(0.18),Color.teal.opacity(0.07)],
-                                   startPoint:.topLeading,endPoint:.bottomTrailing),in:.rect(cornerRadius:24))
-        .overlay { RoundedRectangle(cornerRadius:24).stroke(.mint.opacity(0.2),lineWidth:0.7) }
+        .background(Color.rayCard,in:.rect(cornerRadius:22))
     }
 
     private var shortcuts: some View {
@@ -209,7 +204,7 @@ private struct SettingsFormContent: View, Equatable {
                     tool("传感器","waveform.path")
                 }
                 NavigationLink { DebugPanelView(engine:engine,initialTab:1) } label: {
-                    tool("模型调试","chart.bar")
+                    tool("模型","chart.bar")
                 }
                 NavigationLink { DiagnosticsView() } label: {
                     tool("诊断日志","doc.text")
@@ -222,10 +217,10 @@ private struct SettingsFormContent: View, Equatable {
         VStack(spacing:8) {
             Image(systemName:symbol)
                 .font(.system(size:19,weight:.medium)).symbolRenderingMode(.monochrome)
-                .frame(width:26,height:24).foregroundStyle(.mint).accessibilityHidden(true)
-            Text(title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+                .frame(width:26,height:24).foregroundStyle(Color.rayAccent).accessibilityHidden(true)
+            Text(L(title)).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
         }.frame(maxWidth:.infinity).padding(.vertical,14)
-            .glassEffect(.regular.interactive(),in:.rect(cornerRadius:20))
+            .glassEffect(.regular.tint(Color.rayButton).interactive(),in:.rect(cornerRadius:20))
     }
 
     private var chevron: some View {
@@ -233,16 +228,14 @@ private struct SettingsFormContent: View, Equatable {
             .accessibilityHidden(true)
     }
 
-    private func preference(_ title:String,_ caption:String,_ symbol:String) -> some View {
+    private func preference(_ title:String,_ symbol:String) -> some View {
         HStack(spacing:12) {
             Image(systemName:symbol)
                 .font(.system(size:17,weight:.medium)).symbolRenderingMode(.monochrome)
-                .frame(width:32,height:32).foregroundStyle(.mint)
+                .frame(width:32,height:32).foregroundStyle(Color.rayAccent)
+                .background(Color.rayInset,in:.rect(cornerRadius:10))
                 .accessibilityHidden(true)
-            VStack(alignment:.leading,spacing:4) {
-                Text(title).font(.body.weight(.medium))
-                Text(caption).font(.caption).foregroundStyle(.white.opacity(0.67))
-            }
+            Text(L(title)).font(.body.weight(.medium))
             Spacer()
             chevron
         }.padding(.vertical,12).contentShape(Rectangle())
@@ -250,6 +243,7 @@ private struct SettingsFormContent: View, Equatable {
 }
 
 private struct FilterSettings: View {
+    @AppStorage("vehicleMounted") private var vehicleMounted = false
     @AppStorage("manualBiasX") private var x = 0.0
     @AppStorage("manualBiasY") private var y = 0.0
     @AppStorage("manualBiasZ") private var z = 0.0
@@ -274,25 +268,28 @@ private struct FilterSettings: View {
                 } label: { Label("跟踪筛选",systemImage:"viewfinder") }
                 Toggle(isOn:$correction) { Label("剔除视觉跳变",systemImage:"scope") }
                 Toggle(isOn:$learning) { Label("在线学习零偏",systemImage:"plusminus") }
-            }
-            Section("零速修正") {
-                Toggle(isOn:$zupt) { Label("启用 ZUPT",systemImage:"pause.circle") }
+            }.listRowBackground(Color.rayCard)
+            Section {
+                Toggle(isOn:$vehicleMounted) { Label("手机固定于车载支架",systemImage:"car.fill") }
+            }.listRowBackground(Color.rayCard)
+            Section {
+                Toggle(isOn:$zupt) { Label("零速修正 · ZUPT",systemImage:"pause.circle") }
                 ScalarInput(title:"加速度阈值",unit:"g",value:$acceleration)
                 ScalarInput(title:"角速度阈值",unit:"rad/s",value:$angularRate)
-            }
+            }.listRowBackground(Color.rayCard)
             Section("速度阻尼") {
                 InspectorSlider(title:"东向 · X",symbol:"arrow.left.and.right",value:$dampingX,range:0...1,step:0.001,digits:3)
                 InspectorSlider(title:"北向 · Y",symbol:"arrow.up.and.down",value:$dampingY,range:0...1,step:0.001,digits:3)
-            }
+            }.listRowBackground(Color.rayCard)
             Section("静态零偏") {
                 ScalarInput(title:"东向 · X",unit:"m/s²",value:$x,signed:true)
                 ScalarInput(title:"北向 · Y",unit:"m/s²",value:$y,signed:true)
                 ScalarInput(title:"垂直 · Z",unit:"m/s²",value:$z,signed:true)
-            }
+            }.listRowBackground(Color.rayCard)
             Section("残余零偏") {
                 ScalarInput(title:"东向 · X",unit:"m/s²",value:$residualX,signed:true)
                 ScalarInput(title:"北向 · Y",unit:"m/s²",value:$residualY,signed:true)
-            }
+            }.listRowBackground(Color.rayCard)
         }.inspectorStyle().scrollDismissesKeyboard(.interactively)
             .navigationTitle("融合与校正").navigationBarTitleDisplayMode(.inline)
     }
@@ -325,22 +322,22 @@ private struct RecordingSettings: View {
                     Text("SQLite").tag(StorageFormat.sqlite)
                     Text("JSON").tag(StorageFormat.json)
                 } label: { Label("文件格式",systemImage:"externaldrive") }
-            } header: { Text("记录策略") } footer: {
-                Text("间隔为 0 时保留每个运动样本，静止时降低写入频率。文件格式在下次记录时生效。长时间记录建议使用 SQLite。")
-            }
+            } footer: {
+                Text("间隔为 0 时记录全部运动样本。格式下次生效。")
+            }.listRowBackground(Color.rayCard)
             if CMSensorRecorder.isAccelerometerRecordingAvailable() {
                 Section {
                     Toggle(isOn:$backup) { Label("后台加速度备份",systemImage:"waveform.path") }
                         .disabled(!background)
-                } header: { Text("前后台接续") } footer: {
-                    Text(background ? "进入后台时申请 30 分钟加速度记录，用于分析断档期间的运动强度。停止导航后系统仍可能采集到时限。" : "请先在设置首页开启后台记录。")
-                }
+                } footer: {
+                    Text(L(background ? "后台采集最长 30 分钟，停止导航后仍可能继续。" : "请先开启后台记录。"))
+                }.listRowBackground(Color.rayCard)
             }
             Section("传感器记录") {
                 Toggle(isOn:$gnss) { Label("GNSS 位置",systemImage:"location") }
                 Toggle(isOn:$pressure) { Label("气压高度",systemImage:"arrow.up.and.down") }
                 Toggle(isOn:$motion) { Label("三轴加速度与角速度",systemImage:"waveform.path") }
-            }
+            }.listRowBackground(Color.rayCard)
         }.inspectorStyle().scrollDismissesKeyboard(.interactively)
             .navigationTitle("采样与存储").navigationBarTitleDisplayMode(.inline)
     }
@@ -361,28 +358,20 @@ private struct DisplaySettings: View {
             Section {
                 Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"rectangle") }
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
-            } footer: {
-                Text("紧凑视图显示方向与距离。展开查看状态、速度和高度，回溯时优先显示下一个目标。")
-            }
-            Section {
-                Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
-            } header: { Text("相机预览") } footer: {
-                Text("配备 LiDAR 的设备开启相机后可显示深度场景，乘车期间暂停。")
-            }
-            Section("平面轨迹") {
-                Toggle(isOn:$rotate) { Label("航向朝上",systemImage:"location.north.line") }
-            }
+                Toggle(isOn:$depth) { Label("LiDAR 深度小窗",systemImage:"cube") }
+                Toggle(isOn:$rotate) { Label("平面轨迹航向朝上",systemImage:"location.north.line") }
+            }.listRowBackground(Color.rayCard)
             Section("诊断曲线") {
                 Toggle(isOn:$altitude) { Label("相对高度",systemImage:"mountain.2") }
                 Toggle(isOn:$error) { Label("位置不确定度",systemImage:"chart.xyaxis.line") }
                 if error {
                     Picker("显示范围",selection:$mode) {
                         Text("累计").tag(ErrorChartMode.cumulative)
-                        Text("近一秒").tag(ErrorChartMode.instantaneous)
+                        Text("近 1 秒").tag(ErrorChartMode.instantaneous)
                     }.pickerStyle(.segmented)
                 }
                 Toggle(isOn:$residual) { Label("传感器残差",systemImage:"waveform.path") }
-            }
+            }.listRowBackground(Color.rayCard)
         }.inspectorStyle().navigationTitle("显示与实时活动").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -394,28 +383,29 @@ private struct HardwareSettings: View {
 
     var body: some View {
         Form {
-            Section("推理设备") {
+            Section {
                 Picker(selection:$backend) {
                     Text("NPU + CPU").tag("ane")
                     Text("自动").tag("auto")
                     Text("CPU").tag("cpu")
                 } label: { Label("Core ML",systemImage:"bolt") }
                 .onChange(of:backend) { _,_ in RoNINModelWrapper.shared.resetPolicy() }
-            }
-            Section("图形诊断") {
+            }.listRowBackground(Color.rayCard)
+            Section {
                 Toggle(isOn:$hud) { Label("Metal Performance HUD",systemImage:"speedometer") }
                 Toggle(isOn:$sceneHUD) { Label("三维渲染统计",systemImage:"cube") }
-            }
+            }.listRowBackground(Color.rayCard)
         }.inspectorStyle().navigationTitle("性能与渲染").navigationBarTitleDisplayMode(.inline)
     }
 }
 
 private struct AboutSettings: View {
-    @State private var updateStatus = "检查更新"
+    @Environment(\.openURL) private var openURL
+    @State private var updateStatus = L("检查更新")
     @State private var checked = false
 
     var body: some View {
-        Section("关于与支持") {
+        Section {
             HStack(spacing:12) {
                 Image("RaysecBrand").resizable().scaledToFit().frame(width:48,height:48)
                     .clipShape(.rect(cornerRadius:12)).accessibilityHidden(true)
@@ -423,9 +413,20 @@ private struct AboutSettings: View {
                     Text("IMUNavigator").font(.headline)
                     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
                     let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-                    Text("版本 \(version) · 构建 \(build)").font(.caption).foregroundStyle(.secondary)
+                    Text(LF("版本 %@ · 构建 %@",version,build)).font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(.vertical,4)
+            Button {
+                if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
+            } label: {
+                HStack {
+                    Label("应用语言",systemImage:"globe")
+                    Spacer()
+                    let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
+                    Text(verbatim:chinese ? "简体中文" : "English").foregroundStyle(.secondary)
+                    Image(systemName:"arrow.up.right").font(.caption).accessibilityHidden(true)
+                }
+            }
             Button { checkForUpdates(manual:true) } label: {
                 Label(updateStatus,systemImage:"arrow.clockwise")
             }.onAppear {
@@ -440,11 +441,11 @@ private struct AboutSettings: View {
             NavigationLink { SponsorView() } label: {
                 Label("支持开发者",systemImage:"heart.fill")
             }
-        }
+        }.listRowBackground(Color.rayCard)
     }
 
     private func checkForUpdates(manual: Bool = false) {
-        if manual { updateStatus = "检查中…" }
+        if manual { updateStatus = L("检查中…") }
         Task {
             do {
                 let url = URL(string:"https://api.github.com/repos/raycsec/IMUNavigator/releases/latest")!
@@ -454,10 +455,10 @@ private struct AboutSettings: View {
                 let version = tag.drop(while:{ !$0.isNumber }).prefix(while:{ $0.isNumber || $0 == "." })
                 let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
                 if String(version).compare(current,options:.numeric) == .orderedDescending {
-                    updateStatus = "发现新版本 \(tag)"
-                } else if manual { updateStatus = "已是最新版本" }
+                    updateStatus = LF("新版本 %@",tag)
+                } else if manual { updateStatus = L("已是最新版本") }
             } catch {
-                if manual { updateStatus = "检查失败，轻点重试" }
+                if manual { updateStatus = L("检查失败，轻点重试") }
             }
         }
     }
@@ -471,10 +472,6 @@ private struct SponsorView: View {
     var body: some View {
         ScrollView {
             VStack(spacing:20) {
-                Image(systemName:"heart.fill").font(.system(size:50)).foregroundStyle(.pink)
-                Text("感谢您的支持").font(.title2.bold())
-                Text("赞赏将用于 IMUNavigator 的开发、模型训练与维护。")
-                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let image = UIImage(named:"SponsorCode") {
                     Image(uiImage:image).resizable().scaledToFit().frame(maxWidth:250)
                         .clipShape(.rect(cornerRadius:14))
@@ -496,15 +493,15 @@ private struct SponsorView: View {
                 defer { busy = false }
                 let permission = await PHPhotoLibrary.requestAuthorization(for:.addOnly)
                 guard permission == .authorized || permission == .limited else {
-                    status = "请在系统设置中允许添加照片"
+                    status = L("请在系统设置中允许添加照片")
                     return
                 }
                 do {
                     try await PHPhotoLibrary.shared().performChanges {
                         PHAssetChangeRequest.creationRequestForAsset(from:image)
                     }
-                    status = "赞赏码已保存到相册"
-                } catch { status = "保存失败，请检查相册权限" }
+                    status = L("赞赏码已保存到相册")
+                } catch { status = L("保存失败，请检查相册权限") }
             }
         } label: {
             Label("保存赞赏码",systemImage:"square.and.arrow.down")
@@ -526,9 +523,9 @@ struct DebugPanelView: View {
     var body: some View {
         VStack(spacing:8) {
             Picker("诊断内容",selection:$tab) {
-                Text("导航").tag(3)
+                Text("概览").tag(3)
                 Text("传感器").tag(0)
-                Text("模型与曲线").tag(1)
+                Text("模型").tag(1)
                 Text("事件").tag(2)
             }.pickerStyle(.segmented).padding(.horizontal)
             ScrollView {
@@ -549,10 +546,10 @@ struct DebugPanelView: View {
                 }.padding()
             }
         }
-        .background(InspectorBackground()).tint(.mint)
+        .background(InspectorBackground()).tint(Color.rayAccent)
         .onAppear { engine.previewMotion(request,active:true) }
         .onDisappear { engine.previewMotion(request,active:false) }
-        .navigationTitle("实时调试").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("实时监测").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -569,11 +566,11 @@ struct InstrumentCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
-            Label(title,systemImage:icon).foregroundStyle(.mint).font(.subheadline.weight(.semibold))
+            Label(L(title),systemImage:icon).foregroundStyle(Color.rayAccent).font(.subheadline.weight(.semibold))
             content
         }
         .padding(16).frame(maxWidth:.infinity,alignment:.leading)
-        .background(.thinMaterial,in:.rect(cornerRadius:22))
+        .background(Color.rayCard,in:.rect(cornerRadius:22))
     }
 }
 
@@ -592,19 +589,18 @@ private struct NavigationInspector: View {
                     LabeledContent("当前位置 · m",value:String(format:"%.2f, %.2f, %.2f",p.x,p.y,p.z))
                     LabeledContent("距起点",value:NavigationReadout.range(p.distanceFromStart))
                     LabeledContent("航向",value:String(format:"%.1f°",angle))
-                    LabeledContent("零速修正",value:p.isZUPTActive ? "静止" : "未触发")
+                    LabeledContent("零速修正",value:L(p.isZUPTActive ? "静止" : "未触发"))
                     if gnss {
-                        let quality = p.gnssAccuracy.map { String(format:"±%.1f m",$0) } ?? "暂无定位"
+                        let quality = p.gnssAccuracy.map { String(format:"±%.1f m",$0) } ?? L("暂无定位")
                         LabeledContent("GNSS 水平精度",value:quality)
-                        LabeledContent("地理参照",value:engine.geoReference.map { $0.aligned ? "位置和方向已绑定" : "仅位置已绑定" } ?? "尚未绑定")
+                        LabeledContent("地理参照",value:L(engine.geoReference.map { $0.aligned ? "位置与方向" : "仅位置" } ?? "未绑定"))
                     }
                     if engine.cameraActive { LabeledContent("场景深度",value:engine.depthLabel) }
                 }.font(.subheadline.monospacedDigit())
                 if !samples.isEmpty { NavigationCharts(points:samples) }
             }
         } else {
-            ContentUnavailableView("等待开始记录",systemImage:"location.north.line",
-                                   description:Text("开始后可查看位置、方向与误差曲线。"))
+            ContentUnavailableView("尚未记录",systemImage:"location.north.line")
         }
     }
 }
@@ -619,6 +615,16 @@ private struct SensorSnapshot: View {
                 LabeledContent("磁航向",value:debug.compassHeading < 0 ? "—" : String(format:"%.1f°",debug.compassHeading))
                 LabeledContent("气压相对高度",value:String(format:"%.2f m",debug.baroAlt))
             }
+            InstrumentCard(title:"动态对齐",icon:"scope") {
+                let offset = debug.alignmentConfidence>0 ? String(format:"%+.1f ms",debug.alignmentOffset) : "—"
+                LabeledContent("相机时差",value:offset)
+                LabeledContent("时差可信度",value:String(format:"%.0f%%",100*debug.alignmentConfidence))
+                LabeledContent("航向残差",value:debug.alignmentResidual.map { String(format:"%+.1f°",$0) } ?? "—")
+                LabeledContent("步行方向可信度",value:String(format:"%.0f%%",100*debug.walkingConfidence))
+                if debug.vehicleUncertainty>0 {
+                    LabeledContent("车载推算不确定度",value:String(format:"%.1f m",debug.vehicleUncertainty))
+                }
+            }
             InstrumentCard(title:"三轴观测",icon:"rotate.right") {
                 vector("视觉位置 · m",debug.arkitPos)
                 vector("世界系加速度 · m/s²",debug.rawAcc)
@@ -630,11 +636,11 @@ private struct SensorSnapshot: View {
 
     private func vector(_ name:String,_ sample:Vector) -> some View {
         VStack(alignment:.leading,spacing:6) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
+            Text(L(name)).font(.caption).foregroundStyle(.secondary)
             HStack {
                 ForEach(0..<3,id:\.self) { i in
                     HStack(spacing:4) {
-                        Text(["X","Y","Z"][i]).foregroundStyle(.mint)
+                        Text(["X","Y","Z"][i]).foregroundStyle(Color.rayAccent)
                         Text(String(format:"%.3f",sample[i]))
                     }.frame(maxWidth:.infinity,alignment:.leading)
                 }
@@ -657,13 +663,11 @@ private struct ModelInspector: View {
             TimelineView(.periodic(from:.now,by:0.5)) { _ in
                 let debug = engine.debugState
                 InstrumentCard(title:"模型决策",icon:"chart.bar") {
-                    LabeledContent("验证误差 · T / R",value:debug.selectorStatus)
+                    LabeledContent("速度 RMSE · T / R",value:debug.selectorStatus)
                     LabeledContent("TartanIMU",value:debug.recurrentStatus)
                     LabeledContent("RoNIN",value:debug.mlStatus)
                     LabeledContent("RoNIN 速度 · m/s",value:String(format:"%.3f, %.3f",debug.mlVelocity.x,debug.mlVelocity.y))
                     LabeledContent("合计推理频率",value:String(format:"%.1f Hz",debug.mlFPS))
-                    Text("T / R 分别表示 TartanIMU 与 RoNIN。误差为视觉或定位观测验证后的速度均方根误差。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }.font(.subheadline.monospacedDigit())
             }
             InstrumentCard(title:"实时曲线",icon:"chart.xyaxis.line") {
@@ -677,7 +681,7 @@ private struct ModelInspector: View {
                             if enabled.contains(signal) { enabled.remove(signal) }
                             else { enabled.insert(signal) }
                         } label: {
-                            Label(signal.rawValue,systemImage:enabled.contains(signal) ? "checkmark.circle.fill" : "circle")
+                            Label(L(signal.rawValue),systemImage:enabled.contains(signal) ? "checkmark.circle.fill" : "circle")
                                 .font(.caption.weight(.medium)).foregroundStyle(enabled.contains(signal) ? signal.color : .secondary)
                                 .frame(maxWidth:.infinity,minHeight:30)
                         }.buttonStyle(.plain)
@@ -690,12 +694,10 @@ private struct ModelInspector: View {
                     Text("标准").tag(160)
                     Text("展开").tag(260)
                 }.pickerStyle(.segmented)
-                Toggle("限制时间窗口",isOn:$limited).font(.subheadline)
+                Toggle("时间窗口",isOn:$limited).font(.subheadline)
                 if limited {
                     InspectorSlider(title:"最近",symbol:"clock",value:$window,range:1...300,step:1,digits:0,unit:" s",editingChanged:{ dragging = $0 })
                 }
-                Text("保留本页最近 5 分钟的观测。虚线代表窗口均值。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -708,9 +710,9 @@ private enum Signal: String,CaseIterable,Identifiable {
     var unit: String { self == .x || self == .y ? "g" : "m/s" }
     var color: Color {
         switch self {
-        case .x,.resX: return .mint
-        case .y,.resY: return .orange
-        case .speed: return .cyan
+        case .x,.resX: return Color.rayAccent
+        case .y,.resY: return Color(red:0.92,green:0.74,blue:0.55)
+        case .speed: return Color(red:0.71,green:0.69,blue:0.88)
         }
     }
     func value(_ p: TrackingPoint) -> Double? {
@@ -770,26 +772,30 @@ private struct SignalPlot: View {
         let series = signals.compactMap { SignalSeries($0,points:points,now:now) }
         VStack(spacing:8) {
             if series.isEmpty {
-                Text(signals.isEmpty ? "请选择曲线" : "等待可用样本").foregroundStyle(.secondary)
+                Text(L(signals.isEmpty ? "请选择曲线" : "等待采样")).foregroundStyle(.secondary)
                     .frame(maxWidth:.infinity,minHeight:height)
             } else {
+                let timeLabel = L("相对时间")
+                let valueLabel = L("数值")
+                let seriesLabel = L("信号")
                 Chart {
                     ForEach(series) { line in
+                        let label = L(line.id)
                         ForEach(line.samples) { sample in
-                            LineMark(x:.value("相对时间",sample.time),y:.value("数值",sample.value),series:.value("信号",line.id))
+                            LineMark(x:.value(timeLabel,sample.time),y:.value(valueLabel,sample.value),series:.value(seriesLabel,label))
                                 .foregroundStyle(line.signal.color)
                         }
-                        RuleMark(y:.value("均值",line.mean))
+                        RuleMark(y:.value(L("均值"),line.mean))
                             .foregroundStyle(line.signal.color.opacity(0.5))
                             .lineStyle(StrokeStyle(lineWidth:1,dash:[4,4]))
                     }
-                }.frame(height:height).chartXAxisLabel("秒")
+                }.frame(height:height).chartXAxisLabel(L("秒"))
                 ForEach(series) { line in
                     HStack {
-                        Text(line.id).foregroundStyle(line.signal.color)
+                        Text(L(line.id)).foregroundStyle(line.signal.color)
                         Spacer()
                         Text(String(format:"%.3f",line.samples.last?.value ?? 0))
-                        Text(String(format:"均值 %.3f %@",line.mean,line.signal.unit)).foregroundStyle(.secondary)
+                        Text(LF("均值 %.3f %@",line.mean,line.signal.unit)).foregroundStyle(.secondary)
                     }.font(.caption.monospacedDigit())
                 }
             }

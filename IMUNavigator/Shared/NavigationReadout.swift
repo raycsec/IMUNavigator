@@ -2,7 +2,7 @@ import Foundation
 
 nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     enum Phase: String, Codable, Sendable {
-        case starting, inertial, fusion, searching, matching, riding, still, shaking, interrupted, storage, ended
+        case starting, inertial, fusion, searching, matching, riding, still, shaking, interrupted, storage, ended, uncertain, coasting
 
         var label: String {
             switch self {
@@ -17,10 +17,12 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
             case .interrupted: "采样恢复中"
             case .storage: "写入失败"
             case .ended: "记录结束"
+            case .coasting: "惯性推算"
+            case .uncertain: "正在定位"
             }
         }
 
-        var warning: Bool { self == .interrupted || self == .storage || self == .shaking }
+        var warning: Bool { self == .interrupted || self == .storage || self == .shaking || self == .uncertain || self == .coasting }
     }
 
     struct Leg: Codable, Hashable, Sendable {
@@ -43,12 +45,12 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
 
         var instruction: String {
             guard let turn else {
-                if abs(climb)>0.5 { return climb>0 ? "向上" : "向下" }
-                return "靠近目标"
+                if abs(climb)>0.5 { return L(climb>0 ? "向上" : "向下") }
+                return L("靠近目标")
             }
-            if abs(turn)>160 { return "向后" }
-            if abs(turn)<12 { return "向前" }
-            return (turn>0 ? "右转 " : "左转 ") + String(Int(abs(turn).rounded())) + "°"
+            if abs(turn)>160 { return L("向后") }
+            if abs(turn)<12 { return L("向前") }
+            return LF(turn>0 ? "右转 %d°" : "左转 %d°",Int32(abs(turn).rounded()))
         }
     }
 
@@ -70,7 +72,7 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     var cardinal: String {
         guard let heading,heading.isFinite else { return "—" }
         let names = ["北","东北","东","东南","南","西南","西","西北"]
-        return names[Int((Self.normalized(heading)+22.5)/45)%8]
+        return L(names[Int((Self.normalized(heading)+22.5)/45)%8])
     }
 
     var degrees: String {

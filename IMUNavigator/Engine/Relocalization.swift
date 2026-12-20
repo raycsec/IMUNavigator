@@ -12,13 +12,26 @@ nonisolated struct Checkpoint: Codable {
     let path: [Vector]
     var geoReference: GeoReference?
     var frameYaw: Double?
+    var gravityOnly: Bool?
 
     static let url = URL.applicationSupportDirectory.appendingPathComponent("LocalCheckpoint.plist")
+    static let endpointURL = URL.applicationSupportDirectory.appendingPathComponent("ReturnEndpoint.plist")
+
+    func valid(endpoint: Bool) -> Bool {
+        guard distance.isFinite, distance>=0, (frameYaw ?? 0).isFinite, length(origin).isFinite,
+              path.count<=3072, path.allSatisfy({ length($0).isFinite }) else { return false }
+        return !endpoint || (path.count>=2 && path.last == origin)
+    }
 }
 
 final class Relocalization: ObservableObject {
     @Published var message = "环视周围环境，建立定位点"
-    @Published var available = FileManager.default.fileExists(atPath:Checkpoint.url.path)
+    @Published private(set) var available = FileManager.default.fileExists(atPath:Checkpoint.url.path)
+    @Published private(set) var endpointAvailable = FileManager.default.fileExists(atPath:Checkpoint.endpointURL.path)
+    @Published private(set) var endpoint = false {
+        didSet { if oldValue != endpoint { resetTrip() } }
+    }
+    var selectedAvailable: Bool { endpoint ? endpointAvailable : available }
     @Published var searching = false
     @Published var progress = 0.0
     @Published var returning = false
@@ -27,67 +40,141 @@ final class Relocalization: ObservableObject {
     private let queue = DispatchQueue(label:"com.raysec.map",qos:.utility)
     private var saved: Checkpoint?
     private var request = UUID()
+    private var deletions = [Bool:UUID]()
     private var deadline = 0.0
     private var runTime = Double.infinity
     private var route = RouteRecovery()
     private var gate = RouteLock()
     private var sectors = Set<Int>()
+    private var scanCenter: SIMD3<Float>?
+    private var scanTime = -Double.infinity
+
+    func beginTrip(endpoint: Bool) {
+        if self.endpoint == endpoint { resetTrip() }
+        else { self.endpoint = endpoint }
+    }
+
+    private func resetTrip() {
+        cancel()
+        saved = nil
+        backtrack([])
+        message = "环视周围环境，建立定位点"
+    }
+
+    private func resetScan() {
+        sectors.removeAll(keepingCapacity:true)
+        scanCenter = nil
+        scanTime = -.infinity
+        if progress != 0 { progress = 0 }
+    }
 
     func cancel() {
-        if busy || searching { message = available ? "定位点已保留" : "环视周围环境，建立定位点" }
+        if busy || searching {
+            if selectedAvailable { message = endpoint ? "回溯路线已保留" : "定位点已保留" }
+            else { message = "环视周围环境，建立定位点" }
+        }
         request = UUID()
         runTime = .infinity
+        deadline = 0
         searching = false
         busy = false
-        sectors.removeAll()
-        progress = 0
+        resetScan()
         gate = RouteLock()
     }
 
-    func erase() {
-        cancel()
-        saved = nil
-        available = false
-        message = "定位点已清除"
-        let id = request
+    func erase() { erase(endpoint:false) }
+    func eraseEndpoint() { erase(endpoint:true) }
+
+    private func setAvailable(_ exists: Bool, endpoint: Bool) {
+        if endpoint { endpointAvailable = exists }
+        else { available = exists }
+    }
+
+    private func erase(endpoint slot: Bool) {
+        if endpoint == slot {
+            resetTrip()
+            message = slot ? "回溯路线已清除" : "定位点已清除"
+        }
+        setAvailable(false,endpoint:slot)
+        let url = slot ? Checkpoint.endpointURL : Checkpoint.url
+        let operation = request
+        let id = UUID()
+        deletions[slot] = id
         queue.async {
             let fm = FileManager.default
-            try? fm.removeItem(at:Checkpoint.url)
-            if fm.fileExists(atPath:Checkpoint.url.path) {
-                DispatchQueue.main.async {
-                    guard self.request == id else { return }
-                    self.available = true
-                    self.message = "无法删除定位点"
+            try? fm.removeItem(at:url)
+            let exists = fm.fileExists(atPath:url.path)
+            DispatchQueue.main.async {
+                guard self.deletions[slot] == id else { return }
+                self.deletions[slot] = nil
+                if exists {
+                    self.setAvailable(true,endpoint:slot)
+                    if self.request == operation && self.endpoint == slot {
+                        self.message = slot ? "无法删除回溯路线" : "无法删除定位点"
+                    }
                 }
             }
         }
     }
 
     func scan(_ frame: ARFrame) {
-        guard !searching, !busy, case .normal = frame.camera.trackingState else { return }
+        guard !searching, !busy, frame.timestamp>scanTime,
+              abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.25 else { return }
+        guard case .normal = frame.camera.trackingState else {
+            if frame.timestamp-scanTime>0.5 { resetScan() }
+            return
+        }
+        let p = frame.camera.transform.columns.3
+        let center = SIMD3(p.x,p.y,p.z)
+        guard length(center).isFinite else { resetScan(); return }
+        if frame.timestamp-scanTime>2 || scanCenter.map({ length($0-center)>2.0 }) != false {
+            sectors.removeAll(keepingCapacity:true)
+            scanCenter = center
+        }
+        scanTime = frame.timestamp
         let f = frame.camera.transform.columns.2
-        if hypot(f.x,f.z)>0.45 {
+        if f.x.isFinite, f.z.isFinite, hypot(f.x,f.z)>0.45 {
             sectors.insert(Int(floor((atan2(Double(f.x),Double(f.z)) + .pi)*6 / .pi)) % 12)
         }
         let mapped = frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending
         let score = min(mapped ? 1 : 0.85, Double(sectors.count)/10)
         if progress != score { progress = score }
+        if score>=1 && (message == "缓慢环扫并等待建图完成" || message == "请等待视觉追踪正常") {
+            message = "环视周围环境，建立定位点"
+        }
     }
 
-    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector], reference: GeoReference?, frameYaw: Double, completion: @escaping () -> Void) {
-        guard !busy, !searching, progress >= 1, let frame = session.currentFrame,
-              case .normal = frame.camera.trackingState else { message = "缓慢环扫并等待建图完成"; return }
+    private func validScan(_ frame: ARFrame) -> Bool {
+        guard let scanCenter, frame.timestamp>=scanTime, frame.timestamp-scanTime<0.5,
+              abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.25,
+              case .normal = frame.camera.trackingState,
+              frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending else { return false }
+        let p = frame.camera.transform.columns.3
+        return length(scanCenter-SIMD3(p.x,p.y,p.z))<=2
+    }
+
+    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector], reference: GeoReference?, frameYaw: Double, saveEndpoint: Bool, completion: @escaping () -> Void) {
+        guard !busy, !searching else { return }
+        guard progress>=1, let frame = session.currentFrame, validScan(frame) else {
+            if progress>=1 { resetScan() }
+            message = "缓慢环扫并等待建图完成"
+            return
+        }
+        let slot = saveEndpoint
+        let url = slot ? Checkpoint.endpointURL : Checkpoint.url
+        let path = path.count<=3072 && path.last == position ? path : RouteRecovery.bounded(path,end:position)
         busy = true
         request = UUID()
         let id = request
         let name = UUID().uuidString
         let anchor = ARAnchor(name:name,transform:frame.camera.transform)
+        let gravityOnly = session.configuration?.worldAlignment == .gravity
         message = "保存中"
         session.getCurrentWorldMap { [weak self] map,_ in
             guard let self else { return }
             guard let map else {
                 DispatchQueue.main.async {
-                    guard id == self.request else { return }
+                    guard id == self.request, self.busy else { return }
                     self.busy = false
                     self.message = "建图失败，请重试"
                 }
@@ -97,34 +184,39 @@ final class Relocalization: ObservableObject {
             self.queue.async {
                 do {
                     let data = try NSKeyedArchiver.archivedData(withRootObject:map,requiringSecureCoding:true)
-                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path,geoReference:reference,frameYaw:frameYaw)
+                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path,geoReference:reference,frameYaw:frameYaw,gravityOnly:gravityOnly)
+                    guard record.valid(endpoint:slot) else { throw CocoaError(.fileWriteUnknown) }
                     let encoder = PropertyListEncoder()
                     encoder.outputFormat = .binary
                     let bytes = try encoder.encode(record)
-                    let folder = Checkpoint.url.deletingLastPathComponent()
+                    let folder = url.deletingLastPathComponent()
                     let staged = folder.appendingPathComponent(".checkpoint-" + id.uuidString)
                     try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
                     try bytes.write(to:staged,options:[.atomic,.completeFileProtection])
                     DispatchQueue.main.async {
                         let fm = FileManager.default
                         defer { try? fm.removeItem(at:staged) }
-                        guard id == self.request else { return }
+                        guard id == self.request, self.busy else { return }
                         self.busy = false
                         do {
-                            if fm.fileExists(atPath:Checkpoint.url.path) {
-                                _ = try fm.replaceItemAt(Checkpoint.url,withItemAt:staged,options:.usingNewMetadataOnly)
+                            if fm.fileExists(atPath:url.path) {
+                                _ = try fm.replaceItemAt(url,withItemAt:staged,options:.usingNewMetadataOnly)
                             } else {
-                                try fm.moveItem(at:staged,to:Checkpoint.url)
+                                try fm.moveItem(at:staged,to:url)
                             }
-                            self.saved = record
-                            self.available = true
-                            self.message = "已保存定位点"
+                            if self.endpoint == slot { self.saved = record }
+                            self.deletions[slot] = nil
+                            self.setAvailable(true,endpoint:slot)
+                            self.message = slot ? "已保存回溯路线" : "已保存定位点"
                             completion()
-                        } catch { self.message = "无法替换定位点" }
+                        } catch {
+                            self.setAvailable(fm.fileExists(atPath:url.path),endpoint:slot)
+                            self.message = "无法替换定位点"
+                        }
                     }
                 } catch {
                     DispatchQueue.main.async {
-                        guard id == self.request else { return }
+                        guard id == self.request, self.busy else { return }
                         self.busy = false
                         self.message = "无法保存地图"
                     }
@@ -133,12 +225,18 @@ final class Relocalization: ObservableObject {
         }
     }
 
-    func belongs(to epoch: UUID) -> Bool { saved?.epoch == epoch }
+    func nearby(epoch: UUID, recovered: String?, at position: Vector) -> Bool {
+        guard selectedAvailable, let saved, saved.epoch == epoch || saved.name == recovered else { return false }
+        let d = position-saved.origin
+        return hypot(d.x,d.y)<12 && abs(d.z)<2.4
+    }
 
     @discardableResult
     func restore(_ session: ARSession, completion: @escaping (Bool) -> Void = { _ in }) -> Bool {
-        guard available, !busy else { return false }
+        guard selectedAvailable, !busy, !searching else { return false }
         cancel()
+        let slot = endpoint
+        let url = slot ? Checkpoint.endpointURL : Checkpoint.url
         searching = true
         busy = true
         deadline = ProcessInfo.processInfo.systemUptime+18
@@ -146,16 +244,15 @@ final class Relocalization: ObservableObject {
         let id = request
         queue.async {
             do {
-                let record = try PropertyListDecoder().decode(Checkpoint.self,from:Data(contentsOf:Checkpoint.url))
-                guard record.distance.isFinite, (record.frameYaw ?? 0).isFinite, record.distance >= 0, length(record.origin).isFinite,
-                      record.path.count <= 3072, record.path.allSatisfy({ length($0).isFinite }),
+                let record = try PropertyListDecoder().decode(Checkpoint.self,from:Data(contentsOf:url))
+                guard record.valid(endpoint:slot),
                       let map = try NSKeyedUnarchiver.unarchivedObject(ofClass:ARWorldMap.self,from:record.map),
                       map.anchors.contains(where:{ $0.name == record.name })
                 else { throw CocoaError(.fileReadCorruptFile) }
                 DispatchQueue.main.async {
-                    guard self.request == id else { return }
+                    guard self.request == id, self.busy, self.searching, self.endpoint == slot else { return }
                     self.saved = record
-                    let config = SceneDepth.configuration()
+                    let config = SceneDepth.configuration(legacyHeading:record.gravityOnly != true)
                     config.initialWorldMap = map
                     self.busy = false
                     self.runTime = ProcessInfo.processInfo.systemUptime
@@ -164,10 +261,13 @@ final class Relocalization: ObservableObject {
                     completion(true)
                 }
             } catch {
+                let exists = FileManager.default.fileExists(atPath:url.path)
                 DispatchQueue.main.async {
-                    guard self.request == id else { return }
+                    guard self.request == id, self.busy, self.searching, self.endpoint == slot else { return }
                     self.busy = false
                     self.searching = false
+                    self.saved = nil
+                    self.setAvailable(exists,endpoint:slot)
                     self.message = "地图不可用，保留当前轨迹"
                     completion(false)
                 }
@@ -197,10 +297,15 @@ final class Relocalization: ObservableObject {
         returning = target != nil
     }
 
+    var distanceLeft: Double { route.distanceLeft }
+
     func advance(_ position: Vector) {
         guard returning else { return }
         route.advance(to:position)
         if target != route.target { target = route.target }
-        if route.target == nil { returning = false; message = "已回到起点" }
+        if route.target == nil {
+            returning = false
+            message = "已回到起点"
+        }
     }
 }

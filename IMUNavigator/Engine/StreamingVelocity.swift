@@ -32,11 +32,11 @@ nonisolated final class StreamingVelocity: @unchecked Sendable {
             guard let tail = samples.last, let first = samples.first,
                   tail.timestamp-first.timestamp<=1.12,
                   MLBufferData.resample(samples,end:tail.timestamp,count:40,into:&self.packet) else {
-                completion(nil,"等待连续窗口"); return
+                completion(nil,L("等待连续窗口")); return
             }
             let elapsed = tail.timestamp-self.last
             let sameSession = self.generation == token
-            guard !sameSession || elapsed>0 else { completion(nil,"过期窗口"); return }
+            guard !sameSession || elapsed>0 else { completion(nil,L("过期窗口")); return }
             if !sameSession || self.wasVehicle != vehicle || abs(elapsed-1)>0.12 {
                 for i in 240..<752 { self.packet[i] = 0 }
             }
@@ -44,10 +44,10 @@ nonisolated final class StreamingVelocity: @unchecked Sendable {
             guard let y = result else { self.generation = nil; completion(nil,status); return }
             let k = vehicle ? 3 : 0
             let v = Vector(y[k].doubleValue,y[k+1].doubleValue,y[k+2].doubleValue)
-            guard length(v)<10 else { self.generation = nil; completion(nil,"观测异常"); return }
+            guard length(v)<10 else { self.generation = nil; completion(nil,L("观测异常")); return }
             for i in 0..<512 {
                 let value = y[i+6].floatValue
-                guard value.isFinite else { self.generation = nil; completion(nil,"循环状态异常"); return }
+                guard value.isFinite else { self.generation = nil; completion(nil,L("循环状态异常")); return }
                 self.packet[240+i] = value
             }
             self.last = tail.timestamp

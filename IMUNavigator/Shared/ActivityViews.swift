@@ -4,23 +4,24 @@ struct ActivityPresentation {
     let state: NavigationReadout
     let stale: Bool
 
-    var unavailable: Bool { stale || state.phase == .interrupted || state.phase == .starting }
+    var unavailable: Bool { stale || state.phase == .interrupted || state.phase == .starting || state.phase == .uncertain || state.phase == .searching }
     var leg: NavigationReadout.Leg? { unavailable ? nil : state.leg }
     var tint: Color {
         if stale || state.phase.warning { return .orange }
-        if state.phase == .still { return .cyan }
-        return leg != nil ? .yellow : .mint
+        if state.phase == .still { return Color.rayAccent }
+        return leg != nil ? Color.rayWarm : Color.rayAccent
     }
     var status: String {
-        if stale { return "数据已过期" }
-        if state.phase.warning { return state.phase.label }
-        if leg != nil { return "原路回溯" }
-        return state.phase.label
+        if stale { return L("数据已过期") }
+        if state.phase.warning { return L(state.phase.label) }
+        if leg != nil { return L("原路回溯") }
+        return L(state.phase.label)
     }
     var source: String {
-        if stale { return "等待采样" }
-        if state.phase == .searching { return "环扫原场景" }
-        if state.phase == .matching { return "保持稳定" }
+        if stale { return L("等待采样") }
+        if state.phase == .searching { return L("环扫原场景") }
+        if state.phase == .matching { return L("保持稳定") }
+        if state.phase == .coasting || state.phase == .uncertain { return "INS" }
         return state.source
     }
     var direction: String {
@@ -81,10 +82,10 @@ struct ActivityPresentation {
     }
 
     private var compactLabel: String {
-        if unavailable { return "等待" }
+        if unavailable { return L("等待") }
         if let turn = leg?.turn { return "\(Int(abs(turn).rounded()))°" }
         if leg != nil { return leg?.instruction ?? "" }
-        if state.phase == .searching { return "重扫" }
+        if state.phase == .searching { return L("重扫") }
         return state.cardinal
     }
 
@@ -95,7 +96,7 @@ struct ActivityPresentation {
             Text(d<1000 ? "\(Int(d.rounded()))m" : "\(Int((d/1000).rounded()))k")
                 .lineLimit(1).minimumScaleFactor(0.6)
         }.font(.caption.monospacedDigit().bold()).foregroundStyle(tint)
-            .accessibilityLabel((leg != nil ? "下一点" : "累计距离")+NavigationReadout.range(d))
+            .accessibilityLabel(L(leg != nil ? "下一点" : "累计距离")+" "+NavigationReadout.range(d))
     }
 }
 
@@ -105,7 +106,7 @@ private struct ActivityDatum: View {
     var color = Color.white
     var body: some View {
         VStack(alignment:.leading,spacing:3) {
-            Text(title).foregroundStyle(.white.opacity(0.7)).font(.caption2)
+            Text(L(title)).foregroundStyle(.white.opacity(0.7)).font(.caption2)
             Text(value).font(.system(.subheadline,design:.rounded,weight:.semibold))
                 .foregroundStyle(color).monospacedDigit().contentTransition(.numericText())
         }.lineLimit(1).minimumScaleFactor(0.65)
@@ -130,7 +131,7 @@ struct ActivityBearing: View {
         HStack(spacing:7) {
             if let leg = data.leg {
                 Text(leg.instruction).foregroundStyle(data.tint)
-                Text("下一点 " + NavigationReadout.range(leg.distance))
+                Text(L("下一点")+" "+NavigationReadout.range(leg.distance))
                 Spacer(minLength:0)
                 Text(data.direction).foregroundStyle(.secondary)
             } else {
@@ -190,7 +191,7 @@ struct ActivityGallery: View {
             }
             Text("模拟数据").font(.caption).foregroundStyle(.secondary)
         }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(LinearGradient(colors:[.teal.opacity(0.4),.black],startPoint:.topLeading,endPoint:.bottomTrailing))
+            .background(LinearGradient(colors:[Color.rayCard,Color.rayBackground],startPoint:.topLeading,endPoint:.bottomTrailing))
     }
 }
 #endif

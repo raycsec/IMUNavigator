@@ -4,7 +4,7 @@ struct DiagnosticsView: View {
     @AppStorage("diagnosticDays") private var days = 7
     @AppStorage("diagnosticMB") private var megabytes = 24
     @AppStorage("diagnosticDetail") private var detailed = true
-    @State private var summary = "统计中…"
+    @State private var summary = L("统计中…")
     @State private var preparing = false
     @State private var share: LogBundle?
     @State private var confirm = false
@@ -15,50 +15,41 @@ struct DiagnosticsView: View {
     var body: some View {
         Form {
             Section {
-                VStack(alignment:.leading,spacing:10) {
-                    Label("本机日志",systemImage:"internaldrive").foregroundStyle(.mint).font(.subheadline.weight(.medium))
-                    Text(summary).font(.title3.weight(.semibold)).monospacedDigit()
-                    HStack {
-                        Text("JSON Lines").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Label("ZIP 归档",systemImage:"archivebox").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical,6)
+                Label(summary,systemImage:"internaldrive")
+                    .font(.headline).monospacedDigit().padding(.vertical,4)
                 Button { export(false) } label: {
-                    Label("导出最近一次记录",systemImage:"square.and.arrow.up")
+                    Label("导出最近一次 · ZIP",systemImage:"square.and.arrow.up")
                         .frame(maxWidth:.infinity)
                 }.buttonStyle(.glassProminent)
                 Button { export(true) } label: {
-                    Label("导出全部日志",systemImage:"archivebox")
+                    Label("导出全部 · ZIP",systemImage:"archivebox")
                         .frame(maxWidth:.infinity)
                 }.buttonStyle(.glass)
                 if preparing { ProgressView("正在打包…") }
-                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.orange) }
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Color(red:0.92,green:0.74,blue:0.55)) }
             } footer: {
-                Text("包含运动、速度、方向、精度与异常事件。排除经纬度、蓝牙标识、相机画面和世界地图。")
-            }
+                Text("不含经纬度、蓝牙标识、相机画面或空间地图。")
+            }.listRowBackground(Color.rayCard)
             Section {
                 Toggle(isOn:$detailed) { Label("详细诊断",systemImage:"waveform.path") }
                 Picker(selection:$days) {
-                    ForEach([1,3,7,14,30],id:\.self) { Text("\($0) 天").tag($0) }
+                    ForEach([1,3,7,14,30],id:\.self) { Text($0 == 1 ? L("1 天") : LF("%lld 天",Int64($0))).tag($0) }
                 } label: { Label("保留时间",systemImage:"calendar") }
                 Picker(selection:$megabytes) {
                     ForEach([8,24,64],id:\.self) { Text("\($0) MiB").tag($0) }
                 } label: { Label("容量上限",systemImage:"externaldrive") }
-            } header: { Text("采集与保留") } footer: {
-                Text("详细模式每秒记录两次传感器与模型状态，前后台切换时增加采样。超过保留时间或容量上限时自动清理最旧分片。")
-            }
+            }.listRowBackground(Color.rayCard)
             Section {
                 Button(role:.destructive) { confirm = true } label: {
                     Label("清除诊断日志",systemImage:"trash")
                 }
-            } footer: { Text("清除日志不会删除已保存的轨迹。") }
+            }.listRowBackground(Color.rayCard)
         }
         .inspectorStyle().disabled(preparing || clearing)
         .navigationTitle("诊断日志").navigationBarTitleDisplayMode(.inline)
         .task(id:"\(days)-\(megabytes)") { await updateSummary() }
         .refreshable { await updateSummary() }
-        .confirmationDialog("清除保留的诊断日志？",isPresented:$confirm,titleVisibility:.visible) {
+        .confirmationDialog("清除全部日志？",isPresented:$confirm,titleVisibility:.visible) {
             Button("清除",role:.destructive) {
                 clearing = true
                 Task {
@@ -68,7 +59,7 @@ struct DiagnosticsView: View {
                 }
             }
             Button("取消",role:.cancel) {}
-        }
+        } message: { Text("清除日志不影响轨迹。") }
         .sheet(item:$share) { item in LogShare(url:item.url) }
     }
 
@@ -86,7 +77,7 @@ struct DiagnosticsView: View {
                 let url = try await log.export(all:all)
                 share = LogBundle(url:url)
                 summary = await log.summary()
-            } catch { message = "没有可导出的记录或导出失败 · "+error.localizedDescription }
+            } catch { message = LF("导出失败 · %@",error.localizedDescription) }
         }
     }
 }

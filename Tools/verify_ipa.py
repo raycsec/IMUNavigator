@@ -12,6 +12,10 @@ with ZipFile(ipa) as bundle:
     assert root+'TartanLicense.txt' in bundle.namelist()
     for base,suffix in [(root,''),(root+'PlugIns/INSLiveActivityExtension.appex/','.INSLiveActivity')]:
         info=plistlib.loads(bundle.read(base+'Info.plist'))
+        for language in ("en","zh-Hans"):
+            strings=base+language+".lproj/Localizable.strings"
+            assert len(bundle.read(strings))>300,strings
+            if not suffix: assert base+language+".lproj/InfoPlist.strings" in bundle.namelist()
         print(info['CFBundleIdentifier'],info['CFBundleShortVersionString'],info['CFBundleVersion'],info['MinimumOSVersion'])
         assert info['CFBundleIdentifier']=='com.raysec.IMUNavigator'+suffix
         values = (info['CFBundleShortVersionString'],info['CFBundleVersion'],info['MinimumOSVersion'])

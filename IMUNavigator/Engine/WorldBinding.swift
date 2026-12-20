@@ -91,17 +91,21 @@ struct WorldBinding {
     private(set) var reference: GeoReference?
     private var anchor: XY?
     private var pairs = [Pair]()
+    private var recovery = [Pair]()
+    private var recovering = false
 
     mutating func restore(_ reference: GeoReference?) {
         self.reference = reference
         anchor = reference?.anchor
         pairs.removeAll(keepingCapacity:true)
+        recovery.removeAll(keepingCapacity:true)
+        recovering = false
     }
 
     mutating func observe(_ fix: SatelliteFix, point: Vector, now: Double) {
         guard abs(now-fix.time)<=0.75, fix.accuracy>0, fix.accuracy<=10,
               abs(fix.latitude)<=90, abs(fix.longitude)<=180, length(point).isFinite else { return }
-        if let previous = pairs.last {
+        if let previous = pairs.last ?? recovery.last {
             guard fix.time-previous.time>=0.75 else { return }
             if fix.time-previous.time>12 { restore(reference) }
         }
@@ -110,11 +114,17 @@ struct WorldBinding {
         let base = anchor ?? geo
         guard let enu = TangentPlane(base).project(geo) else { return }
         let sigma = max(1,fix.accuracy)
+        let pair = Pair(local:p,world:enu,sigma:sigma,time:fix.time)
         if let ref = reference {
             let local = p-ref.pivot, world = enu-ref.offset
             let error = ref.aligned ? length(world-rotated(local,ref.yaw)) : abs(length(world)-length(local))
-            guard error<=max(5,2.5*hypot(sigma,ref.accuracy)) else { return }
+            if error>max(5,2.5*hypot(sigma,ref.accuracy)) || recovering {
+                guard pairs.isEmpty, ref.aligned, sigma<=6, error<500 else { return }
+                recover(pair,reference:ref)
+                return
+            }
         }
+        recovery.removeAll(keepingCapacity:true)
         if let last = pairs.last {
             let travel = length(p-last.local)
             let uncertainty = 2.5*hypot(sigma,last.sigma)
@@ -125,10 +135,56 @@ struct WorldBinding {
             }
         }
         anchor = base
-        pairs.append(Pair(local:p,world:enu,sigma:sigma,time:fix.time))
+        pairs.append(pair)
         if pairs.count>96 { pairs.removeFirst() }
         guard pairs.count>=4 else { return }
         fit(base:base)
+    }
+
+    // Validate relative motion independently of the accumulated translation error.
+    private mutating func recover(_ pair: Pair, reference ref: GeoReference) {
+        if let previous = recovery.last {
+            let dt = pair.time-previous.time
+            let travel = rotated(pair.local-previous.local,ref.yaw)
+            let innovation = length(pair.world-previous.world-travel)
+            let limit = 2.5*hypot(pair.sigma,previous.sigma)+0.1*length(travel)+2*dt
+            if dt>3 || length(travel)>100*dt || innovation>limit {
+                if recovering && dt<=3 { return }
+                recovery.removeAll(keepingCapacity:true)
+                recovering = false
+            }
+        }
+        recovery.append(pair)
+        if recovery.count>12 { recovery.removeFirst() }
+        guard recovery.count>=5, let first = recovery.first, pair.time-first.time>=3 else { return }
+        let baseline = rotated(pair.local-first.local,ref.yaw)
+        let observed = pair.world-first.world
+        let noise = hypot(first.sigma,pair.sigma)
+        if !recovering {
+            guard min(length(baseline),length(observed))>=max(12,3*noise),
+                  length(observed-baseline)<=2.5*noise+0.15*length(baseline),
+                  dot(observed,baseline)>0.95*length(observed)*length(baseline) else { return }
+        }
+        let recent = recovery.suffix(5)
+        var target = XY.zero, weight = 0.0
+        for s in recent {
+            let offset = s.world-rotated(s.local-ref.pivot,ref.yaw)
+            target += offset*s.weight
+            weight += s.weight
+        }
+        target /= weight
+        for s in recent {
+            let residual = s.world-target-rotated(s.local-ref.pivot,ref.yaw)
+            guard length(residual)<=3*s.sigma+2 else { return }
+        }
+        var next = ref
+        next.offset += limited(target-ref.offset,2)
+        reference = next
+        recovering = length(target-next.offset)>1
+        if !recovering {
+            pairs = Array(recent)
+            recovery.removeAll(keepingCapacity:true)
+        }
     }
 
     private mutating func fit(base: XY) {

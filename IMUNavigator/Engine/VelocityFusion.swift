@@ -24,8 +24,8 @@ final class VelocityFusion {
     private var shortEstimate: (Double,Vector)?
     private var sequenceEstimate: (Double,Vector)?
     private var background = false
-    private(set) var shortStatus = "等待步行"
-    private(set) var sequenceStatus = "等待运动"
+    private(set) var shortStatus = L("等待步行")
+    private(set) var sequenceStatus = L("等待运动")
     private(set) var shortVelocity = SIMD2<Double>.zero
     private(set) var shortCount = 0
     private(set) var sequenceCount = 0
@@ -54,8 +54,8 @@ final class VelocityFusion {
         shortStart = nil
         shortModel.resetWindow()
         choice = "旁路"
-        shortStatus = "等待步行窗口"
-        sequenceStatus = "等待惯导窗口"
+        shortStatus = L("等待步行窗口")
+        sequenceStatus = L("等待惯导窗口")
         if calibration {
             platform = nil
             lastFix = -.infinity
@@ -85,7 +85,7 @@ final class VelocityFusion {
     func summary(applied: Bool) -> String {
         let a = sequenceGate.rmse.map { String(format:"%.2f",$0) } ?? "—"
         let b = shortGate.rmse.map { String(format:"%.2f",$0) } ?? "—"
-        return (applied ? choice : "旁路")+" · "+a+" / "+b+" m/s"
+        return (applied ? choice : L("旁路"))+" · "+a+" / "+b+" m/s"
     }
 
     func tick(time: Double, rotation: simd_quatd, force: Vector, gyro: Vector,
@@ -95,7 +95,7 @@ final class VelocityFusion {
         platform = riding
         if !walking && !riding || hot {
             if lastTime.isFinite { reset(calibration:false) }
-            if hot { shortStatus = "温控暂停"; sequenceStatus = shortStatus }
+            if hot { shortStatus = L("温控暂停"); sequenceStatus = shortStatus }
             return nil
         }
         if lastTime.isFinite && time-lastTime>0.08 { reset(calibration:time-lastTime>0.2) }
@@ -158,7 +158,7 @@ final class VelocityFusion {
                         guard let self,self.generation==stamp.generation else { return }
                         self.sequenceBusy = false
                         guard self.accepts(stamp,0.5) else { return }
-                        self.sequenceStatus = (riding ? "车载 " : "行人 ")+info
+                        self.sequenceStatus = (riding ? L("车载 ") : L("行人 "))+info
                         self.sequenceEstimate = nil
                         guard let vector else { return }
                         self.sequenceCount += 1

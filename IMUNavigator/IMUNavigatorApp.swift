@@ -6,6 +6,12 @@ struct IMUNavigatorApp: App {
     @StateObject var engine = SensorFusionEngine()
     #if DEBUG && targetEnvironment(simulator)
     init() {
+        if let locale = ProcessInfo.processInfo.environment["RAYSEC_LANGUAGE"] {
+            let english = locale == "en"
+            precondition(L("设置") == (english ? "Settings" : "设置"))
+            precondition(L("原路返回") == (english ? "Retrace" : "原路返回"))
+            precondition(L("北") == (english ? "N" : "北"))
+        }
         if let inventory = ProcessInfo.processInfo.environment["RAYSEC_SYMBOLS"] {
             let symbols = inventory.split(separator:",").map(String.init)
             var missing = symbols.filter { UIImage(systemName:$0) == nil }

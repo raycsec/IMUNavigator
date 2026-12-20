@@ -25,11 +25,8 @@ private struct CalibrationSheet: View, Equatable {
             ScrollView {
                 VStack(spacing:20) {
                     Image(systemName:"iphone.gen3.landscape")
-                        .font(.system(size:46,weight:.light)).foregroundStyle(.mint).padding(.top,12)
-                    VStack(spacing:6) {
-                        Text("平放手机，保持静止 5 秒").font(.headline)
-                        Text("检测到移动时会重新计时。").font(.subheadline).foregroundStyle(.secondary)
-                    }.multilineTextAlignment(.center)
+                        .font(.system(size:46,weight:.light)).foregroundStyle(Color.rayAccent).padding(.top,12)
+                    Text("平放手机，保持静止 5 秒").font(.headline).multilineTextAlignment(.center)
                     TimelineView(.periodic(from:.now,by:0.1)) { _ in
                         let sample = engine.liveEarthAcc
                         let progress = engine.calibrationProgress
@@ -39,7 +36,7 @@ private struct CalibrationSheet: View, Equatable {
                             CalibrationBar(axis:"垂直 · Z",value:sample.z)
                             if calibrating {
                                 ProgressView(value:progress) {
-                                    Text(progress == 0 ? "等待静止" : "采集中")
+                                    Text(L(progress == 0 ? "等待静止" : "采集中"))
                                 } currentValueLabel: {
                                     Text(progress,format:.percent.precision(.fractionLength(0)))
                                 }.font(.subheadline.monospacedDigit())
@@ -62,7 +59,7 @@ private struct CalibrationSheet: View, Equatable {
                     }
                 }.padding().controlSize(.large)
             }
-            .background(InspectorBackground()).tint(.mint)
+            .background(InspectorBackground()).tint(Color.rayAccent)
             .navigationTitle("静态零偏校准").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
@@ -81,13 +78,13 @@ private struct CalibrationBar: View {
 
     var body: some View {
         VStack(spacing:7) {
-            LabeledContent(axis,value:String(format:"%+.3f",value)).font(.subheadline.monospacedDigit())
+            LabeledContent(L(axis),value:String(format:"%+.3f",value)).font(.subheadline.monospacedDigit())
             GeometryReader { geo in
                 let width = geo.size.width/2
                 let delta = width*CGFloat(min(max(value/2,-1),1))
                 ZStack(alignment:.leading) {
                     Capsule().fill(.secondary.opacity(0.18))
-                    Capsule().fill(abs(value)<0.1 ? Color.mint : .orange)
+                    Capsule().fill(abs(value)<0.1 ? Color.rayAccent : Color(red:0.92,green:0.74,blue:0.55))
                         .frame(width:abs(delta)).offset(x:width+min(0,delta))
                     Rectangle().fill(.secondary).frame(width:1).offset(x:width)
                 }

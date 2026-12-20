@@ -84,9 +84,9 @@ nonisolated struct RouteMesh: Sendable {
         let lowest = Float((low.z-center.z)*scale)
         let light = normalize(Position(0.25,0.94,0.44))
         var normal = Position(0,1,0)
-        let cyan = Position(0.03,0.95,0.87)
-        let blue = Position(0.14,0.45,1)
-        let violet = Position(0.83,0.55,1)
+        let cyan = Position(0.72,0.86,0.95)
+        let blue = Position(0.34,0.57,0.88)
+        let violet = Position(0.97,0.73,0.50)
         for (i,p) in points.enumerated() {
             let previous = points[max(0,i-1)]
             let next = points[min(points.count-1,i+1)]

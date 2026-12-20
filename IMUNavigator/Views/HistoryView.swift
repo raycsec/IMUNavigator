@@ -65,12 +65,12 @@ private struct ArchiveList: View, Equatable {
         let visible = files.filter { !reserved($0.id) }
         NavigationStack {
             Group {
-                if !ready { ProgressView("正在读取轨迹库…") }
+                if !ready { ProgressView("正在加载…") }
                 else if visible.isEmpty { empty }
                 else { library(visible) }
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(InspectorBackground()).tint(.mint)
+            .background(InspectorBackground()).tint(Color.rayAccent)
             .navigationTitle("轨迹库")
             .task(id:refresh) { await load() }
             .onChange(of:recording) { _,_ in refresh += 1 }
@@ -95,34 +95,18 @@ private struct ArchiveList: View, Equatable {
         ScrollView {
             VStack(spacing:24) {
                 Image(systemName:recording ? "record.circle" : "map.fill")
-                    .font(.system(size:52,weight:.light)).symbolRenderingMode(.hierarchical).foregroundStyle(.mint)
-                    .frame(width:104,height:104).glassEffect(.regular,in:.circle)
+                    .font(.system(size:42,weight:.light)).symbolRenderingMode(.monochrome).foregroundStyle(Color.rayAccent)
+                    .frame(width:96,height:96).background(Color.rayCard,in:.circle)
                     .accessibilityHidden(true)
-                VStack(spacing:10) {
-                    Text(recording ? "正在记录轨迹" : finishing.isEmpty ? "尚无轨迹" : "正在保存轨迹")
-                        .font(.title2.bold())
-                    Text(recording ? "结束记录后，可在这里回看和导出轨迹。" : finishing.isEmpty ? "在导航页开始一次记录。完成后，轨迹会自动保存在此设备上。" : "正在写入最后一批记录，完成后会自动显示。")
-                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .frame(maxWidth:300)
-                }
+                Text(L(recording ? "正在记录" : finishing.isEmpty ? "暂无轨迹" : "正在保存"))
+                    .font(.title2.bold())
                 if let onNavigate {
                     Button(action:onNavigate) {
-                        Label(recording ? "返回导航" : "前往导航",systemImage:"location.fill")
+                        Label(L(recording ? "返回导航" : "前往导航"),systemImage:"location.fill")
                             .padding(.horizontal,16)
                     }.buttonStyle(.glassProminent).controlSize(.large)
                 }
-                HStack {
-                    Label("三维回看",systemImage:"cube")
-                    Spacer()
-                    Label("逐点查看",systemImage:"scope")
-                    Spacer()
-                    Label("原始数据",systemImage:"square.and.arrow.up")
-                }
-                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                .padding(.horizontal,14).padding(.vertical,16)
-                .background(.thinMaterial,in:.rect(cornerRadius:18))
-                .padding(.top,10)
-            }.padding(.horizontal,20).padding(.vertical,44)
+            }.padding(.horizontal,20).padding(.vertical,58).frame(maxWidth:.infinity)
         }.refreshable { await load() }
     }
 
@@ -135,19 +119,19 @@ private struct ArchiveList: View, Equatable {
         return List {
             Section {
                 HStack {
-                    Label("\(visible.count) 条轨迹",systemImage:"map").foregroundStyle(.mint)
+                    Label(visible.count == 1 ? L("1 条轨迹") : LF("%lld 条轨迹",Int64(visible.count)),systemImage:"map").foregroundStyle(Color.rayAccent)
                     Spacer()
                     Text(ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)).monospacedDigit()
                 }.font(.headline)
                 if recording || !finishing.isEmpty {
-                    Label(recording ? "当前记录结束后自动收录" : "正在完成最后一次写入",systemImage:"clock")
+                    Label(L(recording ? "正在记录" : "正在保存"),systemImage:"clock")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }
+            }.listRowBackground(Color.rayCard)
             if matching.isEmpty {
                 ContentUnavailableView.search(text:query)
             } else {
-                Section("按创建时间排列") {
+                Section {
                     ForEach(matching) { file in
                         NavigationLink {
                             SessionDetailView(fileURL:file.id,onDeleted:{ refresh += 1 })
@@ -158,10 +142,10 @@ private struct ArchiveList: View, Equatable {
                             Button(role:.destructive) { pendingDelete = file } label: {
                                 Label("删除",systemImage:"trash")
                             }
-                            ShareLink(item:file.id) { Label("导出",systemImage:"square.and.arrow.up") }.tint(.teal)
+                            ShareLink(item:file.id) { Label("导出",systemImage:"square.and.arrow.up") }.tint(Color.rayAccent)
                         }
                     }
-                }
+                }.listRowBackground(Color.rayCard)
             }
         }
         .scrollContentBackground(.hidden)
@@ -173,8 +157,8 @@ private struct ArchiveList: View, Equatable {
         let date = file.date.formatted(date:.numeric,time:.standard)
         return HStack(spacing:12) {
             Image(systemName:file.format == "SQLite" ? "externaldrive.fill" : "doc.text.fill")
-                .font(.body).foregroundStyle(.mint).frame(width:36,height:36)
-                .background(.mint.opacity(0.1),in:.rect(cornerRadius:11))
+                .font(.body).foregroundStyle(Color.rayAccent).frame(width:36,height:36)
+                .background(Color.rayInset,in:.rect(cornerRadius:11))
             VStack(alignment:.leading,spacing:5) {
                 Text(file.name ?? date).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 let size = ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)
@@ -230,25 +214,22 @@ struct SessionDetailView: View {
 
     var body: some View {
         Group {
-            if isLoading { ProgressView("正在读取轨迹…") }
+            if isLoading { ProgressView("正在加载…") }
             else if exportOnly {
                 ContentUnavailableView {
-                    Label("文件过大，无法整段预览",systemImage:"doc.text")
-                } description: {
-                    Text("JSON 或旧版数据库的单条记录超过 32 MiB，可导出原文件查看。")
+                    Label("记录超过 32 MiB",systemImage:"doc.text")
                 } actions: {
                     ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
                 }
             } else if let data = session {
                 preview(data)
             } else {
-                ContentUnavailableView("无法读取轨迹",systemImage:"exclamationmark.triangle",
-                                       description:Text("请检查文件格式，也可以从右上角导出原文件。"))
+                ContentUnavailableView("无法读取轨迹",systemImage:"exclamationmark.triangle")
             }
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity)
-        .background(InspectorBackground()).tint(.mint)
-        .navigationTitle(ArchiveFile.title(currentURL) ?? session?.metadata.startTime.formatted(date:.numeric,time:.shortened) ?? "轨迹详情")
+        .background(InspectorBackground()).tint(Color.rayAccent)
+        .navigationTitle(ArchiveFile.title(currentURL) ?? session?.metadata.startTime.formatted(date:.numeric,time:.shortened) ?? L("轨迹详情"))
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of:recordGNSS) { _,enabled in if !enabled && display == 2 { display = 0 } }
         .toolbar {
@@ -308,7 +289,7 @@ struct SessionDetailView: View {
                 HStack {
                     VStack(alignment:.leading,spacing:4) {
                         Text(String(format:"%.1f m",data.totalDistance)).font(.title2.weight(.semibold))
-                        Text("\(data.points.count) 个预览点").font(.caption).foregroundStyle(.secondary)
+                        Text(data.points.count == 1 ? L("1 个预览点") : LF("%lld 个预览点",Int64(data.points.count))).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if altitude || errorChart || residual {
@@ -343,12 +324,7 @@ struct SessionDetailView: View {
                 }
             }
             .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
-            .background(.black.opacity(0.26)).clipShape(.rect(cornerRadius:20))
-            if !compact && display != 2 {
-                Label(display == 1 ? "轻点轨迹查看采样数据" : "切换到平面视图可逐点查看",
-                      systemImage:display == 1 ? "scope" : "square.grid.2x2")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            .background(Color.rayInset).clipShape(.rect(cornerRadius:20))
         }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
     }
 
@@ -356,7 +332,7 @@ struct SessionDetailView: View {
         let name = newName.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !name.isEmpty,!name.hasPrefix("."),!name.contains("/"),!name.contains(":"),
               name.rangeOfCharacter(from:.controlCharacters) == nil else {
-            failure = "请输入有效名称，避免使用斜杠、冒号或以点开头。"
+            failure = L("名称不能含斜杠、冒号或以点开头。")
             return
         }
         let destination = currentURL.deletingLastPathComponent().appendingPathComponent(name,isDirectory:false)
@@ -469,22 +445,22 @@ private struct HistoryPointInspector: View {
         ScrollView {
             VStack(spacing:16) {
                 HStack {
-                    Label("采样点 \(point.id)",systemImage:"scope").font(.headline)
+                    Label(LF("采样点 %lld", Int64(point.id)),systemImage:"scope").font(.headline)
                     Spacer()
                     Text(Date(timeIntervalSince1970:point.timestamp),format:.dateTime.hour().minute().second())
                         .font(.subheadline).foregroundStyle(.secondary)
                 }.padding(.top,8)
                 if let meters = point.recoveredDistance {
-                    Label(String(format:"计步补记 %.2f m · 无方向",meters),systemImage:"figure.walk")
-                        .foregroundStyle(.cyan)
+                    Label(LF("计步补记 %.2f m · 无方向",meters),systemImage:"figure.walk")
+                        .foregroundStyle(Color.rayAccent)
                 }
                 if let seconds = point.gapSeconds {
-                    Label(String(format:"传感器断档 %.2f s",seconds),systemImage:"clock")
-                        .foregroundStyle(.orange)
+                    Label(LF("传感器断档 %.2f s",seconds),systemImage:"clock")
+                        .foregroundStyle(Color(red:0.92,green:0.74,blue:0.55))
                 }
                 InstrumentCard(title:"运动状态",icon:"location.north.line") {
                     LabeledContent("定位来源",value:point.source.rawValue)
-                    LabeledContent("零速修正",value:point.isZUPTActive ? "已触发" : "未触发")
+                    LabeledContent("零速修正",value:L(point.isZUPTActive ? "已触发" : "未触发"))
                     LabeledContent("位置 · m",value:String(format:"%.2f, %.2f, %.2f",point.x,point.y,point.z))
                     LabeledContent("航向",value:String(format:"%.1f°",point.heading))
                     LabeledContent("速度",value:String(format:"%.2f m/s",point.speed))
@@ -528,9 +504,9 @@ struct NavigationCharts: View {
             if altitude {
                 InstrumentCard(title:"相对高度 · m",icon:"mountain.2") {
                     Chart(points) { point in
-                        LineMark(x:.value("秒",point.timestamp-first),y:.value("高度",point.z))
-                            .foregroundStyle(.mint)
-                    }.chartXAxisLabel("秒").frame(height:140)
+                        LineMark(x:.value(L("秒"),point.timestamp-first),y:.value(L("高度"),point.z))
+                            .foregroundStyle(Color.rayAccent)
+                    }.chartXAxisLabel(L("秒")).frame(height:140)
                 }
             }
             if errorChart {
@@ -538,26 +514,26 @@ struct NavigationCharts: View {
                                icon:"chart.xyaxis.line") {
                     Chart(points) { point in
                         let value = mode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
-                        AreaMark(x:.value("秒",point.timestamp-first),y:.value("误差估计",value))
-                            .foregroundStyle(.orange.opacity(0.35))
-                    }.chartXAxisLabel("秒").frame(height:140)
+                        AreaMark(x:.value(L("秒"),point.timestamp-first),y:.value(L("误差估计"),value))
+                            .foregroundStyle(Color(red:0.92,green:0.74,blue:0.55).opacity(0.35))
+                    }.chartXAxisLabel(L("秒")).frame(height:140)
                 }
             }
             if residual {
                 InstrumentCard(title:"速度残差 · m/s",icon:"waveform.path") {
                     Chart(points) { point in
-                        LineMark(x:.value("秒",point.timestamp-first),y:.value("速度残差",point.residual))
-                            .foregroundStyle(.cyan)
-                    }.chartXAxisLabel("秒").frame(height:112)
+                        LineMark(x:.value(L("秒"),point.timestamp-first),y:.value(L("速度残差"),point.residual))
+                            .foregroundStyle(Color.rayAccent)
+                    }.chartXAxisLabel(L("秒")).frame(height:112)
                 }
                 if points.contains(where:{ $0.accResidual != nil }) {
                     InstrumentCard(title:"加速度残差 · m/s²",icon:"waveform") {
                         Chart(points) { point in
                             if let a = point.accResidual {
-                                LineMark(x:.value("秒",point.timestamp-first),y:.value("加速度残差",a))
-                                    .foregroundStyle(.orange)
+                                LineMark(x:.value(L("秒"),point.timestamp-first),y:.value(L("加速度残差"),a))
+                                    .foregroundStyle(Color(red:0.92,green:0.74,blue:0.55))
                             }
-                        }.chartXAxisLabel("秒").frame(height:112)
+                        }.chartXAxisLabel(L("秒")).frame(height:112)
                     }
                 }
             }

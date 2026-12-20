@@ -12,7 +12,7 @@ struct INSLiveActivity: Widget {
         ActivityConfiguration(for:INSActivityAttributes.self) { context in
             let data = ActivityPresentation(state:context.state,stale:context.isStale)
             LiveNavigationCard(data:data)
-                .activityBackgroundTint(Color(red:0.028,green:0.105,blue:0.13).opacity(0.92))
+                .activityBackgroundTint(Color.rayCard.opacity(0.96))
                 .activitySystemActionForegroundColor(data.tint)
         } dynamicIsland: { context in
             let data = ActivityPresentation(state:context.state,stale:context.isStale)

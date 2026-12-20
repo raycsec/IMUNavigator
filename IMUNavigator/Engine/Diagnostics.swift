@@ -125,7 +125,7 @@ nonisolated final class Diagnostics: @unchecked Sendable {
                 self.prune()
                 let urls = self.files()
                 let size = urls.reduce(0) { $0+((try? $1.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0) }
-                c.resume(returning:self.failure ?? "\(urls.count) 个分片 · "+ByteCountFormatter.string(fromByteCount:Int64(size),countStyle:.file))
+                c.resume(returning:self.failure ?? LF("%d 个分片",Int32(urls.count))+" · "+ByteCountFormatter.string(fromByteCount:Int64(size),countStyle:.file))
             }
         }
     }

@@ -73,16 +73,16 @@ private final class DepthSurface: UIView, MTKViewDelegate {
     override init(frame: CGRect) {
         super.init(frame:frame)
         clipsToBounds = true
-        backgroundColor = UIColor(red:0.02,green:0.065,blue:0.09,alpha:0.93)
+        backgroundColor = UIColor(red:0.058,green:0.078,blue:0.106,alpha:0.93)
         metal.isPaused = true
         metal.depthStencilPixelFormat = .depth32Float
-        metal.clearColor = MTLClearColor(red:0.02,green:0.065,blue:0.09,alpha:1)
+        metal.clearColor = MTLClearColor(red:0.058,green:0.078,blue:0.106,alpha:1)
         metal.isUserInteractionEnabled = false
         (metal.layer as? CAMetalLayer)?.developerHUDProperties = ["mode":"disabled"]
         metal.delegate = self
         addSubview(metal)
         let mark = UIImageView(image:UIImage(systemName:"cube"))
-        mark.tintColor = .systemMint
+        mark.tintColor = UIColor(red:0.725,green:0.851,blue:0.91,alpha:1)
         mark.contentMode = .scaleAspectFit
         badge.font = .systemFont(ofSize:11,weight:.semibold)
         badge.textColor = .white
@@ -109,8 +109,8 @@ private final class DepthSurface: UIView, MTKViewDelegate {
             message.trailingAnchor.constraint(equalTo:trailingAnchor,constant:-8)
         ])
         isAccessibilityElement = true
-        accessibilityLabel = "局部三维点云"
-        accessibilityHint = "拖动旋转，双指缩放，轻点两次还原"
+        accessibilityLabel = L("局部三维点云")
+        accessibilityHint = L("拖动旋转，双指缩放，轻点两次还原")
         addGestureRecognizer(UIPanGestureRecognizer(target:self,action:#selector(pan(_:))))
         addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(pinch(_:))))
         let reset = UITapGestureRecognizer(target:self,action:#selector(resetView))
@@ -165,7 +165,7 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         self.preview = preview
         self.sharingGPU = sharingGPU
         if replaced && preview { metal.setNeedsDisplay() }
-        badge.text = preview ? "模拟点云" : "LiDAR · 3D"
+        badge.text = preview ? L("模拟点云") : "LiDAR · 3D"
         updateActivity()
     }
 
@@ -221,7 +221,8 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         stamp = -.infinity
     }
 
-    private func show(_ text: String?) {
+    private func show(_ messageKey: String?) {
+        let text = messageKey.map(L)
         if message.text == text { return }
         message.text = text
         message.isHidden = text == nil

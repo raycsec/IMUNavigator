@@ -27,7 +27,9 @@ extension MotionSample {
         timestamp = data.timestamp
         heading = data.heading
         yaw = data.attitude.yaw
-        magnetic = data.magneticField.accuracy != .uncalibrated
+        let field = data.magneticField
+        let magnitude = length(Vector(field.field.x,field.field.y,field.field.z))
+        magnetic = (field.accuracy == .high || field.accuracy == .medium) && (18...75).contains(magnitude)
         rotation = simd_quatd(ix:q.x,iy:q.y,iz:q.z,r:q.w)
         device = Vector(a.x,a.y,a.z)
         gyro = Vector(g.x,g.y,g.z)

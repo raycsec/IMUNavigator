@@ -64,6 +64,8 @@
 				Shared/INSActivityAttributes.swift,
 				Shared/NavigationReadout.swift,
 				Shared/ActivityViews.swift,
+				Shared/Palette.swift,
+				Shared/Localization.swift,
 			);
 			target = 5706CC022FCB3ECA0087FFA0 /* INSLiveActivityExtension */;
 		};
@@ -209,6 +211,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = 5706CBE82FCB3E540087FFA0;
@@ -400,19 +403,19 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 412;
+				CURRENT_PROJECT_VERSION = 420;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = IMUNavigator/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "扫描蓝牙";
-				INFOPLIST_KEY_NSCameraUsageDescription = "需要使用ARKit进行视觉定位";
-				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持续获取GNSS信息";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要获取GNSS定位";
-				INFOPLIST_KEY_NSMotionUsageDescription = "需要使用IMU进行后台惯性导航";
-                INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "我们需要您的允许才能将赞赏码保存到系统相册，此举将不会读取您的相册内容。";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Record nearby Bluetooth beacons.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Use the camera for positioning and recognizing saved endpoints.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Correct the track using location in the foreground and background.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Correct the track using satellite position and speed.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "Estimate movement using motion sensors and steps.";
+                INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Save the support QR code to Photos.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -424,7 +427,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.1.2;
+				MARKETING_VERSION = 4.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.raysec.IMUNavigator;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -447,19 +450,19 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 412;
+				CURRENT_PROJECT_VERSION = 420;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = IMUNavigator/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "扫描蓝牙";
-				INFOPLIST_KEY_NSCameraUsageDescription = "需要使用ARKit进行视觉定位";
-				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "需要持续获取GNSS信息";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "需要获取GNSS定位";
-				INFOPLIST_KEY_NSMotionUsageDescription = "需要使用IMU进行后台惯性导航";
-                INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "我们需要您的允许才能将赞赏码保存到系统相册，此举将不会读取您的相册内容。";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Record nearby Bluetooth beacons.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Use the camera for positioning and recognizing saved endpoints.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Correct the track using location in the foreground and background.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Correct the track using satellite position and speed.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "Estimate movement using motion sensors and steps.";
+                INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Save the support QR code to Photos.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -471,7 +474,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.1.2;
+				MARKETING_VERSION = 4.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.raysec.IMUNavigator;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -496,7 +499,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = YES;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 412;
+				CURRENT_PROJECT_VERSION = 420;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = INSLiveActivity/Info.plist;
@@ -507,7 +510,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.1.2;
+				MARKETING_VERSION = 4.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.raysec.IMUNavigator.INSLiveActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -529,7 +532,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = YES;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 412;
+				CURRENT_PROJECT_VERSION = 420;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = INSLiveActivity/Info.plist;
@@ -540,7 +543,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.1.2;
+				MARKETING_VERSION = 4.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.raysec.IMUNavigator.INSLiveActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

@@ -4,7 +4,9 @@ import simd
 struct RouteRecovery {
     private var path = [Vector]()
     private var previous: Vector?
-    var target: Vector? { path.last }
+    private var remaining = 0.0
+    private(set) var distanceLeft = 0.0
+    private(set) var target: Vector?
 
     static func bounded(_ source: [Vector], end: Vector, limit: Int = 3072) -> [Vector] {
         guard limit>=2, !source.isEmpty else { return [end] }
@@ -46,6 +48,9 @@ struct RouteRecovery {
     mutating func begin(_ positions: [Vector]) {
         path = positions
         previous = nil
+        target = path.last
+        remaining = zip(path,path.dropFirst()).reduce(0.0) { $0+length($1.1-$1.0) }
+        distanceLeft = remaining
     }
 
     mutating func advance(to position: Vector) {
@@ -62,6 +67,24 @@ struct RouteRecovery {
             }
             guard length(next-closest)<0.85 else { break }
             path.removeLast()
+            if let following = path.last { remaining = max(0,remaining-length(following-next)) }
+        }
+        target = path.last
+        guard let immediate = path.last else { distanceLeft = 0; return }
+        let first = immediate-position
+        distanceLeft = remaining+length(first)
+        guard length(first)<2.5 else { return }
+        let direction = normalize(first)
+        var distance = length(first)
+        var last = immediate
+        for p in path.dropLast().reversed().prefix(48) {
+            distance += length(p-last)
+            let offset = p-position
+            let along = dot(offset,direction)
+            guard distance<=3.5, along>0, abs(p.z-immediate.z)<1.1,
+                  length(offset-direction*along)<0.65 else { break }
+            target = p
+            last = p
         }
     }
 }

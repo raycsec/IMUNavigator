@@ -3,9 +3,9 @@ import UIKit
 import simd
 
 enum SceneDepth {
-    static func configuration() -> ARWorldTrackingConfiguration {
+    static func configuration(legacyHeading: Bool = false) -> ARWorldTrackingConfiguration {
         let config = ARWorldTrackingConfiguration()
-        config.worldAlignment = .gravityAndHeading
+        config.worldAlignment = legacyHeading ? .gravityAndHeading : .gravity
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
@@ -169,7 +169,7 @@ final class WorldTrail {
     func attach(to view: UIView) {
         line.fillColor = nil
         line.lineWidth = 4
-        line.strokeColor = UIColor.systemMint.cgColor
+        line.strokeColor = UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).cgColor
         line.lineCap = .round
         line.lineJoin = .round
         line.shadowColor = UIColor.black.cgColor

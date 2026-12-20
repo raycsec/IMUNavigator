@@ -25,6 +25,6 @@ struct MainView: View {
         }
         .tabBarMinimizeBehavior(.never)
         .symbolRenderingMode(.monochrome)
-        .tint(.mint)
+        .tint(Color.rayAccent)
     }
 }
