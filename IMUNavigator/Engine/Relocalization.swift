@@ -55,8 +55,8 @@ private nonisolated enum EndpointFiles {
     }
 
     static func publish(_ staged: URL, to destination: URL, archive: UUID?, token: UUID) throws {
-        let fm = FileManager.default
         try state.withLock { state in
+            let fm = FileManager.default
             if let archive, state.pending[archive] != token { throw CocoaError(.userCancelled) }
             if fm.fileExists(atPath:destination.path) {
                 _ = try fm.replaceItemAt(destination,withItemAt:staged,options:.usingNewMetadataOnly)
@@ -92,7 +92,7 @@ private nonisolated enum EndpointFiles {
             bytes += entry.size
             if entry.id != newest && (i>=16 || bytes>limit) {
                 state.withLock { state in
-                    if state.newest == token { try? fm.removeItem(at:url(entry.id)) }
+                    if state.newest == token { try? FileManager.default.removeItem(at:url(entry.id)) }
                 }
             }
         }
