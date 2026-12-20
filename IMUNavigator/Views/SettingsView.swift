@@ -410,7 +410,9 @@ private struct RecordingSettings: View {
     }
 }
 
-private struct DisplaySettings: View {
+struct DisplaySettings: View {
+    @AppStorage("slamMemorySeconds") private var slam = 20.0
+    @AppStorage("cloudMemorySeconds") private var cloud = 20.0
     let engine: SensorFusionEngine
     @AppStorage("liveNavigationEnabled") private var liveEnabled = true
     @AppStorage("showDepthInset") private var depth = true
@@ -427,6 +429,14 @@ private struct DisplaySettings: View {
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
                 Toggle(isOn:$depth) { Label("LiDAR 深度小窗",systemImage:"cube") }
                 Toggle(isOn:$rotate) { Label("平面轨迹航向朝上",systemImage:"location.north.line") }
+            }.listRowBackground(Color.rayCard)
+            Section("场景记忆") {
+                InspectorSlider(title:"SLAM 环扫",symbol:"viewfinder",value:$slam,range:10...120,
+                                step:1,digits:0,unit:" s",identifier:"settings.slamMemory")
+                    .onChange(of:slam) { _,value in engine.applyMemory(slam:value,cloud:cloud) }
+                InspectorSlider(title:"三维点云",symbol:"cube",value:$cloud,range:10...120,
+                                step:1,digits:0,unit:" s",identifier:"settings.cloudMemory")
+                    .onChange(of:cloud) { _,value in engine.applyMemory(slam:slam,cloud:value) }
             }.listRowBackground(Color.rayCard)
             Section("诊断曲线") {
                 Toggle(isOn:$altitude) { Label("相对高度",systemImage:"mountain.2") }
@@ -734,6 +744,11 @@ private struct ModelInspector: View {
                 Text(prediction.map { String(format:"%.3f m/s",hypot($0.x,$0.y)) } ?? "—")
                     .monospacedDigit()
             }.font(.subheadline)
+            if engine.isRecording {
+                let duration = name == "RoNIN" ? engine.debugState.shortApplied : engine.debugState.sequenceApplied
+                Text(LF("参与融合 %.1f 秒",duration)).font(.caption.monospacedDigit())
+                    .foregroundStyle(duration>0 ? Color.rayAccent : Color.rayMuted)
+            }
             if reason != status && (engine.isRecording || reason != L("仅诊断，不参与融合")) {
                 Text(reason).font(.caption).foregroundStyle(Color.rayMuted)
             }

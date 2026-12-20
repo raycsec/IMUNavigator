@@ -168,6 +168,7 @@ struct Navigation {
     var accelerationResidual = 0.0
     var visualNoise = 0.025
     var usedLearned = false
+    private(set) var learnedWeight = 0.0
     var usedVisual = false
     var corrected = Vector.zero
 
@@ -282,7 +283,7 @@ struct Navigation {
     mutating func tick(time: Double, acceleration: Vector, gravity: Vector, quiet: Bool,
                        vehicle: Bool, walking: Bool, gnss: Vector?, steps: Vector?,
                        altitude: Double?, learn: Bool, zupt: Bool, damping: Vector,
-                       fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil, learned: Vector? = nil,
+                       fixTime: Double = 0, fixSigma: Double = 0.5, fix: SatelliteFix? = nil, learned: Vector? = nil, learnedConfidence: Double = 0,
                        groundSpeed: Double? = nil, footActivity: Bool = false, manualVehicle: Bool = false,
                        forceGap: Bool = false, sessionYaw: Double = 0,
                        vehicleGyro: Vector? = nil, vehicleMounted: Bool = false,
@@ -291,6 +292,7 @@ struct Navigation {
         let dt = time-last
         last = time
         usedLearned = false
+        learnedWeight = 0
         speedOnly = nil
         guard dt <= 0.2, !forceGap else {
             velocity = .zero
@@ -429,23 +431,44 @@ struct Navigation {
                 }
             }
         } else if !usedVisual { residual = .zero }
-        if !usedVisual && !track.exhausted && track.scalar == nil &&
-           (walking || (riding && length(velocity)<3.5)) && speed == nil && steps == nil,
-           let learned, length(learned-velocity)<2.5 {
-            let gain = 1-exp(-dt/(riding ? 3 : 0.55))
-            velocity.x += (learned.x-velocity.x)*gain
-            velocity.y += (learned.y-velocity.y)*gain
-            usedLearned = true
+        if hasStep, let steps {
+            pdrActive = true
+            velocity.x = steps.x/dt
+            velocity.y = steps.y/dt
+        }
+        if let learned, learnedConfidence.isFinite, learnedConfidence>0,
+           !track.exhausted, track.scalar == nil, !track.reacquiring,
+           (walking || (usedVisual && !riding) || (riding && length(velocity)<3.5)),
+           usedVisual || speed == nil || (!riding && course != nil && fixSigma>0.6) {
+            let measured = SIMD2(learned.x,learned.y)
+            let base = SIMD2(velocity.x,velocity.y)
+            let reference = usedVisual ? SIMD2(visualVelocity.x,visualVelocity.y) : base
+            let pace = length(reference)
+            let residual = length(measured-reference)
+            let limit = usedVisual ? 1.0 : hasStep ? 1.25 : riding ? 1.0 : 2.5
+            let moving = usedVisual || hasStep || riding ? pace>0.20 : true
+            if moving, residual<limit, length(measured)>0.15, length(measured)<3.5,
+               pace<0.25 || dot(reference,measured)>0 {
+                let trust = min(1,learnedConfidence)*(1-pow(residual/limit,2))
+                let weight: Double
+                if hasStep { weight = (speed == nil ? 0.30 : 0.12)*trust }
+                else {
+                    let tau = usedVisual ? max(0.45,1.8-visualNoise*4) : riding ? 3.0 : speed == nil ? 0.55 : 1.6
+                    weight = 1-exp(-dt*trust/tau)
+                }
+                let update = (measured-base)*weight
+                velocity.x += update.x
+                velocity.y += update.y
+                learnedWeight = weight
+                usedLearned = weight>0
+            }
         }
         var delta = (old+velocity)*(0.5*dt)
         if usedVisual {
             delta += (visualPosition-position-delta)*(1-exp(-dt*min(9,0.2/visualNoise)))
-        } else if walking && !riding, let steps {
-            pdrActive = true
-            delta.x = steps.x
-            delta.y = steps.y
-            velocity.x = steps.x/dt
-            velocity.y = steps.y/dt
+        } else if hasStep, let steps {
+            delta.x = usedLearned ? velocity.x*dt : steps.x
+            delta.y = usedLearned ? velocity.y*dt : steps.y
         }
         let travelled = usedVisual ? visualTravel : speedOnly.map { $0*dt } ?? length(delta)
         visualTravel = 0
@@ -620,90 +643,5 @@ struct PressureAid {
 
     func value(at now: Double) -> Double? {
         now>=time && now-time<3 ? filtered : nil
-    }
-}
-
-struct VelocityGate {
-    private var scale = SIMD2<Double>(1,0)
-    private var count = 0
-    private var validation = [Double]()
-    private var lastTeacher = -Double.infinity
-    private var blocked = false
-    var rmse: Double? { validation.count==12 ? sqrt(validation.reduce(0,+)/12) : nil }
-    var ready: Bool { (rmse ?? .infinity)<0.4 && !blocked }
-
-    func valid(at time: Double) -> Bool {
-        ready && time>=lastTeacher && time-lastTeacher<45
-    }
-
-    private func transform(_ input: SIMD2<Double>) -> SIMD2<Double> {
-        SIMD2(input.x*scale.x-input.y*scale.y,input.x*scale.y+input.y*scale.x)
-    }
-
-    mutating func observe(_ input: SIMD2<Double>, teacher: SIMD2<Double>, time: Double) {
-        guard time.isFinite,time>lastTeacher,length(teacher)>0.4, length(teacher)<4 else { return }
-        guard length(input)>0.2, length(input)<4 else { blocked = true; return }
-        if time-lastTeacher>90 { self = VelocityGate() }
-        lastTeacher = time
-        let error = teacher-transform(input)
-        if count<24 {
-            let gradient = SIMD2(dot(input,error),input.x*error.y-input.y*error.x)
-            scale += gradient*(0.2/(0.05+length_squared(input)))
-            count += 1
-            return
-        }
-        blocked = length(error)>0.8 || length(scale)<0.5 || length(scale)>1.8
-        validation.append(length_squared(error))
-        if validation.count>12 { validation.removeFirst() }
-        if validation.count==12 && !ready { self = VelocityGate() }
-    }
-
-    func estimate(_ input: SIMD2<Double>, time: Double) -> Vector? {
-        guard valid(at:time) else { return nil }
-        let v = transform(input)
-        guard length(v)>0.15,length(v)<3.5 else { return nil }
-        return Vector(v.x,v.y,0)
-    }
-}
-
-struct WalkingSelector {
-    enum Choice: String { case tartan = "TartanIMU", ronin = "RoNIN", both = "融合", none = "旁路" }
-    private var scores = [SIMD2<Double>]()
-    private var last = -Double.infinity
-    private(set) var choice = Choice.none
-
-    mutating func compare(time: Double, reference: Vector, recurrent: Vector, short: Vector) {
-        guard time-last>0.8 else { return }
-        if time-last>5 { scores.removeAll() }
-        last = time
-        let a = hypot(reference.x-recurrent.x,reference.y-recurrent.y)
-        let b = hypot(reference.x-short.x,reference.y-short.y)
-        scores.append(SIMD2(a*a,b*b))
-        if scores.count>12 { scores.removeFirst() }
-    }
-
-    mutating func decide(time: Double, recurrent: Vector?, short: Vector?) -> Vector? {
-        choice = .none
-        if time-last>45 { scores.removeAll() }
-        if scores.count>=8 {
-            let mse = scores.reduce(.zero,+)/Double(scores.count)
-            if min(mse.x,mse.y)>0.16 { return nil }
-            if mse.x+0.01 < 0.65*mse.y {
-                if recurrent != nil { choice = .tartan }
-                return recurrent
-            }
-            if mse.y+0.01 < 0.65*mse.x {
-                if short != nil { choice = .ronin }
-                return short
-            }
-        }
-        if let recurrent, let short {
-            guard length(recurrent-short)<0.8 else { return nil }
-            choice = .both
-            return (recurrent+short)*0.5
-        }
-        if recurrent != nil { choice = .tartan }
-        if short != nil { choice = .ronin }
-        return recurrent ?? short
     }
 }

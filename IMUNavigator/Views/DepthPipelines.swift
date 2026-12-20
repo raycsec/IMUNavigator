@@ -23,14 +23,26 @@ nonisolated struct DepthSource: @unchecked Sendable {
     let quality: CVPixelBuffer
 }
 
+nonisolated struct DepthRegistration: Sendable {
+    let origin: SIMD4<Float>
+    let rotation: SIMD4<Float>
+}
+
+nonisolated struct DepthHistory: Sendable {
+    let cloud: CloudSnapshot
+    let transform: DepthRegistration
+}
+
 nonisolated struct DepthJob: @unchecked Sendable {
     let camera: DepthCamera
     let eye: DepthOrbit
     let source: DepthSource?
+    let history: DepthHistory?
     let drawable: CAMetalDrawable
     let zBuffer: MTLTexture
     let count: Int
     let epoch: UInt64
+    let preview: Bool
     let firstPreview: Bool
 }
 
@@ -39,6 +51,10 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
     private let work = DispatchQueue(label:"com.raysec.depth.encode",qos:.userInitiated,autoreleaseFrequency:.workItem)
     private let queue: MTLCommandQueue
     private let points: MTLBuffer
+    private var remembered: MTLBuffer?
+    private var uploadedRevision: UInt64?
+    private var uploadedCount = 0
+    private static let historyLimit = 180_000
     private let pipelines: DepthPipelines
     private let cache: CVMetalTextureCache?
     private let lock = NSLock()
@@ -56,9 +72,14 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
         self.points = points
     }
 
-    func invalidate(_ generation: UInt64) {
+    func invalidate(_ generation: UInt64, discardMemory: Bool = false) {
         lock.withLock { epoch = generation }
         work.async { [self] in
+            if discardMemory {
+                remembered = nil
+                uploadedRevision = nil
+                uploadedCount = 0
+            }
             if let cache, valid(generation) { CVMetalTextureCacheFlush(cache,0) }
         }
     }
@@ -79,12 +100,32 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
         let quality: CVMetalTexture
     }
 
-    typealias Completion = @MainActor @Sendable (String?) -> Void
+    private func upload(_ cloud: CloudSnapshot) -> MTLBuffer? {
+        if cloud.revision == uploadedRevision { return remembered }
+        let n = min(cloud.points.count,Self.historyLimit)
+        guard n>0 else { return nil }
+        let stride = MemoryLayout<SIMD4<Float>>.stride
+        if remembered == nil {
+            remembered = queue.device.makeBuffer(length:Self.historyLimit*stride,
+                options:[.storageModeShared,.cpuCacheModeWriteCombined])
+        }
+        guard let remembered else { return nil }
+        cloud.points.withUnsafeBufferPointer { storage in
+            if let start = storage.baseAddress {
+                remembered.contents().copyMemory(from:start,byteCount:n*stride)
+            }
+        }
+        uploadedRevision = cloud.revision
+        uploadedCount = n
+        return remembered
+    }
+
+    typealias Completion = @MainActor @Sendable (String?, Int) -> Void
 
     func submit(_ job: DepthJob, completion: @escaping Completion) {
         work.async { [self] in
             guard encode(job,completion:completion) else {
-                DispatchQueue.main.async { completion("深度渲染不可用") }
+                DispatchQueue.main.async { completion("深度渲染不可用",0) }
                 return
             }
         }
@@ -102,27 +143,31 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
                   let quality = texture(source.quality,.r8Unorm) else { return false }
             retained = RetainedMaps(source:source,depth:z,quality:quality)
         }
-        guard let compute = command.makeComputeCommandEncoder() else { return false }
-        if let retained {
-            guard let z = CVMetalTextureGetTexture(retained.depth),
-                  let confidence = CVMetalTextureGetTexture(retained.quality) else {
+        if job.count>0 {
+            guard let compute = command.makeComputeCommandEncoder() else { return false }
+            if let retained {
+                guard let z = CVMetalTextureGetTexture(retained.depth),
+                      let confidence = CVMetalTextureGetTexture(retained.quality) else {
+                    compute.endEncoding()
+                    return false
+                }
+                compute.setComputePipelineState(pipelines.unpack)
+                compute.setTexture(z,index:0)
+                compute.setTexture(confidence,index:1)
+            } else if job.preview, let fixture = pipelines.fixture {
+                compute.setComputePipelineState(fixture)
+            } else {
                 compute.endEncoding()
                 return false
             }
-            compute.setComputePipelineState(pipelines.unpack)
-            compute.setTexture(z,index:0)
-            compute.setTexture(confidence,index:1)
-        } else if let fixture = pipelines.fixture {
-            compute.setComputePipelineState(fixture)
-        } else {
+            compute.setBuffer(points,offset:slot*batch*16,index:0)
+            compute.setBytes(&camera,length:MemoryLayout<DepthCamera>.stride,index:1)
+            compute.dispatchThreadgroups(MTLSize(width:w/8,height:h/8,depth:1),
+                                         threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
             compute.endEncoding()
-            return false
         }
-        compute.setBuffer(points,offset:slot*batch*16,index:0)
-        compute.setBytes(&camera,length:MemoryLayout<DepthCamera>.stride,index:1)
-        compute.dispatchThreadgroups(MTLSize(width:w/8,height:h/8,depth:1),
-                                     threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
-        compute.endEncoding()
+        let historical = job.history.flatMap { upload($0.cloud) }
+        guard valid(job.epoch), job.count>0 || historical != nil else { return false }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = job.drawable.texture
@@ -135,11 +180,26 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
         pass.depthAttachment.clearDepth = 1
         guard let draw = command.makeRenderCommandEncoder(descriptor:pass) else { return false }
         var eye = job.eye
-        draw.setRenderPipelineState(pipelines.project)
         draw.setDepthStencilState(pipelines.depth)
-        draw.setVertexBuffer(points,offset:0,index:0)
         draw.setVertexBytes(&eye,length:MemoryLayout<DepthOrbit>.stride,index:1)
-        draw.drawPrimitives(type:.point,vertexStart:0,vertexCount:batch*job.count)
+        let width = Double(job.drawable.texture.width), height = Double(job.drawable.texture.height)
+        if job.count>0 {
+            draw.setRenderPipelineState(pipelines.project)
+            draw.setVertexBuffer(points,offset:0,index:0)
+            draw.setViewport(MTLViewport(originX:0,originY:0,width:width,height:height,znear:0,zfar:0.5))
+            draw.drawPrimitives(type:.point,vertexStart:0,vertexCount:batch*job.count)
+        }
+        let historyCount: Int
+        if let historical, var transform = job.history?.transform {
+            // Keep measured surfaces in front of historical samples, even after a pose correction.
+            draw.setViewport(MTLViewport(originX:0,originY:0,width:width,height:height,znear:0.5,zfar:1))
+            draw.setRenderPipelineState(pipelines.history)
+            draw.setVertexBuffer(historical,offset:0,index:0)
+            draw.setVertexBytes(&transform,length:MemoryLayout<DepthRegistration>.stride,index:2)
+            let step = Int(transform.rotation.z)
+            historyCount = (uploadedCount+step-1)/step
+            draw.drawPrimitives(type:.point,vertexStart:0,vertexCount:historyCount)
+        } else { historyCount = 0 }
         draw.endEncoding()
         guard valid(job.epoch) else { return false }
         command.present(job.drawable)
@@ -151,12 +211,16 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
                 let ok = completed.status == .completed
                 #if DEBUG && targetEnvironment(simulator)
                 if firstPreview {
+                    if ok && historyCount>0 {
+                        try? String(historyCount).write(to:URL.documentsDirectory.appendingPathComponent("depth.memory"),
+                                                       atomically:true,encoding:.utf8)
+                    }
                     let name = ok ? "depth.ready" : "depth.error"
                     let value = ok ? "ready" : (completed.error?.localizedDescription ?? "Metal command incomplete")
                     try? value.write(to:URL.documentsDirectory.appendingPathComponent(name),atomically:true,encoding:.utf8)
                 }
                 #endif
-                DispatchQueue.main.async { completion(ok ? nil : "点云渲染中断") }
+                DispatchQueue.main.async { completion(ok ? nil : "点云渲染中断",ok ? historyCount : 0) }
             }
         }
         command.commit()
@@ -168,6 +232,7 @@ nonisolated final class DepthPipelines: @unchecked Sendable {
     let unpack: MTLComputePipelineState
     let fixture: MTLComputePipelineState?
     let project: MTLRenderPipelineState
+    let history: MTLRenderPipelineState
     let depth: MTLDepthStencilState
 
     init?(device: MTLDevice) {
@@ -191,6 +256,8 @@ nonisolated final class DepthPipelines: @unchecked Sendable {
             fixture = nil
             #endif
             project = try device.makeRenderPipelineState(descriptor:descriptor)
+            descriptor.vertexFunction = library.makeFunction(name:"projectHistory")
+            history = try device.makeRenderPipelineState(descriptor:descriptor)
             depth = test
         } catch {
             #if DEBUG && targetEnvironment(simulator)
@@ -252,6 +319,10 @@ nonisolated final class DepthPipelines: @unchecked Sendable {
         float4 back;
         float4 projection;
     };
+    struct Registration {
+        float4 origin;
+        float4 rotation;
+    };
     struct Dot {
         float4 clip [[position]];
         float radius [[point_size]];
@@ -273,6 +344,30 @@ nonisolated final class DepthPipelines: @unchecked Sendable {
         float3 base = mix(float3(0.36f,0.54f,0.69f),float3(0.72f,0.85f,0.91f),height);
         out.tint = mix(base,float3(0.90f,0.95f,0.98f),smoothstep(0.6f,1.6f,delta.y));
         out.tint *= clamp(1.3f-0.085f*p.w,0.63f,1.0f);
+        return out;
+    }
+
+    vertex Dot projectHistory(uint id [[vertex_id]], device const float4 *points [[buffer(0)]],
+                              constant Orbit &eye [[buffer(1)]],
+                              constant Registration &registration [[buffer(2)]]) {
+        float4 stored = points[id * uint(registration.rotation.z)];
+        float3 offset = stored.xyz-registration.origin.xyz;
+        float2 cs = registration.rotation.xy;
+        float3 world = float3(dot(cs,offset.xy),offset.z,cs.y*offset.x-cs.x*offset.y);
+        float3 delta = world-eye.origin.xyz;
+        float z = eye.projection.z-dot(delta,eye.back.xyz);
+        float range2 = dot(delta,delta);
+        float reach = clamp(eye.projection.z*1.7f,8.0f,16.0f);
+        float freshness = saturate(stored.w);
+        Dot out;
+        out.clip = float4(dot(delta,eye.right.xyz)*eye.projection.x,
+                          dot(delta,eye.up.xyz)*eye.projection.y,1.005f*z-0.1f,z);
+        if (!(freshness>0.0f && z>0.1f && range2<reach*reach)) out.clip = float4(3,3,3,1);
+        float fade = 1.0f-0.65f*smoothstep(0.45f*reach*reach,reach*reach,range2);
+        float level = smoothstep(-1.5f,1.2f,delta.y);
+        out.tint = mix(float3(0.63f,0.39f,0.24f),float3(0.98f,0.78f,0.48f),level);
+        out.tint *= fade * mix(0.38f,0.90f,freshness);
+        out.radius = clamp(eye.projection.w*(2.2f+1.8f*freshness)/max(z,1.0f),1.15f,4.5f);
         return out;
     }
 

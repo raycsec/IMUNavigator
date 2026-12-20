@@ -254,7 +254,97 @@ private final class PolicyProbe: @unchecked Sendable {
         print("PASS 100 Hz visual motion without activity, unlabelled walking, vehicle, 50 Hz preview and idle background")
     }
 
+    private static func verifyCalibration() {
+        let v = SIMD2<Double>(1.1,0)
+        var gate = SpeedCalibration()
+        for i in 0...4 { gate.observe(v,teacher:v,time:Double(i)) }
+        precondition(gate.fitted && !gate.ready)
+        for i in 1...30 { gate.observe(v,teacher:v,time:4+Double(i)/100) }
+        precondition(gate.estimate(v,time:4.31)==nil)
+        for i in 5...8 { gate.observe(v,teacher:v,time:Double(i)) }
+        guard let calibrated = gate.estimate(v,time:8) else { fatalError("missing independent validation") }
+        precondition(gate.estimate(v,time:16,vehicle:true)==nil && gate.estimate(v,time:53)==nil)
+        gate.observe(-v,teacher:v,time:9)
+        precondition(!gate.ready)
+        gate.observe(v,teacher:v,time:10)
+        precondition(gate.ready)
+        var rejected = SpeedCalibration()
+        for i in 0...16 { rejected.observe(-v,teacher:v,time:Double(i)) }
+        precondition(!rejected.ready)
+        let good = Vector(1.1,0,0)
+        func decide(_ a: VelocityCandidate?, _ b: VelocityCandidate?, reference: Vector? = nil,
+                    car: Bool = false) -> VelocityConsensus? {
+            VelocityConsensus.decide(time:8.1,recurrent:a,short:b,reference:reference,vehicle:car)
+        }
+        let other = VelocityCandidate(velocity:Vector(1.25,0,0),time:8,quality:0.75,rmse:0.21)
+        let opposite = VelocityCandidate(velocity:-good,time:8,quality:0.85,rmse:0.12)
+        let stale = VelocityCandidate(velocity:good,time:2,quality:1,rmse:0.1)
+        let fast = VelocityCandidate(velocity:Vector(4,0,0),time:8,quality:1,rmse:0.1)
+        guard let pair = decide(calibrated,other,reference:good) else { fatalError("rejected agreeing pair") }
+        precondition(pair.choice=="融合" && pair.velocity.x>1.1 && pair.velocity.x<1.175)
+        precondition(pair.confidence>0 && pair.confidence<=1)
+        precondition(decide(calibrated,nil)?.choice=="TartanIMU" && decide(stale,other)?.choice=="RoNIN")
+        precondition(decide(calibrated,opposite)==nil && decide(calibrated,opposite,reference:good)?.choice=="TartanIMU")
+        precondition(decide(calibrated,other,reference:.zero)==nil && decide(nil,other,car:true)==nil)
+        precondition(decide(fast,nil,car:true)==nil && decide(calibrated,nil,car:true)!.confidence<0.5)
+        print("PASS held-out validation, outlier recovery, weighted pair, single fallback, car and stale rejection")
+    }
+
+    @MainActor
+    private static func calibratedInference(shortURL: URL, sequenceURL: URL, recurrent: Bool) async throws {
+        let cpu = ModelEnvironment(policy:{ .cpuOnly },hot:{ false })
+        var time = 0.0
+        let engine = VelocityFusion(short:RoNINModelWrapper(url:shortURL,environment:cpu),
+                                    sequence:StreamingVelocity(url:sequenceURL,environment:cpu),clock:{ time })
+        let attitude = simd_quatd(angle:0,axis:Vector(0,0,1))
+        let target = recurrent ? "TartanIMU" : "RoNIN"
+        let speed = recurrent ? 0.8 : 1.0
+        var nav = Navigation()
+        var verified = false, stepAided = false, inertial = false
+        // Periodic signals exercise the deployed networks and fusion path, not field accuracy.
+        for i in 0...1850 {
+            time = Double(i)/100
+            let a = time*2*Double.pi
+            let vision = i<1600
+            let still = i>=1700
+            if vision && i%2==0 {
+                let point = Vector(-speed*time,0,0)
+                engine.visual(time:time,point:point)
+                nav.observe(point,time:time,rejectJumps:true)
+            }
+            if i==1600 { engine.visual(time:time,point:nil); nav.disconnect() }
+            let x = recurrent ? sin(2*a) : 3*sin(2*a)
+            let y = recurrent ? -cos(2*a) : 0
+            let z = MotionAxes.g+(recurrent ? 1.0 : 2.0)*cos(2*a)
+            let force = still ? Vector(0,0,MotionAxes.g) : Vector(y,-x,z)
+            let gyro = recurrent && !still ? Vector(0.35*sin(2*a+4.7),0.6*cos(a),0.35*cos(a+4.7)) : .zero
+            let candidate = engine.tick(time:time,rotation:attitude,force:force,gyro:gyro,
+                specific:MotionAxes.enu(force,attitude:attitude),globalRate:MotionAxes.enu(gyro,attitude:attitude),
+                walking:!vision && !still,riding:false,fix:nil,visual:vision,hot:false,yaw:0,diagnostics:still)
+            let step: Vector? = (1600..<1650).contains(i) ? Vector(-speed/100,0,0) : nil
+            _ = nav.tick(time:time,acceleration:still ? .zero : Vector(x,y,z-MotionAxes.g),
+                         gravity:Vector(0,0,-1),quiet:still,vehicle:false,walking:!vision && !still,
+                         gnss:nil,steps:step,altitude:nil,learn:false,zupt:true,damping:Vector(repeating:0.5),
+                         learned:candidate,learnedConfidence:engine.confidence)
+            if i<500 || i>=1800 { precondition(candidate==nil && engine.confidence==0 && !nav.usedLearned) }
+            if let candidate, nav.usedLearned, engine.choice==target || engine.choice=="融合" {
+                precondition(engine.confidence>0 && engine.confidence<=1)
+                precondition(length(candidate-Vector(-speed,0,0))<0.55)
+                if vision && nav.usedVisual { verified = true }
+                else if step != nil { stepAided = true }
+                else if !still { inertial = true }
+            }
+            if engine.inFlight {
+                for _ in 0..<1200 where engine.inFlight { try await Task.sleep(for:.milliseconds(4)) }
+                precondition(!engine.inFlight)
+            }
+        }
+        precondition(verified && stepAided && inertial && nav.stopped,"missing calibrated \(target) output")
+        print("PASS Core ML -> held-out validation -> applied to VIO, PDR and INS",target)
+    }
+
     static func main() async throws {
+        verifyCalibration()
         checkResampling()
         let path = URL(fileURLWithPath:"IMUNavigator/RoNIN_Navigation.mlmodel")
         let compiled = try await MLModel.compileModel(at:path)
@@ -326,6 +416,9 @@ private final class PolicyProbe: @unchecked Sendable {
         try await backendSwitch(shortURL:compiled,sequenceURL:streamURL)
         try await integration(shortURL:compiled,sequenceURL:streamURL)
         try await motionModes(shortURL:compiled,sequenceURL:streamURL)
+        for recurrent in [false,true] {
+            try await calibratedInference(shortURL:compiled,sequenceURL:streamURL,recurrent:recurrent)
+        }
         print("PASS model fallback, temperature, session and platform reset")
     }
 }

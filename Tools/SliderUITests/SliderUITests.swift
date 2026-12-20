@@ -81,7 +81,7 @@ final class SliderUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         let action = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@",
-                                                        "history.retrace","Retrace from Endpoint")).firstMatch
+                                                        "history.retrace","Align Manually & Retrace")).firstMatch
         XCTAssertTrue(action.waitForExistence(timeout:20),app.debugDescription)
         action.tap()
         let dialog = app.alerts.firstMatch
@@ -91,6 +91,55 @@ final class SliderUITests: XCTestCase {
         XCTAssertTrue(dialog.waitForNonExistence(timeout:8))
         XCTAssertTrue(action.exists)
         print("PASS history retrace requires explicit alignment without a matching map")
+        app.terminate()
+        app.launchArguments += ["--linked-history"]
+        app.launch()
+        let auto = app.buttons.matching(NSPredicate(format:"label CONTAINS %@","Locate & Retrace")).firstMatch
+        XCTAssertTrue(auto.waitForExistence(timeout:15),app.debugDescription)
+        auto.tap()
+        XCTAssertTrue(dialog.waitForExistence(timeout:10))
+        XCTAssertFalse(dialog.buttons["Aligned, Start"].exists)
+        print("PASS linked history selects automatic SLAM and fails closed without AR hardware")
+    }
+
+    @MainActor
+    func testMemoryAndStatistics() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        let lang = ["-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launchArguments = ["--preview-memory"]+lang
+        app.launch()
+        defer { app.terminate() }
+        let scan = app.sliders["settings.slamMemory"]
+        let cloud = app.sliders["settings.cloudMemory"]
+        XCTAssertTrue(scan.waitForExistence(timeout:18),app.debugDescription)
+        XCTAssertTrue(cloud.waitForExistence(timeout:5),app.debugDescription)
+        let before = try XCTUnwrap(cloud.value as? String)
+        scan.adjust(toNormalizedSliderPosition:0.55)
+        let a = try XCTUnwrap(scan.value as? String)
+        XCTAssertNotEqual(a,before)
+        XCTAssertEqual(cloud.value as? String,before)
+        cloud.adjust(toNormalizedSliderPosition:0.85)
+        let b = try XCTUnwrap(cloud.value as? String)
+        XCTAssertNotEqual(a,b)
+        XCTAssertNotEqual(b,before)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(scan.waitForExistence(timeout:15))
+        XCTAssertEqual(scan.value as? String,a)
+        XCTAssertEqual(cloud.value as? String,b)
+        print("PASS independent memory slider persistence",a,b)
+        app.terminate()
+        app.launchArguments = ["--preview-route","--preview-hud"]+lang
+        app.launch()
+        let bar = app.buttons["orbit.statistics"]
+        XCTAssertTrue(bar.waitForExistence(timeout:15),app.debugDescription)
+        XCTAssertTrue(bar.isHittable)
+        XCTAssertTrue(app.frame.contains(bar.frame))
+        XCTAssertGreaterThanOrEqual(bar.frame.height,34)
+        bar.tap()
+        XCTAssertTrue(app.staticTexts["Render Rate"].waitForExistence(timeout:8),app.debugDescription)
+        print("PASS orbit statistics visible and expandable while retracing")
     }
 
     @MainActor

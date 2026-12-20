@@ -31,6 +31,9 @@ struct IMUNavigatorApp: App {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("--preview-activity") {
                 ActivityGallery().preferredColorScheme(.dark)
+            } else if ProcessInfo.processInfo.arguments.contains("--preview-memory") {
+                NavigationStack { DisplaySettings(engine:engine) }
+                    .environmentObject(engine).preferredColorScheme(.dark)
             } else if ProcessInfo.processInfo.arguments.contains("--preview-models") {
                 NavigationStack { DebugPanelView(engine:engine,initialTab:1) }
                     .environmentObject(engine).preferredColorScheme(.dark)

@@ -173,9 +173,18 @@ struct RouteRecovery {
 struct RouteLock {
     private var gate = LockGate()
 
+    static func nearEndpoint(camera:Vector,anchor:Vector) -> Bool {
+        let v = camera-anchor
+        return hypot(v.x,v.y)<=2.5 && abs(v.z)<=1.4
+    }
+
     mutating func resolve(expected: String, observed: String?, time: Double, launched: Double,
-                          normal: Bool, origin: Vector, camera: Vector, anchor: Vector) -> Vector? {
-        guard normal,expected==observed,time>=launched,time<=launched+18,
+                          normal: Bool, origin: Vector, camera: Vector, anchor: Vector,
+                          endpoint:Bool = false,mapped:Bool = true,age:Double = 0,
+                          rotationSpeed:Double = 0,features:Int = .max) -> Vector? {
+        guard normal,!expected.isEmpty,expected==observed,time>=launched,time<=launched+18,
+              mapped,age>=0,age<0.25,rotationSpeed>=0,rotationSpeed<1.6,features>=20,
+              !endpoint || Self.nearEndpoint(camera:camera,anchor:anchor),
               length(origin).isFinite,length(camera).isFinite,length(anchor).isFinite else {
             gate = LockGate()
             return nil

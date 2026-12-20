@@ -167,17 +167,53 @@ struct CameraFeed: UIViewRepresentable {
     }
 }
 
+private nonisolated struct OrbitCloud: Sendable {
+    struct Key: Equatable, Sendable {
+        let revision: UInt64
+        let count: Int
+        let limit: Int
+    }
+
+    let attributes: Data
+    let indices: Data
+    let count: Int
+
+    init(_ points: [SIMD4<Float>], limit: Int) {
+        let n = min(points.count,max(0,min(limit,Int(UInt16.max))))
+        var pairs = [SIMD4<Float>]()
+        pairs.reserveCapacity(n*2)
+        for i in 0..<n {
+            // Stratified sampling avoids stripes on a regular depth lattice.
+            let low = i*points.count/n
+            let high = (i+1)*points.count/n
+            let seed = (UInt32(i) &* 0x9e37_79b9) >> 16
+            let p = points[low+Int(seed)%(high-low)]
+            guard p.w.isFinite, length_squared(SIMD3(p.x,p.y,p.z))<1e20 else { continue }
+            let weight = min(1,max(0.15,p.w))
+            pairs.append(SIMD4(p.x,p.z,-p.y,0))
+            pairs.append(SIMD4<Float>(0.32,0.45,0.54,0.18)+SIMD4<Float>(0.16,0.16,0.17,0.37)*weight)
+        }
+        let total = pairs.count/2
+        count = total
+        attributes = pairs.withUnsafeBytes { Data($0) }
+        indices = Array(0..<UInt16(total)).withUnsafeBytes { Data($0) }
+    }
+}
+
 struct SpatialScene: UIViewRepresentable {
     let path: [Vector]
     let hud: Bool
     var inset = false
     var destination: Vector? = nil
+    var memory: CloudSnapshot? = nil
+    var statistics: OrbitMeter? = nil
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     @Environment(\.scenePhase) var phase
 
     final class State {
         private let camera = SCNNode()
         private let grid = SCNNode()
+        private let cloud = SCNNode()
         private let tube = SCNNode()
         private let guides = SCNNode()
         private let start = SCNNode()
@@ -189,7 +225,12 @@ struct SpatialScene: UIViewRepresentable {
         private var installed: RouteMesh?
         private let tubeMaterial = State.material(.white)
         private let guideMaterial = State.material(UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).withAlphaComponent(0.32))
-        private var pending: ([Vector],Bool)?
+        private let cloudMaterial = State.material(.white)
+        private var requestedCloud: OrbitCloud.Key?
+        private var installedCloud: OrbitCloud.Key?
+        private weak var meter: OrbitMeter?
+        private var pointCount = 0
+        private var pending: ([Vector],Bool,CloudSnapshot?)?
         private var last: ([Vector],Bool)?
         private let meshQueue = DispatchQueue(label:"com.raysec.orbit.mesh",qos:.userInitiated)
         private var working = false
@@ -235,6 +276,10 @@ struct SpatialScene: UIViewRepresentable {
             let scene = SCNScene()
             view.scene = scene
             let size: CGFloat = inset ? 1.9 : 1
+            cloud.renderingOrder = -1
+            cloudMaterial.blendMode = .alpha
+            cloudMaterial.transparency = 0.74
+            cloudMaterial.writesToDepthBuffer = false
             grid.addChildNode(gridLayer(major:false))
             grid.addChildNode(gridLayer(major:true))
             layer(SCNSphere(radius:0.02*size),color:UIColor(Color.raySelection),on:start)
@@ -246,7 +291,7 @@ struct SpatialScene: UIViewRepresentable {
             start.isHidden = true
             grid.position.y = -0.09
             foot.position.y = -0.085
-            for node in [grid,guides,tube,start,finish,halo,foot,waypoint,camera] { scene.rootNode.addChildNode(node) }
+            for node in [cloud,grid,guides,tube,start,finish,halo,foot,waypoint,camera] { scene.rootNode.addChildNode(node) }
             camera.camera = SCNCamera()
             camera.camera?.fieldOfView = 42
             camera.camera?.automaticallyAdjustsZRange = true
@@ -274,8 +319,18 @@ struct SpatialScene: UIViewRepresentable {
             attached = false
             generation &+= 1
             pending = nil
+            clearCloud()
             last = nil
             installed = nil
+            meter?.setTriangles(0)
+            meter = nil
+        }
+
+        func setMeter(_ value: OrbitMeter?) {
+            guard meter !== value else { return }
+            meter = value
+            value?.setTriangles((installed?.faces.count ?? 0)/12)
+            value?.setPoints(pointCount)
         }
 
         func setVisible(_ value: Bool) {
@@ -288,6 +343,22 @@ struct SpatialScene: UIViewRepresentable {
             } else {
                 viewport?.rendersContinuously = false
                 needsFirstFrame = true
+                pending = nil
+                clearCloud()
+            }
+        }
+
+        private func clearCloud() {
+            if requestedCloud != nil { generation &+= 1 }
+            requestedCloud = nil
+            installedCloud = nil
+            if pointCount != 0 {
+                pointCount = 0
+                meter?.setPoints(0)
+            }
+            if cloud.geometry != nil {
+                cloud.geometry = nil
+                viewport?.setNeedsDisplay()
             }
         }
 
@@ -297,7 +368,8 @@ struct SpatialScene: UIViewRepresentable {
             if let point { waypoint.simdPosition = point }
         }
 
-        func submit(_ path: [Vector], inset: Bool, foreground: Bool, goal: Vector?) {
+        func submit(_ path: [Vector], inset: Bool, foreground: Bool, goal: Vector?,
+                    memory: CloudSnapshot?, limit: Int) {
             if destination != goal {
                 destination = goal
                 updateWaypoint()
@@ -307,29 +379,51 @@ struct SpatialScene: UIViewRepresentable {
                 active = foreground
                 generation &+= 1
             }
-            pending = (path,inset)
+            guard active else {
+                pending = nil
+                clearCloud()
+                viewport?.rendersContinuously = false
+                needsFirstFrame = true
+                return
+            }
+            if let memory, !memory.points.isEmpty {
+                requestedCloud = OrbitCloud.Key(revision:memory.revision,count:memory.points.count,limit:limit)
+            } else { clearCloud() }
+            pending = (path,inset,requestedCloud == installedCloud ? nil : memory)
             if !working { next() }
         }
 
         private func next() {
-            guard attached,visible,active,let (path,inset) = pending else { working = false; return }
+            guard attached,visible,active,let (path,inset,memory) = pending else { working = false; return }
             working = true
             pending = nil
             let token = generation
             let prior = last
+            let key = requestedCloud
+            let snapshot = key == installedCloud ? nil : memory
             meshQueue.async { [weak self] in
                 let changed = prior?.1 != inset || prior?.0 != path
                 let mesh = changed ? RouteMesh.build(path,inset:inset) : nil
                 let count = (mesh?.guides.count ?? 0)/16
                 let indices = Array(0..<UInt32(count)).withUnsafeBytes { Data($0) }
+                let points = snapshot.map { OrbitCloud($0.points,limit:key?.limit ?? 0) }
                 DispatchQueue.main.async { [weak self] in
                     guard let self,self.attached else { return }
-                    if self.generation != token {
-                        if self.pending == nil { self.pending = (path,inset) }
-                    } else if let mesh {
+                    guard self.generation == token, self.visible, self.active else {
+                        self.next()
+                        return
+                    }
+                    if let mesh {
                         self.install(mesh,indices:indices)
                         self.last = (path,inset)
-                        self.redraw(hasRoute:mesh.hasRoute)
+                    }
+                    let current = key == self.requestedCloud
+                    if let points, current {
+                        self.installCloud(points,inset:inset)
+                        self.installedCloud = key
+                    }
+                    if mesh != nil || (points != nil && current) {
+                        self.redraw(hasRoute:self.installed?.hasRoute == true || self.pointCount>0)
                     }
                     self.next()
                 }
@@ -354,11 +448,35 @@ struct SpatialScene: UIViewRepresentable {
                               dataOffset:0,dataStride:16)
         }
 
+        private func installCloud(_ points: OrbitCloud, inset: Bool) {
+            pointCount = points.count
+            meter?.setPoints(pointCount)
+            guard points.count>0 else { cloud.geometry = nil; return }
+            let xyz = SCNGeometrySource(data:points.attributes,semantic:.vertex,vectorCount:points.count,
+                                        usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,
+                                        dataOffset:0,dataStride:32)
+            let rgba = SCNGeometrySource(data:points.attributes,semantic:.color,vectorCount:points.count,
+                                         usesFloatComponents:true,componentsPerVector:4,bytesPerComponent:4,
+                                         dataOffset:16,dataStride:32)
+            let dots = SCNGeometryElement(data:points.indices,primitiveType:.point,
+                                          primitiveCount:points.count,bytesPerIndex:2)
+            dots.pointSize = 0.028
+            dots.minimumPointScreenSpaceRadius = inset ? 0.9 : 1.2
+            dots.maximumPointScreenSpaceRadius = inset ? 1.6 : 2.5
+            let geometry = SCNGeometry(sources:[xyz,rgba],elements:[dots])
+            geometry.materials = [cloudMaterial]
+            cloud.geometry = geometry
+        }
+
         private func install(_ mesh: RouteMesh, indices: Data) {
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
             defer { SCNTransaction.commit() }
             installed = mesh
+            meter?.setTriangles(mesh.faces.count/12)
+            let offset = mesh.center * (-mesh.scale)
+            cloud.simdScale = SIMD3(repeating:Float(mesh.scale))
+            cloud.simdPosition = SIMD3(Float(offset.x),Float(offset.z),Float(-offset.y))
             updateWaypoint()
             grid.position.y = mesh.floor
             start.isHidden = !mesh.hasRoute
@@ -412,17 +530,22 @@ struct SpatialScene: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView,context:Context) {
         configureHUD(view.layer,enabled:nativeHUD && !inset)
-        view.showsStatistics = hud
+        view.delegate = statistics
+        context.coordinator.setMeter(statistics)
         view.isPlaying = false
         let info = ProcessInfo.processInfo
         let hot = info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         let limited = info.isLowPowerModeEnabled || info.thermalState == .fair
         let rate = hot ? 15 : (limited || inset ? 30 : 60)
         if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
-        context.coordinator.submit(path,inset:inset,foreground:phase == .active,goal:destination)
+        let budget = inset ? (hot ? 2_500 : limited ? 6_000 : 12_000)
+                           : (hot ? 8_000 : limited ? 24_000 : 52_000)
+        context.coordinator.submit(path,inset:inset,foreground:phase == .active,goal:destination,
+                                   memory:memory,limit:budget)
     }
 
     static func dismantleUIView(_ view: SCNView,coordinator:State) {
+        view.delegate = nil
         coordinator.detach()
         view.scene = nil
     }

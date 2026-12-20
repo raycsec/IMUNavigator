@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,6 +28,12 @@ jobs:
         run: |
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
           /tmp/replay
+          swiftc -Onone -g IMUNavigator/Engine/SceneMemory.swift Tests/SceneMemoryCheck.swift -o /tmp/memory
+          /tmp/memory
+          swiftc -Onone -g IMUNavigator/Engine/ScanWindow.swift Tests/ScanWindowCheck.swift -o /tmp/scan
+          /tmp/scan
+          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/VelocityApplicationCheck.swift -o /tmp/velocity
+          /tmp/velocity
           python3 Tools/check_locales.py
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/TunnelCheck.swift -o /tmp/tunnels
           /tmp/tunnels
@@ -101,10 +107,11 @@ jobs:
           done
           /tmp/verify-scene startup.png
           dir=$(dirname "$report")
-          for scene in ready 2d settings history activity depth return controls ready-en settings-en history-en return-en controls-en activity-en archive models archive-en models-en; do
+          for scene in hud hud-en memory memory-en ready 2d settings history activity depth return controls ready-en settings-en history-en return-en controls-en activity-en archive models archive-en models-en; do
             kind=${scene%-en}
             args=("--preview-$kind")
-            if [[ "$kind" == 2d || "$kind" == depth || "$kind" == return || "$kind" == archive ]]; then args+=(--preview-route); fi
+            if [[ "$kind" == hud || "$kind" == 2d || "$kind" == depth || "$kind" == return || "$kind" == archive ]]; then args+=(--preview-route); fi
+            if [[ "$kind" == archive ]]; then args+=(--linked-history); fi
             if [[ "$kind" == controls ]]; then args+=(--preview-route --preview-return); fi
             if [[ "$scene" == *-en ]]; then
               args+=(-AppleLanguages '(en)' -AppleLocale en_US)
@@ -113,7 +120,7 @@ jobs:
               args+=(-AppleLanguages '(zh-Hans)' -AppleLocale zh_CN)
               export SIMCTL_CHILD_RAYSEC_LANGUAGE=zh
             fi
-            rm -f "$dir/models.ready" "$dir/depth.ready" "$dir/depth.error"
+            rm -f "$dir/depth.memory" "$dir/models.ready" "$dir/depth.ready" "$dir/depth.error"
             pid=$(xcrun simctl launch --terminate-running-process "$id" com.raysec.IMUNavigator "${args[@]}" | awk '{print $NF}')
             sleep 5
             if [[ "$kind" == models ]]; then
@@ -128,12 +135,13 @@ jobs:
             fi
             if [[ "$scene" == depth ]]; then
               for n in {1..30}; do
-                if test -f "$dir/depth.ready"; then break; fi
+                if test -f "$dir/depth.ready" && test -s "$dir/depth.memory"; then break; fi
                 sleep 1
               done
               if test -f "$dir/depth.error"; then cat "$dir/depth.error"; exit 1; fi
               test "$(cat "$dir/depth.ready")" = ready
-              echo "PASS Metal depth preview rendered"
+              test "$(cat "$dir/depth.memory")" -gt 0
+              echo "PASS Metal depth preview rendered, $(cat "$dir/depth.memory") historical points"
             fi
             kill -0 "$pid"
             xcrun simctl io "$id" screenshot "$scene.png"
@@ -147,6 +155,10 @@ jobs:
           name: simulator
           path: |
             startup.png
+            hud.png
+            hud-en.png
+            memory.png
+            memory-en.png
             ready.png
             ready-en.png
             archive.png
@@ -208,7 +220,8 @@ jobs:
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
 
           无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
-          简体中文 / English。更新深灰蓝界面与历史回溯。支持按记录重扫终点、手动对齐及双模型实测诊断。
+          简体中文 / English。历史回溯可自动匹配已保存的终点地图。支持 10–120 秒的独立环扫和三维点云记忆。
+          改进三维统计栏和模型速度融合。模型页显示每个模型实际参与融合的时间。
           自动测试包含回放、Core ML、归档、设备编译和模拟器启动。实际性能依赖传感器与后台权限。
 
           Commit ${GITHUB_SHA}

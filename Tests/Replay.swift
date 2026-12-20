@@ -25,24 +25,6 @@ import simd
             precondition(n.visualPosition == p)
             print("PASS", hz, n.distance)
         }
-        for favorNew in [true,false] {
-            var selector = WalkingSelector()
-            let good = Vector(1,0,0)
-            let bad = Vector(1.31,0,0)
-            let a = favorNew ? good : bad
-            let b = favorNew ? bad : good
-            for i in 0..<10 { selector.compare(time:Double(i),reference:good,recurrent:a,short:b) }
-            precondition(selector.decide(time:10,recurrent:a,short:b)==good)
-            precondition(selector.decide(time:11,recurrent:favorNew ? nil : bad,short:favorNew ? bad : nil)==nil)
-            precondition(selector.decide(time:61,recurrent:good,short: -good)==nil)
-        }
-        var gateML = VelocityGate()
-        let v = SIMD2<Double>(1.2,0)
-        precondition(gateML.estimate(v,time:0)==nil)
-        for i in 0..<36 { gateML.observe(v,teacher:v,time:Double(i)) }
-        precondition(gateML.estimate(v,time:36) != nil && gateML.estimate(v,time:91)==nil)
-        gateML.observe(v,teacher: -v,time:37)
-        precondition(!gateML.ready)
         var aid = PositionAid()
         let first = SatelliteFix(time:0,latitude:30,longitude:120,accuracy:2)
         precondition(aid.correction(first,estimate:.zero,speed:2,visual:false) == .zero)

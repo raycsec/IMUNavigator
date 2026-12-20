@@ -129,9 +129,11 @@ final class Relocalization: ObservableObject {
     private var runTime = Double.infinity
     private var route = RouteRecovery()
     private var gate = RouteLock()
-    private var sectors = Set<Int>()
-    private var scanCenter: SIMD3<Float>?
-    private var scanTime = -Double.infinity
+    private var scanWindow = ScanWindow()
+    private var scanExpiry: Task<Void,Never>?
+    private var scanWake = Double.infinity
+    private var saveFailure: (() -> Void)?
+    private var saveTimeout: Task<Void,Never>?
 
     func beginTrip(endpoint: Bool, historyID: UUID? = nil) {
         resetTrip()
@@ -146,14 +148,16 @@ final class Relocalization: ObservableObject {
         message = "环视周围环境，建立定位点"
     }
 
-    private func resetScan() {
-        sectors.removeAll(keepingCapacity:true)
-        scanCenter = nil
-        scanTime = -.infinity
+    func resetScan() {
+        scanExpiry?.cancel()
+        scanExpiry = nil
+        scanWake = .infinity
+        scanWindow.reset()
         if progress != 0 { progress = 0 }
     }
 
     func cancel() {
+        let failure = takeFailure()
         if busy || searching {
             if selectedAvailable { message = endpoint ? "回溯路线已保留" : "定位点已保留" }
             else { message = "环视周围环境，建立定位点" }
@@ -166,6 +170,7 @@ final class Relocalization: ObservableObject {
         busy = false
         resetScan()
         gate = RouteLock()
+        if let failure { DispatchQueue.main.async { failure() } }
     }
 
     func erase() { erase(endpoint:false) }
@@ -203,47 +208,96 @@ final class Relocalization: ObservableObject {
         }
     }
 
-    func scan(_ frame: ARFrame) {
-        guard !searching, !busy, frame.timestamp>scanTime,
-              abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.25 else { return }
-        guard case .normal = frame.camera.trackingState else {
-            if frame.timestamp-scanTime>0.5 { resetScan() }
-            return
+    func scan(_ frame: ARFrame, seconds: Double) {
+        guard !searching,!busy else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let stable: Bool
+        let relocalizing: Bool
+        switch frame.camera.trackingState {
+        case .normal: stable = true; relocalizing = false
+        case .limited(.relocalizing): stable = false; relocalizing = true
+        default: stable = false; relocalizing = false
         }
         let p = frame.camera.transform.columns.3
-        let center = SIMD3(p.x,p.y,p.z)
-        guard length(center).isFinite else { resetScan(); return }
-        if frame.timestamp-scanTime>2 || scanCenter.map({ length($0-center)>2.0 }) != false {
-            sectors.removeAll(keepingCapacity:true)
-            scanCenter = center
-        }
-        scanTime = frame.timestamp
         let f = frame.camera.transform.columns.2
-        if f.x.isFinite, f.z.isFinite, hypot(f.x,f.z)>0.45 {
-            sectors.insert(Int(floor((atan2(Double(f.x),Double(f.z)) + .pi)*6 / .pi)) % 12)
-        }
         let mapped = frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending
-        let score = min(mapped ? 1 : 0.85, Double(sectors.count)/10)
-        if progress != score { progress = score }
-        if score>=1 && (message == "缓慢环扫并等待建图完成" || message == "请等待视觉追踪正常") {
+        scanWindow.observe(time:frame.timestamp,now:now,seconds:seconds,
+                           position:SIMD3(p.x,p.y,p.z),direction:SIMD3(f.x,f.y,f.z),
+                           stable:stable,mapped:mapped,relocalizing:relocalizing)
+        publishScan(at:now)
+        if progress>=1 && (message == "缓慢环扫并等待建图完成" || message == "请等待视觉追踪正常") {
             message = "环视周围环境，建立定位点"
         }
     }
 
-    private func validScan(_ frame: ARFrame) -> Bool {
-        guard let scanCenter, frame.timestamp>=scanTime, frame.timestamp-scanTime<0.5,
-              abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.25,
-              case .normal = frame.camera.trackingState,
-              frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending else { return false }
-        let p = frame.camera.transform.columns.3
-        return length(scanCenter-SIMD3(p.x,p.y,p.z))<=2
+    func updateScanWindow(seconds: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        scanWindow.advance(to:now,seconds:seconds)
+        publishScan(at:now)
     }
 
-    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector], reference: GeoReference?, frameYaw: Double, saveEndpoint: Bool, completion: @escaping () -> Void) {
-        guard !busy, !searching else { return }
-        guard progress>=1, let frame = session.currentFrame, validScan(frame) else {
-            if progress>=1 { resetScan() }
-            message = "缓慢环扫并等待建图完成"
+    private func publishScan(at now: Double) {
+        let score = scanWindow.progress
+        if progress != score { progress = score }
+        guard let next = scanWindow.nextExpiry else {
+            scanExpiry?.cancel()
+            scanExpiry = nil
+            scanWake = .infinity
+            return
+        }
+        guard next<scanWake else { return }
+        scanExpiry?.cancel()
+        scanWake = next
+        scanExpiry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for:.seconds(max(0.01,next-now))) }
+            catch { return }
+            guard let self,!Task.isCancelled else { return }
+            self.scanWake = .infinity
+            self.scanExpiry = nil
+            self.updateScanWindow(seconds:self.scanWindow.seconds)
+        }
+    }
+
+    private func validScan(_ frame: ARFrame?, automatic: Bool) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        defer { publishScan(at:now) }
+        guard let frame,case .normal = frame.camera.trackingState else {
+            scanWindow.advance(to:now)
+            return false
+        }
+        let p = frame.camera.transform.columns.3
+        let mapped = frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending
+        let features = automatic ? (frame.rawFeaturePoints?.points.count ?? 0) : 0
+        return scanWindow.canSave(time:frame.timestamp,now:now,position:SIMD3(p.x,p.y,p.z),
+                                  stable:true,mapped:mapped,automatic:automatic,features:features)
+    }
+
+    private func takeFailure() -> (() -> Void)? {
+        saveTimeout?.cancel()
+        saveTimeout = nil
+        let callback = saveFailure
+        saveFailure = nil
+        return callback
+    }
+
+    private func failSave(_ id: UUID, _ reason: String) {
+        guard request==id,busy,!searching else { return }
+        EndpointFiles.cancel(id)
+        request = UUID()
+        let failure = takeFailure()
+        busy = false
+        message = reason
+        failure?()
+    }
+
+    func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector],
+              reference: GeoReference?, frameYaw: Double, saveEndpoint: Bool, automatic: Bool = false,
+              failure: (() -> Void)? = nil, completion: @escaping () -> Void) {
+        guard !busy,!searching else { failure?(); return }
+        let current = session.currentFrame
+        guard validScan(current,automatic:automatic),let frame = current else {
+            if !automatic { message = "缓慢环扫并等待建图完成" }
+            failure?()
             return
         }
         let slot = saveEndpoint
@@ -252,6 +306,12 @@ final class Relocalization: ObservableObject {
         busy = true
         request = UUID()
         let id = request
+        saveFailure = failure
+        saveTimeout = Task { @MainActor [self] in
+            do { try await Task.sleep(for:.seconds(automatic ? 3 : 8)) }
+            catch { return }
+            self.failSave(id,"无法保存地图")
+        }
         if slot { EndpointFiles.reserve(epoch,token:id) }
         let name = UUID().uuidString
         let anchor = ARAnchor(name:name,transform:frame.camera.transform)
@@ -260,12 +320,7 @@ final class Relocalization: ObservableObject {
         session.getCurrentWorldMap { [weak self] map,_ in
             guard let self else { EndpointFiles.cancel(id); return }
             guard let map else {
-                EndpointFiles.cancel(id)
-                DispatchQueue.main.async {
-                    guard id == self.request, self.busy else { return }
-                    self.busy = false
-                    self.message = "建图失败，请重试"
-                }
+                DispatchQueue.main.async { self.failSave(id,"建图失败，请重试") }
                 return
             }
             map.anchors = [anchor]
@@ -286,9 +341,10 @@ final class Relocalization: ObservableObject {
                         let fm = FileManager.default
                         defer { EndpointFiles.cancel(id); try? fm.removeItem(at:staged) }
                         guard id == self.request, self.busy else { return }
-                        self.busy = false
                         do {
                             try EndpointFiles.publish(staged,to:url,archive:slot ? epoch : nil,token:id)
+                            _ = self.takeFailure()
+                            self.busy = false
                             if !slot {
                                 if !self.endpoint { self.saved = record }
                                 self.deletions[false] = nil
@@ -298,16 +354,11 @@ final class Relocalization: ObservableObject {
                             completion()
                         } catch {
                             if !slot { self.available = fm.fileExists(atPath:url.path) }
-                            self.message = "无法替换定位点"
+                            self.failSave(id,"无法替换定位点")
                         }
                     }
                 } catch {
-                    EndpointFiles.cancel(id)
-                    DispatchQueue.main.async {
-                        guard id == self.request, self.busy else { return }
-                        self.busy = false
-                        self.message = "无法保存地图"
-                    }
+                    DispatchQueue.main.async { self.failSave(id,"无法保存地图") }
                 }
             }
         }
@@ -334,9 +385,9 @@ final class Relocalization: ObservableObject {
         queue.async {
             do {
                 let record = try PropertyListDecoder().decode(Checkpoint.self,from:Data(contentsOf:url))
-                guard archive == nil || archive == record.epoch, record.valid(endpoint:slot),
+                guard archive == nil || archive == record.epoch, record.valid(endpoint:slot),!record.name.isEmpty,
                       let map = try NSKeyedUnarchiver.unarchivedObject(ofClass:ARWorldMap.self,from:record.map),
-                      map.anchors.contains(where:{ $0.name == record.name })
+                      map.anchors.filter({ $0.name == record.name }).count == 1
                 else { throw CocoaError(.fileReadCorruptFile) }
                 DispatchQueue.main.async {
                     guard self.request == id, self.busy, self.searching,
@@ -377,15 +428,30 @@ final class Relocalization: ObservableObject {
 
     func expired(_ time: Double) -> Bool { searching && time > deadline }
 
-    func match(_ frame: ARFrame, position: Vector) -> (Checkpoint,Vector)? {
+    func match(_ frame: ARFrame, position: Vector, rotationSpeed: Double) -> (Checkpoint,Vector)? {
         guard searching, !busy, frame.timestamp >= runTime, frame.timestamp <= deadline,
               let saved, case .normal = frame.camera.trackingState,
+              historyID == nil || historyID == saved.epoch,
               let anchor = frame.anchors.first(where:{ $0.name == saved.name }) else { gate = RouteLock(); return nil }
         let p = anchor.transform.columns.3
+        let point = Vector(Double(p.x),-Double(p.z),Double(p.y))
+        let checkEndpoint = endpoint && !returning
+        if checkEndpoint && !RouteLock.nearEndpoint(camera:position,anchor:point) {
+            gate = RouteLock()
+            if message != "请靠近原终点" { message = "请靠近原终点" }
+            return nil
+        } else if message == "请靠近原终点" {
+            message = "对准原场景，缓慢环扫"
+        }
+        let mapped = frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending
         guard let aligned = gate.resolve(expected:saved.name,observed:anchor.name,time:frame.timestamp,
-                                         launched:runTime,normal:true,origin:saved.origin,camera:position,
-                                         anchor:Vector(Double(p.x),-Double(p.z),Double(p.y))) else { return nil }
+                                         launched:runTime,normal:true,origin:saved.origin,camera:position,anchor:point,
+                                         endpoint:checkEndpoint,mapped:mapped,
+                                         age:ProcessInfo.processInfo.systemUptime-frame.timestamp,
+                                         rotationSpeed:rotationSpeed,features:frame.rawFeaturePoints?.points.count ?? 0)
+        else { return nil }
         searching = false
+        resetScan()
         message = "已恢复原定位点坐标"
         return (saved,saved.origin + FrameContinuity.rotate(aligned-saved.origin,by:saved.frameYaw ?? 0))
     }

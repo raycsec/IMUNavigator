@@ -179,7 +179,7 @@ private struct NavigationWorkspace: View, Equatable {
                 if showMap { Image(systemName:"map").tag(Display.map).accessibilityLabel("地理轨迹") }
             }.pickerStyle(.segmented).padding(.vertical,6)
             Button {
-                if recording { engine.stopRecording() } else { begin() }
+                if recording { engine.finishTrip() } else { begin() }
             } label: {
                 Label(L(recording ? "停止" : "开始"),systemImage:recording ? "stop.fill" : "location.fill")
                     .font(.headline).lineLimit(1).minimumScaleFactor(0.8).frame(minWidth:78,minHeight:36)
@@ -346,6 +346,35 @@ private struct NavigationStage: View {
     private var movingVehicle: Bool { engine.transit || engine.motionStateStr == "Transit" }
     private var depth: Bool { previewDepth || (camera && engine.hasSceneDepth && showDepth && !movingVehicle) }
     private var cameraMode: Bool { display == .camera && (camera || previewDepth) }
+    #if DEBUG && targetEnvironment(simulator)
+    private static let sampleCloud: CloudSnapshot = {
+        var points = [SIMD4<Float>]()
+        for i in 0..<72 {
+            let x = Float(i)/14-2
+            for j in 0..<48 {
+                let y = Float(j)/12+1
+                points.append(SIMD4(x,y,-0.72,0.7))
+                points.append(SIMD4(x,5,Float(j)/16-0.72,0.85))
+            }
+        }
+        return CloudSnapshot(revision:1,points:points)
+    }()
+    private var previewHUD: Bool { ProcessInfo.processInfo.arguments.contains("--preview-hud") }
+    #endif
+
+    private var statistics: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        hud || previewHUD
+        #else
+        hud
+        #endif
+    }
+    private var memory: CloudSnapshot? {
+        #if DEBUG && targetEnvironment(simulator)
+        if previewDepth || previewHUD { return Self.sampleCloud }
+        #endif
+        return movingVehicle ? nil : engine.sceneSnapshot
+    }
 
     var body: some View {
         let revision = engine.presentation.stage
@@ -364,9 +393,9 @@ private struct NavigationStage: View {
                                              previous:engine.priorTrace,heading:engine.currentPoint?.heading,
                                              northAngle:engine.geoReference?.sessionYaw ?? 0,destination:goal)
                         } else {
-                            SpatialScene(path:engine.trace,hud:hud,destination:goal)
+                            OrbitPanel(path:engine.trace,hud:statistics,destination:goal,memory:memory)
                                 .overlay(alignment:.top) {
-                                    if let p = engine.currentPoint, !cameraMode && !hud && geo.size.height>190 {
+                                    if let p = engine.currentPoint, !cameraMode && !statistics && geo.size.height>190 {
                                         OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0)
                                     }
                                 }
@@ -378,7 +407,8 @@ private struct NavigationStage: View {
                         let expanded = expandDepth
                         let w = expanded ? geo.size.width : min(200,geo.size.width*0.50)
                         let h = expanded ? geo.size.height : min(w*0.88,geo.size.height*0.5)
-                        DepthScene(session:engine.arSession,enabled:true,preview:previewDepth)
+                        DepthScene(session:engine.arSession,enabled:true,preview:previewDepth,memory:memory,
+                                   origin:previewDepth ? .zero : engine.worldOrigin,worldYaw:engine.worldYaw)
                             .frame(width:w,height:h)
                             .overlay(alignment:.bottomTrailing) {
                                 Button { expandDepth.toggle() } label: {
@@ -390,7 +420,7 @@ private struct NavigationStage: View {
                             .overlay { RoundedRectangle(cornerRadius:22).stroke(.white.opacity(0.2),lineWidth:1) }
                             .padding(expanded ? 0 : 9)
                     } else if hasPath {
-                        SpatialScene(path:engine.trace,hud:false,inset:true,destination:goal)
+                        SpatialScene(path:engine.trace,hud:false,inset:true,destination:goal,memory:showDepth ? memory : nil)
                             .frame(width:geo.size.width*0.43,height:min(140,geo.size.height*0.40))
                             .background(.black.opacity(0.55),in:.rect(cornerRadius:20)).clipShape(.rect(cornerRadius:20)).padding(9)
                     }
@@ -515,7 +545,7 @@ private struct RouteGuidance: View {
                 .foregroundStyle(engine.relativeEstimate || engine.positionUnreliable ? Color.rayWarm : Color.rayAccent)
         } else if map.searching || engine.waitingForEndpoint {
             HStack {
-                Label(map.searching ? L("对准原场景") : L(map.message),systemImage:"viewfinder")
+                Label(map.searching && map.message != "请靠近原终点" ? L("对准原场景") : L(map.message),systemImage:"viewfinder")
                 Spacer()
                 if map.searching { ProgressView() }
                 else { Button("重扫") { engine.findCheckpoint() }.raySecondary() }

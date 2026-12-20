@@ -2,6 +2,36 @@ import Foundation
 import simd
 
 @main struct RouteCheck {
+    static func checkEndpointLock() {
+        var gate = RouteLock()
+        let origin = Vector(5,8,1)
+        let anchor = Vector(20,-4,-2)
+        let delta = Vector(0.25,0.4,-0.2)
+        func observe(_ t:Double,_ offset:Vector,normal:Bool = true,mapped:Bool = true,
+                     age:Double = 0.02,rate:Double = 0.2,features:Int = 60,name:String = "expected") -> Vector? {
+            gate.resolve(expected:"expected",observed:name,time:t,launched:1,normal:normal,
+                         origin:origin,camera:anchor+offset,anchor:anchor,endpoint:true,
+                         mapped:mapped,age:age,rotationSpeed:rate,features:features)
+        }
+        func reject(_ start:Double,_ sample:(Double) -> Vector?) {
+            for i in 0..<30 { precondition(sample(start+Double(i)/50)==nil) }
+        }
+        reject(1) { observe($0,Vector(2.51,0,0)) }
+        reject(2) { observe($0,Vector(0,0,3)) }
+        reject(3) { observe($0,delta,mapped:false) }
+        reject(4) { observe($0,delta,age:0.3) }
+        reject(5) { observe($0,delta,rate:1.7) }
+        reject(6) { observe($0,delta,features:19) }
+        reject(7) { observe($0,delta,name:"other") }
+        for i in 0..<20 { precondition(observe(8+Double(i)/50,delta)==nil) }
+        precondition(observe(8.4,delta,normal:false)==nil)
+        for i in 0..<20 { precondition(observe(8.42+Double(i)/50,delta)==nil) }
+        guard let point = observe(8.84,delta) else { preconditionFailure("Missing stable endpoint") }
+        precondition(length(point-origin-delta)<1e-8)
+        precondition(observe(20,delta)==nil)
+        print("PASS endpoint gate: nearby, floor, mapping, image quality, speed, identity, age and stability")
+    }
+
     static func checkManualPath() {
         let end = Vector(12,-4,7)
         let corner = end+Vector(-0.8,0.6,-0.3)
@@ -68,6 +98,7 @@ import simd
 
     static func main() {
         checkManualPath()
+        checkEndpointLock()
         var route = RouteRecovery()
         let path = (0..<5000).map { Vector(Double($0)/10,0,0) }
         let end = Vector(500,0,0)

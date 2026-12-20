@@ -8,13 +8,20 @@ struct DepthScene: View {
     let session: ARSession
     var enabled = true
     var preview = false
+    let memory: CloudSnapshot?
+    let origin: SIMD3<Double>?
+    let worldYaw: Double
     @Environment(\.scenePhase) private var phase
     @AppStorage("modelBackend") private var backend = "ane"
     @State private var visible = false
 
-    init(session: ARSession, enabled: Bool = true, preview: Bool = false) {
+    init(session: ARSession, enabled: Bool = true, preview: Bool = false,
+         memory: CloudSnapshot? = nil, origin: SIMD3<Double>? = nil, worldYaw: Double = 0) {
         self.session = session
         self.enabled = enabled
+        self.memory = memory
+        self.origin = origin
+        self.worldYaw = worldYaw
         #if DEBUG && targetEnvironment(simulator)
         self.preview = preview || ProcessInfo.processInfo.arguments.contains("--preview-depth")
         #endif
@@ -22,7 +29,7 @@ struct DepthScene: View {
 
     var body: some View {
         DepthViewport(session:session, active:visible && (enabled || preview) && phase == .active,
-                      preview:preview, sharingGPU:backend=="auto")
+                      preview:preview, sharingGPU:backend=="auto",memory:memory,origin:origin,worldYaw:worldYaw)
             .onAppear { visible = true }
             .onDisappear { visible = false }
     }
@@ -33,11 +40,15 @@ private struct DepthViewport: UIViewRepresentable {
     let active: Bool
     let preview: Bool
     let sharingGPU: Bool
+    let memory: CloudSnapshot?
+    let origin: SIMD3<Double>?
+    let worldYaw: Double
 
     func makeUIView(context: Context) -> DepthSurface { DepthSurface(frame:.zero) }
 
     func updateUIView(_ view: DepthSurface, context: Context) {
-        view.configure(session:session,active:active,preview:preview,sharingGPU:sharingGPU)
+        view.configure(session:session,active:active,preview:preview,sharingGPU:sharingGPU,
+                       memory:memory,origin:origin,worldYaw:worldYaw)
     }
 
     static func dismantleUIView(_ view: DepthSurface, coordinator: ()) { view.stop() }
@@ -58,6 +69,11 @@ private final class DepthSurface: UIView, MTKViewDelegate {
     private var slices: Int { reduced ? 3 : 6 }
     private var active = false
     private var preview = false
+    private var memory: CloudSnapshot?
+    private var origin: SIMD3<Double>?
+    private var worldYaw = 0.0
+    private var missingDepthSince: Double?
+    private var testedHistory = false
     private var sharingGPU = false
     private var running = false
     private var cursor = 0
@@ -156,16 +172,25 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         updateActivity()
     }
 
-    func configure(session: ARSession, active: Bool, preview: Bool, sharingGPU: Bool) {
-        guard self.session !== session || self.active != active || self.preview != preview || self.sharingGPU != sharingGPU else { return }
+    func configure(session: ARSession, active: Bool, preview: Bool, sharingGPU: Bool,
+                   memory: CloudSnapshot?, origin: SIMD3<Double>?, worldYaw: Double) {
         let replaced = self.session !== session || self.preview != preview
-        if replaced { invalidate() }
+        let changed = self.memory?.revision != memory?.revision
+        let moved = self.origin != origin || self.worldYaw != worldYaw
+        if changed || replaced { self.memory = memory }
+        self.origin = origin
+        self.worldYaw = worldYaw
+        if preview && (changed || moved) { metal.setNeedsDisplay() }
+        guard replaced || self.active != active || self.sharingGPU != sharingGPU else { return }
+        if replaced { invalidate(discardMemory:true) }
         self.session = session
         self.active = active
         self.preview = preview
         self.sharingGPU = sharingGPU
-        if replaced && preview { metal.setNeedsDisplay() }
-        badge.text = preview ? L("模拟点云") : "LiDAR · 3D"
+        if replaced {
+            if preview { metal.setNeedsDisplay() }
+            updateBadge(history:false,live:true)
+        }
         updateActivity()
     }
 
@@ -174,6 +199,7 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         updateActivity()
         metal.delegate = nil
         session = nil
+        memory = nil
     }
 
     @objc private nonisolated func environmentChanged() {
@@ -196,7 +222,7 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         let paused = !start || preview
         if metal.isPaused != paused { metal.isPaused = paused }
         if !start {
-            if running { invalidate() }
+            if running { invalidate(discardMemory:true) }
             let unavailable = pipelineUnavailable || (renderer != nil && !ready)
             show(!active ? "已暂停" : hot ? "温控暂停" : unavailable ? "点云渲染不可用" : "等待点云")
         } else if !running {
@@ -206,10 +232,12 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         running = start
     }
 
-    private func invalidate() {
+    private func invalidate(discardMemory: Bool = false) {
         epoch &+= 1
-        renderer?.invalidate(epoch)
+        renderer?.invalidate(epoch,discardMemory:discardMemory)
         pendingPreview = false
+        testedHistory = false
+        missingDepthSince = nil
         blockedUntil = -.infinity
         forward = SIMD3(0,0,-1)
         clearCloud()
@@ -219,6 +247,22 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         count = 0
         cursor = 0
         stamp = -.infinity
+    }
+
+    private func updateBadge(history: Bool, live: Bool) {
+        let text = preview ? L("模拟点云") : !live ? L("记忆点云") : history ? L("实时与记忆") : "LiDAR · 3D"
+        guard text != badge.text else { return }
+        badge.text = text
+        badge.textColor = live ? .white : UIColor(red:0.98,green:0.78,blue:0.48,alpha:1)
+        if message.isHidden { accessibilityValue = text }
+    }
+
+    private func history() -> DepthHistory? {
+        guard let memory, !memory.points.isEmpty, let origin, length(origin).isFinite, worldYaw.isFinite else { return nil }
+        let step = reduced ? max(1,(memory.points.count+59_999)/60_000) : 1
+        let registration = DepthRegistration(origin:SIMD4(Float(origin.x),Float(origin.y),Float(origin.z),0),
+            rotation:SIMD4(Float(cos(worldYaw)),Float(sin(worldYaw)),Float(step),0))
+        return DepthHistory(cloud:memory,transform:registration)
     }
 
     private func show(_ messageKey: String?) {
@@ -251,7 +295,7 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         if preview { metal.setNeedsDisplay() }
     }
 
-    private func snapshot() -> (DepthCamera,DepthSource?,Double)? {
+    private func snapshot(hasHistory: Bool) -> (DepthCamera,DepthSource?,Double)? {
         var camera = DepthCamera(pose:matrix_identity_float4x4,lens:.zero,
             grid:SIMD4(reduced ? 96 : 128,reduced ? 72 : 96,UInt32(cursor),UInt32(ARConfidenceLevel.high.rawValue)))
         if preview {
@@ -265,22 +309,12 @@ private final class DepthSurface: UIView, MTKViewDelegate {
             return nil
         }
         guard frame.timestamp>stamp,frame.timestamp>=blockedUntil else { return nil }
-        guard let data = frame.sceneDepth, let confidence = data.confidenceMap else {
-            clearCloud()
-            show("等待 LiDAR 深度")
-            return nil
-        }
-        let depth = data.depthMap
-        let w = CVPixelBufferGetWidth(depth)
-        let h = CVPixelBufferGetHeight(depth)
-        guard w>0,h>0,w==CVPixelBufferGetWidth(confidence),h==CVPixelBufferGetHeight(confidence),
-              CVPixelBufferGetPixelFormatType(depth)==kCVPixelFormatType_DepthFloat32,
-              CVPixelBufferGetPixelFormatType(confidence)==kCVPixelFormatType_OneComponent8 else {
-            clearCloud()
-            show("深度纹理不可用")
-            return nil
-        }
         camera.pose = frame.camera.transform
+        guard length_squared(camera.pose.columns.3).isFinite, abs(simd_determinant(camera.pose)-1)<0.1 else {
+            clearCloud()
+            show("等待稳定追踪")
+            return nil
+        }
         let dt = frame.timestamp-stamp
         if dt>0.35 || length(camera.pose.columns.3-previous.columns.3)>0.65 {
             clearCloud()
@@ -291,16 +325,35 @@ private final class DepthSurface: UIView, MTKViewDelegate {
             return nil
         }
         camera.grid.z = UInt32(cursor)
+        func withoutDepth(_ reason: String) -> (DepthCamera,DepthSource?,Double)? {
+            count = 0
+            cursor = 0
+            let time = frame.timestamp
+            let since = missingDepthSince ?? time
+            missingDepthSince = since
+            guard hasHistory, time-since<1 else { show(reason); return nil }
+            return (camera,nil,time)
+        }
+        guard let data = frame.sceneDepth, let confidence = data.confidenceMap else {
+            return withoutDepth("等待 LiDAR 深度")
+        }
+        let depth = data.depthMap
+        let w = CVPixelBufferGetWidth(depth)
+        let h = CVPixelBufferGetHeight(depth)
+        guard w>0,h>0,w==CVPixelBufferGetWidth(confidence),h==CVPixelBufferGetHeight(confidence),
+              CVPixelBufferGetPixelFormatType(depth)==kCVPixelFormatType_DepthFloat32,
+              CVPixelBufferGetPixelFormatType(confidence)==kCVPixelFormatType_OneComponent8 else {
+            return withoutDepth("深度纹理不可用")
+        }
         let size = frame.camera.imageResolution
         let k = frame.camera.intrinsics
         guard size.width>0,size.height>0,k[0].x>0,k[1].y>0 else {
-            clearCloud()
-            show("等待相机内参")
-            return nil
+            return withoutDepth("等待相机内参")
         }
         let sx = Float(w)/Float(size.width)
         let sy = Float(h)/Float(size.height)
         camera.lens = SIMD4(k[0].x*sx,k[1].y*sy,k[2].x*sx,k[2].y*sy)
+        missingDepthSince = nil
         return (camera,DepthSource(depth:depth,quality:confidence),frame.timestamp)
     }
 
@@ -327,16 +380,18 @@ private final class DepthSurface: UIView, MTKViewDelegate {
               let renderer else { return }
         // Live draws sample the newest AR frame. A paused preview only needs one redraw token.
         guard !inFlight else { pendingPreview = preview; return }
-        guard let (camera,source,time) = snapshot(),
+        let memory = history()
+        guard let (camera,source,time) = snapshot(hasHistory:memory != nil),
               let zBuffer = view.currentRenderPassDescriptor?.depthAttachment.texture,
               let drawable = view.currentDrawable else { return }
 
         let generation = epoch
-        let nextCount = preview ? 1 : min(slices,count+1)
-        let job = DepthJob(camera:camera,eye:orbit(camera.pose),source:source,drawable:drawable,
-                           zBuffer:zBuffer,count:nextCount,epoch:generation,firstPreview:preview && !stamp.isFinite)
+        let nextCount = preview ? 1 : source == nil ? 0 : min(slices,count+1)
+        let first = preview && (!stamp.isFinite || (memory != nil && !testedHistory))
+        let job = DepthJob(camera:camera,eye:orbit(camera.pose),source:source,history:memory,drawable:drawable,
+                           zBuffer:zBuffer,count:nextCount,epoch:generation,preview:preview,firstPreview:first)
         inFlight = true
-        renderer.submit(job) { [weak self] failure in
+        renderer.submit(job) { [weak self] failure,historyCount in
             guard let self else { return }
             self.inFlight = false
             defer {
@@ -352,7 +407,9 @@ private final class DepthSurface: UIView, MTKViewDelegate {
             self.previous = camera.pose
             self.stamp = time
             self.count = nextCount
-            self.cursor = self.preview ? 0 : (self.cursor+1)%self.slices
+            self.cursor = self.preview || nextCount == 0 ? 0 : (self.cursor+1)%self.slices
+            if self.preview && historyCount>0 { self.testedHistory = true }
+            self.updateBadge(history:historyCount>0,live:nextCount>0)
             self.show(nil)
         }
     }

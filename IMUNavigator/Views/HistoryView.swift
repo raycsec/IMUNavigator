@@ -227,6 +227,7 @@ struct SessionDetailView: View {
     @EnvironmentObject private var engine: SensorFusionEngine
     let onNavigate: (() -> Void)?
     @State private var mapStored = false
+    @State private var archiveID: UUID?
     @State private var confirmAlignment = false
     @State private var deleteMap = false
     @State private var currentURL: URL
@@ -266,6 +267,7 @@ struct SessionDetailView: View {
                 ContentUnavailableView {
                     Label("记录超过 32 MiB",systemImage:"doc.text")
                 } actions: {
+                    if mapStored { returnButton(compact:true) }
                     ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
                 }
             } else if let data = session {
@@ -314,7 +316,7 @@ struct SessionDetailView: View {
         } message: { Text("站在这条轨迹的终点，将手机朝向返程第一段。位置和方向为估算值。") }
         .confirmationDialog("删除终点地图？",isPresented:$deleteMap,titleVisibility:.visible) {
             Button("删除",role:.destructive) {
-                guard let id = session?.id else { return }
+                guard let id = archiveID,!engine.isRecording else { return }
                 Relocalization.removeEndpoint(id)
                 mapStored = Relocalization.hasEndpoint(id)
             }
@@ -333,8 +335,10 @@ struct SessionDetailView: View {
     private var actions: some View {
         Menu {
             if mapStored {
-                Button("手动对齐终点",systemImage:"scope") { confirmAlignment = true }
-                    .disabled(engine.isRecording || engine.transit)
+                if route.count>=2 {
+                    Button("手动对齐终点",systemImage:"scope") { confirmAlignment = true }
+                        .disabled(engine.isRecording || engine.transit)
+                }
                 Button("删除终点地图",systemImage:"trash",role:.destructive) { deleteMap = true }
                     .disabled(engine.isRecording)
             }
@@ -349,18 +353,31 @@ struct SessionDetailView: View {
         }.disabled(isLoading).accessibilityLabel("管理轨迹")
     }
 
+    private func returnButton(compact:Bool) -> some View {
+        Button {
+            if engine.isRecording { failure = L("请先结束当前记录") }
+            else if engine.transit { failure = L("乘车时无法步行回溯") }
+            else if mapStored { retrace(manual:false) }
+            else { confirmAlignment = true }
+        } label: {
+            Label(L(mapStored ? "自动定位并回溯" : "手动对齐并回溯"),systemImage:mapStored ? "viewfinder" : "scope")
+                .font(.headline).foregroundStyle(Color.rayInk).frame(maxWidth:.infinity,minHeight:compact ? 26 : 36)
+        }.rayPrimary().accessibilityIdentifier("history.retrace")
+    }
+
     private func retrace(manual: Bool) {
-        guard let data = session, !engine.isRecording else { failure = L("请先结束当前记录"); return }
+        guard !engine.isRecording else { failure = L("请先结束当前记录"); return }
         guard !engine.transit else { failure = L("乘车时无法步行回溯"); return }
         if manual {
             engine.startManualReturn(route)
         } else {
-            guard Relocalization.hasEndpoint(data.id) else {
+            guard let id = archiveID,Relocalization.hasEndpoint(id) else {
                 mapStored = false
-                confirmAlignment = true
+                if route.count>=2 { confirmAlignment = true }
+                else { failure = L("未识别终点") }
                 return
             }
-            engine.startReturnFromCheckpoint(historyID:data.id)
+            engine.startReturnFromCheckpoint(historyID:id)
         }
         guard engine.isRecording else {
             failure = engine.archiveError ?? L("无法开始记录")
@@ -404,7 +421,7 @@ struct SessionDetailView: View {
                 if display == 2,recordGNSS,let reference = data.geoReference {
                     WorldMapView(reference:reference,points:route,target:nil).equatable()
                 } else if display == 0 {
-                    SpatialScene(path:route,hud:hud)
+                    OrbitPanel(path:route,hud:hud,destination:nil)
                 } else {
                     TrajectoryCanvas(points:data.points,bounds:renderBounds,onPointSelected:{ selectedPoint = $0 },
                                      previous:data.prefixPath ?? [],northAngle:data.geoReference?.sessionYaw ?? 0)
@@ -413,17 +430,7 @@ struct SessionDetailView: View {
             }
             .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
             .background(Color.rayCard).clipShape(.rect(cornerRadius:20))
-            if route.count>=2 {
-                Button {
-                    if engine.isRecording { failure = L("请先结束当前记录") }
-                    else if engine.transit { failure = L("乘车时无法步行回溯") }
-                    else if mapStored { retrace(manual:false) }
-                    else { confirmAlignment = true }
-                } label: {
-                    Label(L(mapStored ? "重扫终点并回溯" : "从终点回溯"),systemImage:"arrow.uturn.left")
-                        .font(.headline).foregroundStyle(Color.rayInk).frame(maxWidth:.infinity,minHeight:compact ? 26 : 36)
-                }.rayPrimary().accessibilityIdentifier("history.retrace")
-            }
+            if mapStored || route.count>=2 { returnButton(compact:compact) }
         }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
     }
 
@@ -493,9 +500,13 @@ struct SessionDetailView: View {
 
             guard var session = loadedSession else {
                 let export = tooLarge
+                let id = export ? SessionWriter.archiveID(at:url) : nil
+                let saved = id.map { Relocalization.hasEndpoint($0) } ?? false
                 DispatchQueue.main.async {
                     guard self.currentURL == url else { return }
                     self.session = nil
+                    self.archiveID = id
+                    self.mapStored = saved
                     self.exportOnly = export
                     self.isLoading = false
                 }
@@ -530,6 +541,7 @@ struct SessionDetailView: View {
             let saved = Relocalization.hasEndpoint(session.id)
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
+                self.archiveID = preview.id
                 self.mapStored = saved
                 self.session = preview; self.route = route; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
             }

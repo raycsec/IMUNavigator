@@ -9,13 +9,14 @@ final class VelocityFusion {
         case stale = "过期窗口", delayed = "采样延迟", hot = "温控暂停", turning = "姿态变化过快"
         case vehicle = "车载使用 TartanIMU", background = "后台等待有效校准", diagnostic = "仅诊断，不参与融合"
         case reference = "等待可靠参考速度", calibrating = "校准与验证中", ready = "已验证，按需辅助"
+        case checking = "等待独立验证", disagreement = "速度不一致"
     }
     private struct Output {
         var status: String?
         var reason = Reason.collecting
         var busy = false
         var raw: (Double,SIMD2<Double>)?
-        var estimate: (Double,Vector)?
+        var estimate: VelocityCandidate?
         var count = 0
         var lastFix = -Double.infinity
 
@@ -30,12 +31,12 @@ final class VelocityFusion {
     private let clock: () -> Double
     private let shortModel: RoNINModelWrapper
     private let sequenceModel: StreamingVelocity
-    private var shortGate = VelocityGate()
-    private var sequenceGate = VelocityGate()
-    private var selector = WalkingSelector()
+    private var shortGate = SpeedCalibration()
+    private var sequenceGate = SpeedCalibration()
     private var history = VisualHistory()
     private var segment: (Double,Vector)?
     private var visualMotion = -Double.infinity
+    private var visualReference: Vector?
     private var inertialMotion = -Double.infinity
     private var excitation = 0.0
     private var groundStamp = -Double.infinity
@@ -56,6 +57,8 @@ final class VelocityFusion {
     private var short = Output()
     private var sequence = Output()
     private(set) var choice = "旁路"
+    private(set) var confidence = 0.0
+    var inFlight: Bool { short.busy || sequence.busy }
 
     var shortStatus: String { short.status ?? L(short.reason.rawValue) }
     var sequenceStatus: String { sequence.status ?? L(sequence.reason.rawValue) }
@@ -81,9 +84,8 @@ final class VelocityFusion {
 
     func changeBackend() {
         reset(calibration:false,reloadModels:true)
-        if !shortGate.ready { shortGate = VelocityGate() }
-        if !sequenceGate.ready { sequenceGate = VelocityGate() }
-        selector = WalkingSelector()
+        if !shortGate.ready { shortGate = SpeedCalibration() }
+        if !sequenceGate.ready { sequenceGate = SpeedCalibration() }
     }
 
     private func clearWindows(reload: Bool = false) {
@@ -101,6 +103,7 @@ final class VelocityFusion {
         shortModel.resetWindow(reloadModel:reload)
         sequenceModel.reset(reloadModel:reload)
         choice = "旁路"
+        confidence = 0
     }
 
     func reset(calibration: Bool, reloadModels: Bool = false) {
@@ -118,9 +121,8 @@ final class VelocityFusion {
             sequence.lastFix = -.infinity
             groundStamp = -.infinity
             groundArrival = -.infinity
-            shortGate = VelocityGate()
-            sequenceGate = VelocityGate()
-            selector = WalkingSelector()
+            shortGate = SpeedCalibration()
+            sequenceGate = SpeedCalibration()
         }
     }
 
@@ -136,6 +138,7 @@ final class VelocityFusion {
             history.reset()
             segment = nil
             visualMotion = -.infinity
+            visualReference = nil
             return
         }
         history.record(time:time,point:point)
@@ -143,7 +146,14 @@ final class VelocityFusion {
             let dt = time-start
             guard dt>=0.18 else { return }
             let speed = hypot(point.x-p.x,point.y-p.y)/dt
-            if dt<=0.35 && speed>0.28 && speed<4 { visualMotion = time }
+            if dt<=0.35 && speed>0.28 && speed<3.5 {
+                visualMotion = time
+                let v = (point-p)/dt
+                visualReference = Vector(v.x,v.y,0)
+            } else {
+                visualMotion = -.infinity
+                visualReference = nil
+            }
         }
         segment = (time,point)
     }
@@ -176,9 +186,9 @@ final class VelocityFusion {
             gate.observe(value,teacher:reference,time:stamp.time)
             if recurrent { sequenceGate = gate } else { shortGate = gate }
         }
-        output.reason = reference == nil ? .reference : .calibrating
-        if let estimate = gate.estimate(value,time:stamp.time) {
-            output.estimate = (stamp.time,estimate)
+        output.reason = reference == nil ? .reference : (gate.fitted ? .checking : .calibrating)
+        if let estimate = gate.estimate(value,time:stamp.time,vehicle:platform == true) {
+            output.estimate = estimate
             output.reason = .ready
         }
     }
@@ -188,10 +198,12 @@ final class VelocityFusion {
         if visual && !background {
             guard time-inertialMotion<0.6, let v = history.velocity(ending:time) else { return nil }
             let xy = SIMD2(v.x,v.y)
-            return length(xy)>0.4 && length(xy)<4 ? xy : nil
+            guard let current = visualReference, time-visualMotion<0.45, length(xy)>0.4, length(xy)<3.5,
+                  hypot(current.x-xy.x,current.y-xy.y)<0.8 else { return nil }
+            return xy
         }
         guard let fix, fix.time>prior, time-groundArrival<=1, fix.sigma<=0.6,
-              fix.speed>0.45, fix.speed<3.8, let velocity = fix.velocity else { return nil }
+              fix.speed>0.45, fix.speed<3.5, let velocity = fix.velocity else { return nil }
         return SIMD2(velocity.x,velocity.y)
     }
 
@@ -199,10 +211,10 @@ final class VelocityFusion {
               specific: Vector, globalRate: Vector, walking: Bool, riding: Bool,
               fix: GroundObservation?, visual: Bool, hot: Bool, yaw: Double,
               diagnostics: Bool = false) -> Vector? {
-        guard time.isFinite, time>lastTime else { return nil }
+        confidence = 0
         choice = "旁路"
+        guard time.isFinite, time>lastTime else { return nil }
         if let previous = platform, previous != riding { reset(calibration:true) }
-        platform = riding
         if hot {
             if lastTime.isFinite { reset(calibration:false) }
             short.clear(.hot)
@@ -211,10 +223,11 @@ final class VelocityFusion {
         }
         let dt = time-lastTime
         if lastTime.isFinite && dt>0.08 { reset(calibration:dt>0.2) }
+        platform = riding
         lastTime = time
         let rate = length(gyro)
         let linear = length(specific-Vector(0,0,MotionAxes.g))
-        if rate>1.6 || linear>12 {
+        if rate>2.8 || linear>12 {
             lastTurn = time
             short.estimate = nil
             sequence.estimate = nil
@@ -244,9 +257,9 @@ final class VelocityFusion {
             if sequence.raw != nil { sequence.reason = .diagnostic }
         }
         let diagnosticWindow = time-lastDiagnostic<1
-        let groundTeacher = fix?.velocity != nil && (fix?.sigma ?? 1)<=0.6 && (fix?.speed ?? 0)>0.45 && (fix?.speed ?? 4)<3.8
+        let groundTeacher = fix?.velocity != nil && (fix?.sigma ?? 1)<=0.6 && (fix?.speed ?? 0)>0.45 && (fix?.speed ?? 4)<3.5
         let allowShort = !riding && (!background || shortGate.valid(at:time) || groundTeacher)
-        let allowSequence = !background || sequenceGate.valid(at:time) || groundTeacher
+        let allowSequence = !background || sequenceGate.valid(at:time,vehicle:riding) || groundTeacher
         if riding { short.clear(.vehicle) }
         if !allowShort && !riding { short.clear(.background) }
         if !allowSequence { sequence.clear(.background) }
@@ -298,7 +311,7 @@ final class VelocityFusion {
                 let attitude = simd_slerp(windowRotation ?? rotation,rotation,0.5)
                 windowRotation = rotation
                 let supervised = groundTeacher && groundStamp>sequence.lastFix && time-groundArrival<=1 && time-lastTurn>=1
-                if mode != .idle && fresh && !sequence.busy && (!background || supervised || sequenceGate.valid(at:time)) {
+                if mode != .idle && fresh && !sequence.busy && (!background || supervised || sequenceGate.valid(at:time,vehicle:riding)) {
                     let ref = teacher(time:time,visual:useVisual,fix:fix,prior:sequence.lastFix)
                     if ref != nil, !useVisual, let fix { sequence.lastFix = fix.time }
                     sequence.busy = true
@@ -319,20 +332,32 @@ final class VelocityFusion {
             if allowSequence { sequence.clear(.delayed) }
             return nil
         }
-        guard mode == .navigation, !diagnosticWindow, time-lastTurn>=1, rate<0.9, moving else { return nil }
-        if let (t,_) = sequence.estimate, time-t>1.25 || !sequenceGate.valid(at:time) { sequence.estimate = nil }
-        if let (t,_) = short.estimate, time-t>0.35 || !shortGate.valid(at:time) { short.estimate = nil }
-        if riding {
-            choice = sequence.estimate == nil ? "旁路" : "TartanIMU"
-            return sequence.estimate?.1
+        guard mode == .navigation, !diagnosticWindow, time-lastTurn>=1, rate<1.5, moving,
+              riding || walking || cameraMotion else { return nil }
+        let reference: Vector?
+        if useVisual {
+            guard cameraMotion, let visualReference else { return nil }
+            reference = visualReference
+        } else if let fix {
+            guard fix.speed>0.25, fix.speed<3.5 else { return nil }
+            reference = fix.sigma<=0.6 && time-groundArrival<=1 ? fix.velocity : nil
+        } else { reference = nil }
+        if let c = sequence.estimate, time-c.time>=1.25 || !sequenceGate.valid(at:time,vehicle:riding) {
+            sequence.estimate = nil
+            sequence.reason = .stale
         }
-        guard walking else { return nil }
-        if useVisual, let (a,recurrent) = sequence.estimate, let (b,quick) = short.estimate,
-           abs(a-b)<0.12,time-a<0.25,let reference = history.velocity(ending:min(a,b)) {
-            selector.compare(time:a,reference:reference,recurrent:recurrent,short:quick)
+        if let c = short.estimate, time-c.time>=0.55 || !shortGate.valid(at:time) {
+            short.estimate = nil
+            short.reason = .stale
         }
-        let estimate = selector.decide(time:time,recurrent:sequence.estimate?.1,short:short.estimate?.1)
-        choice = selector.choice.rawValue
-        return estimate
+        guard let selected = VelocityConsensus.decide(time:time,recurrent:sequence.estimate,short:short.estimate,
+                                                      reference:reference,vehicle:riding) else {
+            if short.estimate != nil { short.reason = .disagreement }
+            if sequence.estimate != nil { sequence.reason = .disagreement }
+            return nil
+        }
+        choice = selected.choice
+        confidence = selected.confidence
+        return selected.velocity
     }
 }
