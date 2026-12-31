@@ -19,12 +19,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Select SDK
+        id: sdk
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           xcodebuild -version
           id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys;print(next(d["udid"] for k,v in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS-26" in k for d in v if "iPhone" in d["name"]))')
           echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
       - name: Replay
+        id: replay
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         run: |
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
           /tmp/replay
@@ -54,6 +57,8 @@ jobs:
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift IMUNavigator/Engine/WorldBinding.swift IMUNavigator/Engine/FrameContinuity.swift Tests/FrameContinuityCheck.swift -o /tmp/frames
           /tmp/frames
       - name: Presentation and Live Activity
+        id: presentation
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           swiftc -Onone IMUNavigator/Engine/PlotTransform.swift Tests/PlotCheck.swift -o /tmp/plot
@@ -67,6 +72,8 @@ jobs:
           swiftc -Onone IMUNavigator/Shared/NavigationReadout.swift IMUNavigator/Shared/Localization.swift Tests/ActivityCheck.swift -o /tmp/live
           /tmp/live
       - name: Route and archive
+        id: history
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/RouteRecovery.swift Tests/RouteCheck.swift -o /tmp/route
@@ -77,6 +84,8 @@ jobs:
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
           /tmp/archive
       - name: Model and diagnostics
+        id: model
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/StreamingVelocity.swift IMUNavigator/Engine/RoNINModelWrapper.swift IMUNavigator/Engine/VelocityFusion.swift IMUNavigator/Engine/ObservationPolicy.swift IMUNavigator/Shared/Localization.swift Tests/Model.swift -o /tmp/model
@@ -84,9 +93,29 @@ jobs:
           swiftc -Onone -g IMUNavigator/Engine/Diagnostics.swift IMUNavigator/Shared/Localization.swift Tests/DiagnosticsCheck.swift -o /tmp/diagnostics
           /tmp/diagnostics
       - name: Device
+        id: device
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         run: |
           set -o pipefail
           xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Release -sdk iphoneos SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
+      - name: Paired Core ML wrappers against released b129
+        id: paired
+        if: ${{ !cancelled() && steps.model.outcome == 'success' && steps.device.outcome == 'success' }}
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          base=ac8b4283d856a8799c6ba27a4dfcc84d13b67082
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          python3 -B Tools/phone_model_ab.py --self-test
+          python3 -B Tools/phone_model_ab.py --report "$RUNNER_TEMP/phone-model-ab.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.paired.outcome == 'success' }}
+        with:
+          name: phone-coreml-ab
+          if-no-files-found: error
+          path: ${{ runner.temp }}/phone-model-ab.json
       - name: Simulator
         timeout-minutes: 18
         run: |
