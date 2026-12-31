@@ -232,7 +232,7 @@ private struct Readings: View {
         VStack(alignment:.leading,spacing:5) {
             Text(L(title)+(source.map { " · "+L($0) } ?? "")).foregroundStyle(Color.rayMuted).font(.subheadline)
             HStack(alignment:.firstTextBaseline,spacing:4) {
-                Text(reading.map { (estimated ? "≈" : "")+String(format:"%.1f",$0) } ?? L(empty))
+                Text(NavigationReadout.decimal(reading).map { (estimated ? "≈" : "")+$0 } ?? L(empty))
                     .font(.title2.weight(.semibold)).monospacedDigit()
                 Text(unit).font(.caption).foregroundStyle(Color.rayMuted)
             }

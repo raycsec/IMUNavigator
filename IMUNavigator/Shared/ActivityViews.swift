@@ -30,11 +30,13 @@ struct ActivityPresentation {
     var range: String { NavigationReadout.range(state.distance) }
     var speed: String {
         guard !stale, state.speedAvailable ?? !unavailable else { return L("待测速") }
-        let value = state.transit ? String(format:"%.1f km/h",state.speed*3.6) : String(format:"%.1f m/s",state.speed)
-        return (state.speedEstimated == true ? "≈" : "") + value
+        let value = state.transit ? state.speed*3.6 : state.speed
+        guard value >= 0, let digits = NavigationReadout.decimal(value) else { return L("待测速") }
+        return (state.speedEstimated == true ? "≈" : "") + digits + (state.transit ? " km/h" : " m/s")
     }
     var height: String {
-        unavailable ? "—" : (state.heightUncertain == true ? "≈" : "")+String(format:"%+.1f m",leg?.climb ?? state.height)
+        guard !unavailable,let digits = NavigationReadout.decimal(leg?.climb ?? state.height,signed:true) else { return "—" }
+        return (state.heightUncertain == true ? "≈" : "") + digits + " m"
     }
 
     @ViewBuilder var symbol: some View {
@@ -95,7 +97,7 @@ struct ActivityPresentation {
         let d = leg?.distance ?? state.distance
         return ViewThatFits(in:.horizontal) {
             Text(NavigationReadout.range(d,compact:true)).fixedSize()
-            Text(d<1000 ? "\(Int(d.rounded()))m" : "\(Int((d/1000).rounded()))k")
+            Text(NavigationReadout.smallDistance(d))
                 .lineLimit(1).minimumScaleFactor(0.6)
         }.font(.caption.monospacedDigit().bold()).foregroundStyle(.white)
             .accessibilityLabel(L(leg != nil ? "下一点" : "累计距离")+" "+NavigationReadout.range(d))

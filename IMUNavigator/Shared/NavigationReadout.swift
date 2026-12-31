@@ -83,8 +83,29 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
         return "\(Int(Self.normalized(heading).rounded())%360)°"
     }
 
+    /// iOS delivers the stale mark on its own schedule. The deadline is tied
+    /// to the last actual motion observation, not to opening/closing a view.
+    static func staleDate(wall: Date, uptime: Double, lastSample: Double) -> Date {
+        guard uptime.isFinite, lastSample.isFinite, lastSample > 0, uptime >= lastSample else { return wall }
+        let age = uptime-lastSample
+        return wall.addingTimeInterval(max(0,18-age))
+    }
+
+    /// Formatting is presentation only; never change recorded values or
+    /// navigation integration to hide a negative zero or a missing sample.
+    static func decimal(_ value: Double?, signed: Bool = false) -> String? {
+        guard let value,value.isFinite else { return nil }
+        let shown = abs(value) < 0.05 ? 0.0 : value
+        return String(format:signed && shown != 0 ? "%+.1f" : "%.1f",shown)
+    }
+
+    static func smallDistance(_ d: Double) -> String {
+        guard d.isFinite, d >= 0 else { return "—" }
+        return d<1000 ? String(format:"%.0fm",d) : String(format:"%.0fk",d/1000)
+    }
+
     static func range(_ d: Double, compact: Bool = false) -> String {
-        guard d.isFinite else { return "—" }
+        guard d.isFinite,d>=0 else { return "—" }
         let spacer = compact ? "" : " "
         if d>=1000 { return String(format:compact ? "%.1f" : "%.2f",d/1000)+spacer+"km" }
         return String(format:d<10 ? "%.1f" : "%.0f",d)+spacer+"m"

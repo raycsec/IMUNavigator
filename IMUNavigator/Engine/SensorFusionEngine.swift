@@ -1749,7 +1749,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard liveActivity == nil, ActivityAuthorizationInfo().areActivitiesEnabled,
               UserDefaults.standard.object(forKey:"liveNavigationEnabled") as? Bool ?? true else { return }
         cadence = ActivityCadence()
-        let payload = ActivityContent(state:activitySnapshot(),staleDate:Date().addingTimeInterval(18))
+        let payload = ActivityContent(state:activitySnapshot(),staleDate:NavigationReadout.staleDate(wall:Date(),uptime:ProcessInfo.processInfo.systemUptime,lastSample:nav.last))
         do {
             liveActivity = try Activity.request(attributes:INSActivityAttributes(sessionName:"Raysec"),content:payload,pushType:nil)
         } catch { AppLogger.shared.log(error.localizedDescription,level:.warning) }
@@ -1759,7 +1759,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard let activity = liveActivity else { return }
         let state = activitySnapshot()
         guard cadence.accept(state,at:ProcessInfo.processInfo.systemUptime,force:force) else { return }
-        let payload = ActivityContent(state:state,staleDate:Date().addingTimeInterval(18))
+        let payload = ActivityContent(state:state,staleDate:NavigationReadout.staleDate(wall:Date(),uptime:ProcessInfo.processInfo.systemUptime,lastSample:nav.last))
         activityUpdate?.cancel()
         activityUpdate = Task {
             guard !Task.isCancelled else { return }

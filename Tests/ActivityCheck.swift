@@ -26,6 +26,16 @@ import Foundation
         approximate.heightUncertain = true
         let afterGap = try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(approximate))
         precondition(afterGap.heightUncertain == true && decoded.heightUncertain == nil)
+        let now=Date(timeIntervalSince1970:10_000)
+        precondition(Snapshot.staleDate(wall:now,uptime:120,lastSample:115) == now.addingTimeInterval(13))
+        precondition(Snapshot.staleDate(wall:now.addingTimeInterval(3),uptime:123,lastSample:115) == now.addingTimeInterval(13))
+        precondition(Snapshot.staleDate(wall:now,uptime:120,lastSample:20) == now)
+        precondition(Snapshot.staleDate(wall:now,uptime:120,lastSample:121) == now)
+        precondition(Snapshot.staleDate(wall:now,uptime:120,lastSample:.nan) == now)
+        precondition(Snapshot.decimal(-0.01,signed:true) == "0.0" && Snapshot.decimal(-0.14) == "-0.1")
+        precondition(Snapshot.decimal(Double.infinity) == nil && Snapshot.decimal(nil) == nil)
+        precondition(Snapshot.smallDistance(.infinity) == "—" && Snapshot.smallDistance(-1) == "—")
+        print("PASS stale deadline preserved across lifecycle updates, bounded display and negative zero")
         print("PASS live activity state, cardinal, return legs, height and update cadence")
     }
 }
