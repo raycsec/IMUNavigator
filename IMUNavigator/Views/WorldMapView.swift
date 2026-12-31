@@ -4,13 +4,15 @@ import MapKit
 struct WorldMapView: View, Equatable {
     let reference: GeoReference
     let points: [Vector]
+    var measurements: [[SIMD2<Double>]] = []
+    @State private var preferEstimate = false
     var target: Vector?
     var live = false
     @State private var camera: MapCameraPosition = .automatic
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.reference == rhs.reference && lhs.target == rhs.target &&
-            lhs.live == rhs.live && lhs.points == rhs.points
+            lhs.live == rhs.live && lhs.points == rhs.points && lhs.measurements == rhs.measurements
     }
 
     private func coordinate(_ point: Vector) -> CLLocationCoordinate2D? {
@@ -20,13 +22,23 @@ struct WorldMapView: View, Equatable {
     }
 
     var body: some View {
-        let route = points.compactMap(coordinate)
-        if let start = route.first, let end = route.last {
-            VStack(spacing:8) {
-                HStack(spacing:10) {
-                    Label("GNSS ±\(reference.accuracy, specifier:"%.0f") m",systemImage:"scope")
-                    Text(L(reference.aligned ? "方向已校准" : "方向估算中"))
-                        .foregroundStyle(reference.aligned ? Color.rayAccent : Color.rayWarm)
+        let measured = !measurements.isEmpty && !preferEstimate
+        let groups: [[CLLocationCoordinate2D]] = measured ? measurements.map { run in
+            run.map { CLLocationCoordinate2D(latitude:$0.x,longitude:$0.y) }
+        } : [points.compactMap(coordinate)]
+        if let start = groups.first?.first, let end = groups.last?.last {
+            VStack(spacing:6) {
+                HStack(spacing:8) {
+                    if !measurements.isEmpty {
+                        Picker("地图轨迹来源",selection:$preferEstimate) {
+                            Text("系统定位记录").tag(false)
+                            Text("融合估算").tag(true)
+                        }.pickerStyle(.menu)
+                    } else { Label("融合估算",systemImage:"waveform.path") }
+                    if !measured {
+                        Text(L(reference.aligned ? "方向已校准" : "方向估算中"))
+                            .foregroundStyle(reference.aligned ? Color.rayAccent : Color.rayWarm)
+                    }
                     Spacer(minLength:0)
                     Button {
                         withAnimation { camera = .automatic }
@@ -35,20 +47,35 @@ struct WorldMapView: View, Equatable {
                     }.buttonStyle(.glass).accessibilityLabel("显示整条轨迹")
                 }.font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
                 Map(position:$camera,interactionModes:[.pan,.zoom]) {
-                    if route.count>1 {
-                        MapPolyline(coordinates:route).stroke(Color.rayAccent,lineWidth:4)
-                        Marker("起点",systemImage:"flag.fill",coordinate:start).tint(Color.raySelection)
+                    if live { UserAnnotation() }
+                    ForEach(groups.indices,id:\.self) { index in
+                        let route = groups[index]
+                        if route.count>1 {
+                            MapPolyline(coordinates:route).stroke(measured ? Color.rayAccent : Color.rayWarm,
+                                style:StrokeStyle(lineWidth:4,lineCap:.round,dash:measured ? [] : [7,4]))
+                        } else if let single = route.first {
+                            Annotation("",coordinate:single) { Circle().fill(Color.rayAccent).frame(width:6,height:6) }
+                        }
                     }
-                    Marker(L(live ? "当前位置" : "终点"),systemImage:"mappin",coordinate:end).tint(Color.rayAction)
-                    if let target,let goal = coordinate(target) {
+                    Marker("起点",systemImage:"flag.fill",coordinate:start).tint(Color.raySelection)
+                    Marker(L(measured ? "最近记录点" : "估算终点"),systemImage:"mappin",coordinate:end).tint(Color.rayAction)
+                    if !measured,let target,let goal = coordinate(target) {
                         Marker("回溯目标",systemImage:"arrow.uturn.left",coordinate:goal).tint(Color.rayWarm)
                     }
                 }
                 .mapStyle(.standard(elevation:.flat))
+                .onChange(of:measured) { _,_ in camera = .automatic }
                 .clipShape(.rect(cornerRadius:20))
             }
         } else {
             ContentUnavailableView("等待有效轨迹",systemImage:"map")
         }
+    }
+
+    nonisolated static func systemTrace(_ points:[TrackingPoint]) -> [[SIMD2<Double>]] {
+        PhoneMapFix.runs(points.lazy.map { p in
+            PhoneMapFix(time:p.timestamp,lat:p.latitude,lon:p.longitude,accuracy:p.gnssAccuracy,
+                        gap:(p.gapSeconds ?? 0)>0)
+        })
     }
 }

@@ -242,6 +242,7 @@ struct SessionDetailView: View {
     @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
     @State private var route = [Vector]()
+    @State private var observedRoute = [[SIMD2<Double>]]()
     @State private var selectedPoint: TrackingPoint?
     @State private var isLoading = true
     @State private var requested = false
@@ -419,7 +420,7 @@ struct SessionDetailView: View {
             }
             Group {
                 if display == 2,recordGNSS,let reference = data.geoReference {
-                    WorldMapView(reference:reference,points:route,target:nil).equatable()
+                    WorldMapView(reference:reference,points:route,measurements:observedRoute,target:nil).equatable()
                 } else if display == 0 {
                     OrbitPanel(path:route,hud:hud,destination:nil)
                 } else {
@@ -536,11 +537,13 @@ struct SessionDetailView: View {
             let cPoints = samples
             let route = (session.prefixPath ?? []) + rPts.map { Vector($0.x,$0.y,$0.z) }
 
+            let observations = WorldMapView.systemTrace(session.points)
             session.points = rPts
             let preview = session
             let saved = Relocalization.hasEndpoint(session.id)
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
+                self.observedRoute = observations
                 self.archiveID = preview.id
                 self.mapStored = saved
                 self.session = preview; self.route = route; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false

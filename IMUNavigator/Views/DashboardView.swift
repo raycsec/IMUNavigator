@@ -349,7 +349,7 @@ private struct NavigationStage: View {
     @Binding var expandDepth: Bool
     @AppStorage("sceneHUD") private var hud = false
     private var movingVehicle: Bool { engine.transit || engine.motionStateStr == "Transit" }
-    private var depth: Bool { previewDepth || (camera && engine.hasSceneDepth && showDepth && !movingVehicle) }
+    private var depth: Bool { previewDepth || (camera && engine.hasSceneDepth && showDepth) }
     private var cameraMode: Bool { display == .camera && (camera || previewDepth) }
     #if DEBUG && targetEnvironment(simulator)
     private static let sampleCloud: CloudSnapshot = {
@@ -388,7 +388,8 @@ private struct NavigationStage: View {
             ZStack(alignment:.bottomTrailing) {
                 Group {
                     if display == .map, let ref = engine.geoReference {
-                        WorldMapView(reference:ref,points:engine.trace,target:goal,live:engine.isRecording)
+                        WorldMapView(reference:ref,points:engine.trace,measurements:WorldMapView.systemTrace(engine.renderPoints),
+                                     target:goal,live:engine.isRecording)
                             .equatable()
                     } else if cameraMode && !previewDepth {
                         CameraFeed(session:engine.arSession,engine:engine,revision:revision)
@@ -407,13 +408,14 @@ private struct NavigationStage: View {
                         }
                     }
                 }.frame(width:geo.size.width,height:geo.size.height)
-                if cameraMode && !movingVehicle {
+                if cameraMode {
                     if depth {
                         let expanded = expandDepth
                         let w = expanded ? geo.size.width : min(200,geo.size.width*0.50)
                         let h = expanded ? geo.size.height : min(w*0.88,geo.size.height*0.5)
-                        DepthScene(session:engine.arSession,enabled:true,preview:previewDepth,memory:memory,
-                                   origin:previewDepth ? .zero : engine.worldOrigin,worldYaw:engine.worldYaw)
+                        DepthScene(session:engine.arSession,enabled:true,preview:previewDepth,memory:movingVehicle ? nil : memory,
+                                   origin:movingVehicle ? nil : previewDepth ? .zero : engine.worldOrigin,worldYaw:engine.worldYaw,
+                                   singleFrameOnly:movingVehicle)
                             .frame(width:w,height:h)
                             .overlay(alignment:.bottomTrailing) {
                                 Button { expandDepth.toggle() } label: {
@@ -425,13 +427,28 @@ private struct NavigationStage: View {
                             .overlay { RoundedRectangle(cornerRadius:22).stroke(.white.opacity(0.2),lineWidth:1) }
                             .padding(expanded ? 0 : 9)
                     } else if hasPath {
-                        SpatialScene(path:engine.trace,hud:false,inset:true,destination:goal,memory:showDepth ? memory : nil)
-                            .frame(width:geo.size.width*0.43,height:min(140,geo.size.height*0.40))
-                            .background(.black.opacity(0.55),in:.rect(cornerRadius:20)).clipShape(.rect(cornerRadius:20)).padding(9)
+                        routeOverview(goal:goal,size:geo.size)
+                    }
+                    if movingVehicle && hasPath && depth && !expandDepth {
+                        routeOverview(goal:goal,size:geo.size)
+                            .frame(maxWidth:.infinity,alignment:.leading)
                     }
                 }
             }
         }
+    }
+
+    private func routeOverview(goal:Vector?,size:CGSize) -> some View {
+        VStack(alignment:.leading,spacing:2) {
+            Label("路线概览",systemImage:"map").font(.caption2.weight(.semibold))
+                .padding(.leading,10).padding(.top,5)
+            SpatialScene(path:engine.trace,hud:false,inset:true,destination:goal,
+                         memory:!movingVehicle && showDepth ? memory : nil)
+        }
+        .frame(width:min(200,max(60,(size.width-36)*0.44)),height:min(150,size.height*0.40))
+        .background(.black.opacity(0.66),in:.rect(cornerRadius:18))
+        .clipShape(.rect(cornerRadius:18)).padding(9)
+        .accessibilityIdentifier("navigation.routeOverview")
     }
 }
 

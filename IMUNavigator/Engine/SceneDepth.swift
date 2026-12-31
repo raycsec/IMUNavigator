@@ -106,6 +106,7 @@ nonisolated struct ProjectedTrail: @unchecked Sendable {
 
 nonisolated struct TrailProjection: @unchecked Sendable {
     let points: [Vector]
+    let breaks: Set<Int>
     let destination: Vector?
     let origin: Vector
     let yaw: Double
@@ -123,34 +124,50 @@ nonisolated struct TrailProjection: @unchecked Sendable {
         let cx = Double(lens[2].x)/resolution.width, cy = Double(lens[2].y)/resolution.height
         let path = CGMutablePath()
         var target: CGPoint?
+        let inverseDisplay = transform.inverted()
+        func homogeneous(_ point: Vector) -> PhoneViewport.H {
+            let p = point-origin
+            let x = Float(p.x), y = Float(p.y)
+            let local = inverse * SIMD4<Float>(c*x+s*y,Float(p.z),s*x-c*y,1)
+            let z = Double(-local.z)
+            let u = Double(local.x)*fx+cx*z, v = cy*z-Double(local.y)*fy
+            return SIMD3(transform.a*u+transform.c*v+transform.tx*z,
+                         transform.b*u+transform.d*v+transform.ty*z,z)
+        }
         func build(_ sample: (Double,Double) -> Float?) {
-            func project(_ point: Vector) -> CGPoint? {
-                let p = point-origin
-                guard length_squared(p)<8100 else { return nil }
-                let x = Float(p.x), y = Float(p.y)
-                let local = inverse * SIMD4<Float>(c*x+s*y,Float(p.z),s*x-c*y,1)
-                let depth = -local.z
-                guard depth>0.15,depth<45 else { return nil }
-                let u = Double(local.x/depth)*fx+cx
-                let v = cy-Double(local.y/depth)*fy
-                guard u>=0,u<1,v>=0,v<1 else { return nil }
-                if let hit = sample(u,v), depth>hit+0.18 { return nil }
-                let q = CGPoint(x:u,y:v).applying(transform)
-                return CGPoint(x:q.x*size.width,y:q.y*size.height)
+            func visible(_ uv: SIMD2<Double>, _ z:Double) -> Bool {
+                guard depth != nil else { return true }
+                let sensor = CGPoint(x:uv.x,y:uv.y).applying(inverseDisplay)
+                guard let hit = sample(sensor.x,sensor.y) else { return true }
+                return z <= Double(hit)+0.18
             }
-            var previous: Vector?
-            var last: CGPoint?
-            for p in points {
-                guard let q = project(p) else { previous = nil; last = nil; continue }
-                if let previous, let last, length_squared(previous-p)<6.25 {
-                    let dx = last.x-q.x, dy = last.y-q.y
-                    if dx*dx+dy*dy<0.36 { continue }
-                    path.addLine(to:q)
-                } else { path.move(to:q) }
-                previous = p
-                last = q
+            func screen(_ p:SIMD2<Double>) -> CGPoint {
+                CGPoint(x:min(1,max(0,p.x))*size.width,y:min(1,max(0,p.y))*size.height)
             }
-            if let destination { target = project(destination) }
+            var previous: PhoneViewport.H?
+            for (i,p) in points.enumerated() {
+                let now = homogeneous(p)
+                defer { previous = now }
+                guard !breaks.contains(i),let old = previous,let e = PhoneViewport.clip(old,now) else { continue }
+                let a = e.start, b = e.end, d = b-a
+                let pixels = hypot(d.x*size.width,d.y*size.height)
+                guard pixels.isFinite,pixels>0.15 else { continue }
+                // Sample visibility locally; an obscured endpoint must not erase the whole edge.
+                let n = depth == nil ? 1 : min(48,max(2,Int(ceil(pixels/12))))
+                var drawing = false
+                for j in 0..<n {
+                    let t = (Double(j)+0.5)/Double(n)
+                    if visible(a+d*t,e.depth(at:t)) {
+                        if !drawing { path.move(to:screen(a+d*(Double(j)/Double(n)))) }
+                        path.addLine(to:screen(a+d*(Double(j+1)/Double(n))))
+                        drawing = true
+                    } else { drawing = false }
+                }
+            }
+            if let destination {
+                let p = homogeneous(destination)
+                if let e = PhoneViewport.clip(p,p),visible(e.start,e.a.z) { target = screen(e.start) }
+            }
         }
         if let depth { depth.inspect(build) } else { build { _,_ in nil } }
         return ProjectedTrail(path:path.isEmpty ? nil : path.copy(),destination:target)
@@ -158,9 +175,11 @@ nonisolated struct TrailProjection: @unchecked Sendable {
 }
 
 final class WorldTrail {
+    private let outline = CAShapeLayer()
     private let line = CAShapeLayer()
     private let target = UIImageView(image:UIImage(systemName:"scope"))
     var points = [Vector]()
+    var breaks = Set<Int>()
     var destination: Vector?
     var worldYaw = 0.0
     var origin: Vector?
@@ -168,12 +187,17 @@ final class WorldTrail {
 
     func attach(to view: UIView) {
         line.fillColor = nil
-        line.lineWidth = 4
+        outline.fillColor = nil
+        outline.strokeColor = UIColor.black.withAlphaComponent(0.78).cgColor
+        outline.lineWidth = 7
+        outline.lineCap = .round
+        outline.lineJoin = .round
+        line.lineWidth = 3.8
         line.strokeColor = UIColor(red:0.725,green:0.851,blue:0.91,alpha:1).cgColor
         line.lineCap = .round
         line.lineJoin = .round
         line.shadowColor = UIColor.black.cgColor
-        line.shadowOpacity = 0.8
+        line.shadowOpacity = 0
         line.shadowRadius = 2
         target.tintColor = UIColor(red:0.94,green:0.781,blue:0.611,alpha:1)
         target.bounds.size = CGSize(width:30,height:30)
@@ -183,6 +207,7 @@ final class WorldTrail {
         target.layer.shadowRadius = 2
         target.isHidden = true
         target.isUserInteractionEnabled = false
+        view.layer.addSublayer(outline)
         view.layer.addSublayer(line)
         view.addSubview(target)
     }
@@ -191,7 +216,7 @@ final class WorldTrail {
         guard let origin, !points.isEmpty || destination != nil,
               case .normal = frame.camera.trackingState,
               frame.timestamp-lastTime<0.26, frame.timestamp>=lastTime-0.04 else { return nil }
-        return TrailProjection(points:points,destination:destination,origin:origin,yaw:worldYaw,
+        return TrailProjection(points:points,breaks:breaks,destination:destination,origin:origin,yaw:worldYaw,
                                pose:frame.camera.transform,lens:frame.camera.intrinsics,
                                resolution:frame.camera.imageResolution,
                                transform:frame.displayTransform(for:orientation,viewportSize:size),
@@ -202,6 +227,7 @@ final class WorldTrail {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        outline.path = result?.path
         line.path = result?.path
         target.isHidden = result?.destination == nil
         if let location = result?.destination { target.center = location }

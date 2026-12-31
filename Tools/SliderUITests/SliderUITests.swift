@@ -74,6 +74,30 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
+    func testPairedAlignmentPresentation() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments = ["--preview-settings","--stress-ui","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let open = app.buttons.matching(NSPredicate(format:"identifier == %@", "settings.alignment")).firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:12),app.debugDescription)
+        open.tap()
+        let toggle = app.segmentedControls.buttons["Same scale"]
+        XCTAssertTrue(toggle.waitForExistence(timeout:12),app.debugDescription)
+        let caption = app.staticTexts["alignment.comparison.interval"]
+        XCTAssertTrue(caption.waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertTrue(caption.label.contains("Independent scales"),caption.label)
+        toggle.tap()
+        let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@", "Shared origin and scale"),
+                                                object:caption)
+        XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:5),.completed)
+        let screenshot = XCTAttachment(screenshot:app.screenshot())
+        screenshot.name = "Paired sensor tracks in one scale"; screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
     func testHistoryAlignment() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")

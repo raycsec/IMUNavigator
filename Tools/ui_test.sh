@@ -16,6 +16,7 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testYawUnderEngineUpdates \
   -only-testing:SliderUITests/SliderUITests/testPhonePassengerSpeedStates \
   -only-testing:SliderUITests/SliderUITests/testMemoryAndStatistics \
+  -only-testing:SliderUITests/SliderUITests/testPairedAlignmentPresentation \
   -only-testing:SliderUITests/SliderUITests/testHistoryAlignment \
   -only-testing:SliderUITests/SliderUITests/testModeSwitchPreservesRetrace \
   CODE_SIGN_IDENTITY=-

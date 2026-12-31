@@ -60,6 +60,13 @@ struct CameraFeed: UIViewRepresentable {
         if revision == 0 || renderer.revision != revision {
             renderer.revision = revision
             trail.points = engine.trace
+            let prefix = engine.priorTrace.count
+            var breaks = Set<Int>()
+            if prefix > 0 { breaks.insert(prefix) }
+            for (index,point) in engine.renderPoints.enumerated() where (point.gapSeconds ?? 0)>0 {
+                breaks.insert(prefix+index)
+            }
+            trail.breaks = breaks
         }
     }
 
