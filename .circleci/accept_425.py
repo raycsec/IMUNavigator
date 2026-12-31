@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from zipfile import ZipFile
@@ -79,6 +80,39 @@ def workflow_gates(path):
         result[name] = body
     require(tuple(result) == GATES, "missing, extra or reordered original gates")
     return result
+
+
+def simulator_capture_command(original, worktree):
+    """Keep the executable, device, scene loop and assertions; qualify only the two output argv."""
+    require(hashlib.sha256(original.encode()).hexdigest() == GATE_HASH["simulator"],
+            "unknown simulator gate, refusing screenshot path translation")
+    target = worktree.resolve(strict=True)
+    require(target.is_dir() and not any(os.path.lexists(target / n) for n in PNG),
+            "screenshot output needs a fresh worktree without prior images")
+    # Fail before launching the app if the host destination itself isn't writable.
+    with tempfile.TemporaryFile(dir=target) as probe:
+        probe.write(b"1"); probe.flush()
+    before = ('xcrun simctl io "$id" screenshot startup.png',
+              'xcrun simctl io "$id" screenshot "$scene.png"')
+    after = ('xcrun simctl io "$id" screenshot "$CI_CAPTURE_DIR/startup.png"',
+             'xcrun simctl io "$id" screenshot "$CI_CAPTURE_DIR/$scene.png"')
+    require(all(original.count(old) == 1 for old in before) and
+            original.count('xcrun simctl io "$id" screenshot ') == 2 and
+            all(new not in original for new in after), "unexpected screenshot capture layout")
+    effective = original.replace(before[0], after[0]).replace(before[1], after[1])
+    return effective, str(target)
+
+
+def capture_record(path):
+    # Each file must be freshly created by the actual simctl process in this run.
+    require(path.is_file() and not path.is_symlink(), "missing screenshot: " + path.name)
+    with path.open("rb") as f:
+        head = f.read(24)
+    require(len(head) == 24 and head[:16] == bytes.fromhex("89504e470d0a1a0a0000000d49484452")
+            and path.stat().st_size > 33, "not a PNG screenshot: " + path.name)
+    width, height = (int.from_bytes(head[i:i+4], "big") for i in (16, 20))
+    require(width > 0 and height > 0, "invalid screenshot size: " + path.name)
+    return {"width": width, "height": height, "bytes": path.stat().st_size, "sha256": sha_file(path)}
 
 
 def short(*args, env, cwd=SRC, seconds=30):
@@ -230,6 +264,7 @@ def main():
               "phases": [], "hardware_claims": "Mac VM and simulator only; no real phone/ANE/PiP claims"}
     xcresult = None
     body_ok = False
+    capture_started = False
     try:
         require(short("git", "rev-parse", "HEAD", env=env) == PRODUCT and
                 short("git", "rev-parse", "HEAD^{tree}", env=env) == TREE, "product/source mismatch")
@@ -254,15 +289,22 @@ def main():
             t = time.monotonic()
             record["phases"].append(phase); write_json(OUT/"receipt.json", record)
             try:
-                bounded(["/bin/bash","-eo","pipefail","-c",body],cwd=SRC,env=env,
+                effective, phase_env = body, env
+                if name == "simulator":
+                    effective, capture_dir = simulator_capture_command(body, SRC)
+                    phase_env = {**env, "CI_CAPTURE_DIR": capture_dir}
+                    phase.update(effective_sha256=hashlib.sha256(effective.encode()).hexdigest(),
+                                 path_translation="two simctl output operands made absolute; original 23 names",
+                                 capture_dir=capture_dir)
+                    capture_started = True
+                bounded(["/bin/bash","-eo","pipefail","-c",effective],cwd=SRC,env=phase_env,
                         deadline=min(deadline,t+MINUTES.get(name,52)*60),log=OUT/"logs"/(name+".log"))
                 if name == "paired":
                     src = RUNTIME/"phone-model-ab.json"
                     record["coreml"] = observe_ab(src)
                     shutil.copyfile(src, OUT/src.name)
                 elif name == "simulator":
-                    missing = [n for n in PNG if not (SRC/n).is_file() or (SRC/n).stat().st_size == 0]
-                    require(not missing, "missing official screenshots: " + repr(missing))
+                    record["screenshots"] = {n: capture_record(SRC/n) for n in PNG}
                 elif name == "ui":
                     xcresult = find_result(OUT/"logs"/"ui.log", env.get("TMPDIR", "/tmp"))
                     require(xcresult is not None, "missing original Apple result bundle")
@@ -287,10 +329,15 @@ def main():
         print("Acceptance failed:", repr(exc), file=sys.stderr)
     finally:
         try:
-            shots = [SRC/n for n in PNG if (SRC/n).is_file()]
+            shots = [SRC/n for n in PNG if capture_started and (SRC/n).is_file() and not (SRC/n).is_symlink()]
             if shots:
                 dest = OUT/"simulator"; dest.mkdir()
-                for p in shots: shutil.copyfile(p,dest/p.name)
+                for p in shots:
+                    target = dest/p.name
+                    shutil.copyfile(p,target)
+                    if "screenshots" in record:
+                        require(sha_file(target) == record["screenshots"][p.name]["sha256"],
+                                "archived screenshot differs: " + p.name)
             ui_out = RUNTIME/"imu-ui-evidence"
             if ui_out.is_dir():
                 shutil.copytree(ui_out, OUT/"imu-ui-evidence")
