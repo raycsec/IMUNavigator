@@ -9,6 +9,45 @@ xcrun simctl terminate "$device" "$bundle" >/dev/null 2>&1 || true
 rm -f "$counter" "$documents/mode-probe"
 results=$(mktemp -d "${TMPDIR:-/tmp}/raysec-slider.XXXXXXXX")
 echo "Slider UI test results in $results"
+# Save original simulator evidence without changing the test's exit status.
+# The CI runs only synthetic fixtures and does not have a user's photo library.
+collect_ui_evidence() {
+  local status=$?
+  trap - EXIT
+  set +e
+  if [[ -n "${RUNNER_TEMP:-}" && -d "$results/Slider.xcresult" ]]; then
+    local out="$RUNNER_TEMP/imu-ui-evidence"
+    mkdir -p "$out"
+    xcrun xcresulttool get test-results summary --path "$results/Slider.xcresult" > "$out/summary.json"
+    xcrun xcresulttool export attachments --path "$results/Slider.xcresult" --output-path "$results/exported" >/dev/null
+    python3 - "$results/exported" "$out" <<'EXPORT'
+from pathlib import Path
+import json,shutil,sys
+root,out=map(Path,sys.argv[1:])
+if (root/"manifest.json").is_file():
+    data=json.loads((root/"manifest.json").read_text())
+    # Retain bounded tester-created screenshots/AX text (no video/log bundles).
+    def walk(node):
+        if isinstance(node,list):
+            for item in node: yield from walk(item)
+        elif isinstance(node,dict):
+            if "exportedFileName" in node: yield node
+            for v in node.values(): yield from walk(v)
+    budget=32*1024*1024; selected=[]
+    for row in walk(data):
+        name=Path(str(row["exportedFileName"])).name
+        if Path(name).suffix.lower() not in {".png",".jpeg",".jpg",".txt"}: continue
+        file=root/name
+        if not file.is_file() or file.stat().st_size>min(budget,8*1024*1024): continue
+        if not (out/name).exists():
+            shutil.copyfile(file,out/name);budget-=file.stat().st_size
+        selected.append({k:row[k] for k in ("suggestedHumanReadableName","exportedFileName","timestamp") if k in row})
+    (out/"attachments.json").write_text(json.dumps(selected,indent=2))
+EXPORT
+  fi
+  exit "$status"
+}
+trap collect_ui_evidence EXIT
 xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -scheme SliderUITests -sdk iphonesimulator -configuration Debug \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
