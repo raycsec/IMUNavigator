@@ -432,6 +432,7 @@ struct DisplaySettings: View {
     var body: some View {
         Form {
             Section {
+                TripSystemPlayerButton()
                 Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"rectangle") }
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
                 HStack(spacing:12) {
@@ -455,6 +456,16 @@ struct DisplaySettings: View {
                 InspectorSlider(title:"三维点云",symbol:"cube",value:$cloud,range:10...120,
                                 step:1,digits:0,unit:" s",identifier:"settings.cloudMemory")
                     .onChange(of:cloud) { _,value in engine.applyMemory(slam:slam,cloud:value) }
+                TimelineView(.periodic(from:.now,by:1)) { _ in
+                    let snapshot=engine.sceneDisplaySnapshot
+                    LabeledContent {
+                        if let snapshot,let span=snapshot.retainedSpan {
+                            Text(verbatim:LF("%.0f 秒 · %lld 个点（含 %lld 个精简点）",span,Int64(snapshot.points.count),Int64(snapshot.compactCount)))
+                                .monospacedDigit()
+                        } else { Text("尚无记录") }
+                    } label: { Label("本次场景显示记忆",systemImage:"cube.transparent") }
+                }.accessibilityIdentifier("settings.sceneRecord")
+
             }.listRowBackground(Color.rayCard)
             Section("诊断曲线") {
                 Toggle(isOn:$altitude) { Label("相对高度",systemImage:"mountain.2") }

@@ -44,11 +44,25 @@ struct OrbitPanel: View {
     var destination: Vector? = nil
     var memory: CloudSnapshot? = nil
     @State private var meter: OrbitMeter?
+    @State private var follows = false
+    @State private var fitRequest:UInt64 = 0
 
     var body: some View {
         VStack(spacing:0) {
-            SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:hud ? meter : nil)
+            SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:hud ? meter : nil,
+                         following:$follows,fitRequest:fitRequest)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
+                .overlay(alignment:.topTrailing) {
+                    HStack(spacing:4) {
+                        Button { follows.toggle() } label: {
+                            Image(systemName:follows ? "location.fill" : "location").frame(width:36,height:36)
+                        }.accessibilityLabel("跟随当前位置").accessibilityValue(L(follows ? "跟随中" : "自由视角"))
+                         .accessibilityIdentifier("orbit.follow")
+                        Button { follows=false; fitRequest &+= 1 } label: {
+                            Image(systemName:"viewfinder").frame(width:36,height:36)
+                        }.accessibilityLabel("显示整条轨迹").accessibilityIdentifier("orbit.fit")
+                    }.buttonStyle(.glass).padding(6)
+                }
             if hud, let meter { OrbitReadings(meter:meter).layoutPriority(1) }
         }
         .onChange(of:hud,initial:true) { _,enabled in

@@ -439,14 +439,18 @@ struct SessionDetailView: View {
     }
 
     private func returnButton(compact:Bool) -> some View {
-        Button {
+        let match=TripAutomaticReturn.choice(endpoint:mapStored,slots:slots)
+        let auto = match != .unavailable
+        return Button {
             if engine.isRecording { failure = L("请先结束当前记录") }
             else if engine.transit { failure = L("乘车时无法步行回溯") }
-            else if mapStored { retrace(manual:false) }
+            else if match == .endpoint { retrace(manual:false) }
+            else if case .waypoint(let slot)=match { retrace(manual:false,waypoint:true,slot:slot) }
+            else if match == .chooseWaypoint { failure=L("请选择一个已保存的场景；尚未确认当前位置") }
             else if goalIndex != nil { failure = L("当前位置未定位，不能开始所选目的地指引") }
             else { confirmAlignment = true }
         } label: {
-            Label(L(mapStored ? "自动定位并回溯" : goalIndex != nil ? "当前位置未定位" : "手动对齐并回溯"),systemImage:mapStored ? "viewfinder" : "scope")
+            Label(L(auto ? "自动定位并回溯" : goalIndex != nil ? "当前位置未定位" : "手动对齐并回溯"),systemImage:auto ? "viewfinder" : "scope")
                 .font(.headline).foregroundStyle(Color.rayInk).frame(maxWidth:.infinity,minHeight:compact ? 26 : 36)
         }.rayPrimary().accessibilityIdentifier("history.retrace")
     }
@@ -459,7 +463,7 @@ struct SessionDetailView: View {
             guard let id = archiveID,Relocalization.hasWaypoint(id,slot:slot) else {
                 slots = archiveID.map(Relocalization.waypointSlots) ?? []; failure = L("沿途定位点不可用"); return
             }
-            engine.startReturnFromCheckpoint(historyID:id,waypoint:true,slot:slot,goal:goal)
+            engine.startReturnFromCheckpoint(historyID:id,waypoint:true,slot:slot,goal:goal,samples:goalSamples)
         } else if manual {
             guard goal == nil else { failure=L("当前位置未定位，不能开始所选目的地指引");return }
             engine.startManualReturn(route)
@@ -471,7 +475,7 @@ struct SessionDetailView: View {
                 else { failure = L("未识别终点") }
                 return
             }
-            engine.startReturnFromCheckpoint(historyID:id,goal:goal)
+            engine.startReturnFromCheckpoint(historyID:id,goal:goal,samples:goalSamples)
         }
         guard engine.isRecording else {
             failure = engine.archiveError ?? L("无法开始记录")
@@ -525,7 +529,7 @@ struct SessionDetailView: View {
             .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
             .background(Color.rayCard).clipShape(.rect(cornerRadius:20))
             if !goalSamples.isEmpty { goalButton }
-            if mapStored || route.count>=2 { returnButton(compact:compact) }
+            if mapStored || waypointStored || route.count>=2 { returnButton(compact:compact) }
             if waypointStored { waypointButton }
         }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
     }

@@ -25,6 +25,12 @@ struct PersonalRouteSamples: Sendable {
         var result:Sample?
         return visit(i..<(i+1),{ _,p in result=p }) ? result : nil
     }
+    /// Archive ordinals are one-based in the UI. A legacy waypoint without a
+    /// recorded sample ID has no ordinal; never substitute the origin or start.
+    nonisolated func originalOrdinal(forConfirmedID id:Int?) -> Int? {
+        guard let id, let i=index(forID:id) else { return nil }
+        return i+1
+    }
     nonisolated func index(forID wanted:Int) -> Int? {
         var lo=0,hi=count
         while lo<hi {

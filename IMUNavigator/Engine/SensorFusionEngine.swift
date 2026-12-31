@@ -206,6 +206,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             now:ProcessInfo.processInfo.systemUptime)
     }
     var sceneSnapshot: CloudSnapshot? { scene.snapshot }
+    var sceneDisplaySnapshot: CloudSnapshot? { scene.displaySnapshot }
     var hasSceneDepth: Bool {
         cameraActive && ((depthCoverage != nil && ProcessInfo.processInfo.systemUptime-depthTime<0.9) || scene.recentDepth)
     }
@@ -290,7 +291,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         configureMotion()
     }
 
+    // Passive video display hook only. No effect on sensor configuration or scheduling.
+    var tripMediaDidChange:(() -> Void)?
+
     private func publish(_ output: PresentationPolicy.Output) {
+        tripMediaDidChange?()
         guard dashboardVisible && awake && !backgroundMode && !output.isEmpty else { return }
         presentation.update(output,path:!renderPoints.isEmpty || !prefixPath.isEmpty,map:geoReference != nil,
                             riding:isRecording && nav.isRiding)
@@ -362,6 +367,15 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var journeyCaptureCount = 0
     private var lastWaypointDistance = 0.0
     private var historyGoal: PersonalRouteGoal?
+    private var automaticReturnArchive:UUID?
+    private var automaticReturnSamples:PersonalRouteSamples?
+    @Published private(set) var confirmedHistoryOrdinal:Int?
+    private var confirmedReturnArchive:UUID?
+    var automaticReturnDisplay:TripAutomaticReturn.Display? {
+        TripAutomaticReturn.display(request:automaticReturnArchive,accepted:confirmedReturnArchive,
+            returning:localization.returning,fresh:selectedGoalPositionFresh,searching:localization.searching)
+    }
+    var canDisplayHistoryGuidance:Bool { automaticReturnArchive == nil || automaticReturnDisplay == .found }
     var selectedGoalPositionFresh: Bool {
         cameraActive && confidence == "Normal" && nav.usedVisual && !positionUnreliable && !interruptedSamples &&
             !localization.searching && abs(ProcessInfo.processInfo.systemUptime-nav.visualTime)<0.30
@@ -422,7 +436,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
     }
 
-    func startReturnFromCheckpoint(historyID: UUID? = nil, waypoint: Bool = false, slot:Int = 0, goal:PersonalRouteGoal? = nil) {
+    func startReturnFromCheckpoint(historyID: UUID? = nil, waypoint: Bool = false, slot:Int = 0, goal:PersonalRouteGoal? = nil, samples:PersonalRouteSamples? = nil) {
         guard !isRecording else { return }
         if let goal, historyID != goal.archive || !goal.samples.indices.contains(goal.index) {
             archiveError = L("记录点与地图不符"); return
@@ -442,6 +456,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             return
         }
         startRecording(returning:true,historyID:historyID,waypoint:waypoint,slot:slot,goal:goal)
+        if isRecording, historyID != nil { automaticReturnSamples = samples ?? goal?.samples }
     }
 
     func startManualReturn(_ path: [Vector]) {
@@ -719,6 +734,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         journeyCaptureCount = 0
         lastWaypointDistance = 0
         historyGoal = goal
+        automaticReturnArchive=returning ? historyID : nil;confirmedReturnArchive=nil
+        automaticReturnSamples=nil;confirmedHistoryOrdinal=nil
         waypointAttempt = started
         Diagnostics.shared.begin(token)
         Diagnostics.shared.event("record.start",["build":Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "422","mode":s.coreNavMode.rawValue,"background":String(s.enableBackgroundRecording),"storage":s.storageFormat.rawValue,"model":UserDefaults.standard.string(forKey:"modelBackend") ?? "ane","hz_request":"200","zupt_g":String(s.zuptThreshold),"zupt_rad_s":String(s.zuptGyroThreshold)],sync:true)
@@ -931,6 +948,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         closingAt = nil
         scene.reset()
         recordTransition("record.stop")
+        automaticReturnArchive=nil;confirmedReturnArchive=nil
+        automaticReturnSamples=nil;confirmedHistoryOrdinal=nil
         historyGoal = nil
         localization.desiredGoal=nil
         localization.backtrack([])
@@ -1388,6 +1407,19 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             if returnRequested {
                 returnRequested = false
                 localization.backtrack(returnPath,selected:explicit)
+                // UI receipt only, after the original gate and route checks succeed.
+                if automaticReturnArchive==checkpoint.epoch,localization.returning {
+                    let confirmed=checkpoint.epoch, sessionToken=epoch, recorded=checkpoint.routeSampleID
+                    confirmedReturnArchive=confirmed
+                    if let lookup=automaticReturnSamples,recorded != nil {
+                        Task { [weak self] in
+                            let ordinal=await Task.detached(priority:.utility) { lookup.originalOrdinal(forConfirmedID:recorded) }.value
+                            guard let self,self.epoch==sessionToken,self.confirmedReturnArchive==confirmed,
+                                  self.automaticReturnArchive==confirmed,self.isRecording else { return }
+                            self.confirmedHistoryOrdinal=ordinal
+                        }
+                    }
+                }
                 historyGoal = nil
                 localization.desiredGoal=nil
                 localization.advance(point)
@@ -1849,7 +1881,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let ready = phase != .starting && phase != .interrupted && phase != .searching && phase != .uncertain
         let local = ready ? (nav.isRiding || transit ? nav.vehicleCourse : headingFilter.degrees) : nil
         let heading = local.map { NavigationReadout.normalized($0+(geoReference?.sessionYaw ?? 0)*180 / .pi) }
-        let delta = ready && !nav.isRiding && !transit && (!localization.pointGoal || selectedGoalPositionFresh) ? localization.target.map { $0-nav.position } : nil
+        let delta = ready && canDisplayHistoryGuidance && !nav.isRiding && !transit && (!localization.pointGoal || selectedGoalPositionFresh) ? localization.target.map { $0-nav.position } : nil
         let leg = localization.pointGoal && (!selectedGoalPositionFresh || selectedGoalHeading == nil) ? nil : NavigationReadout.Leg(delta:delta,localHeading:local)
         let engine = activeEngine == "Pure_IMU" ? "INS" : activeEngine
         let reading = displayedSpeed(at:ProcessInfo.processInfo.systemUptime)

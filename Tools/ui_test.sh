@@ -54,6 +54,7 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -derivedDataPath "$results/DerivedData" -resultBundlePath "$results/Slider.xcresult" \
   -only-testing:SliderUITests/SliderUITests/testYawUnderEngineUpdates \
   -only-testing:SliderUITests/SliderUITests/testRealLocationPrivacyDecisionAndReturn \
+  -only-testing:SliderUITests/SliderUITests/testSystemTripPiPFromDisplaySettings \
   -only-testing:SliderUITests/SliderUITests/testTripOverviewFollowsTabs \
   -only-testing:SliderUITests/SliderUITests/testFiniteHistoryMovieAtSystemPlayerEntry \
   -only-testing:SliderUITests/SliderUITests/testPhonePassengerSpeedStates \

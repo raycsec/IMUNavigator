@@ -11,7 +11,7 @@ private nonisolated struct CloudCapture: Sendable {
     let depth: DepthBuffers?
     let features: [LandmarkWindow.Feature]
 
-    func sample() -> [SIMD3<Float>] {
+    func depthDisplayPoints() -> [SIMD3<Float>] {
         var points = [SIMD3<Float>]()
         points.reserveCapacity(768)
         if let depth, optics[0].x>0, optics[1].y>0 {
@@ -28,9 +28,6 @@ private nonisolated struct CloudCapture: Sendable {
                     }
                 }
             }
-        }
-        if points.isEmpty {
-            for p in features { points.append(transform.session(p.point)) }
         }
         return points
     }
@@ -53,6 +50,9 @@ final class SceneStore {
     private var revision: UInt64 = 0
     private var busy = false
     private var current: CloudSnapshot?
+    private var currentDisplay: CloudSnapshot?
+    private var compactFallback: CloudSnapshot?
+    var displaySnapshot: CloudSnapshot? { ProcessInfo.processInfo.systemUptime<expires ? currentDisplay : compactFallback }
     var snapshot: CloudSnapshot? { ProcessInfo.processInfo.systemUptime<expires ? current : nil }
     var recentDepth: Bool { snapshot != nil && ProcessInfo.processInfo.systemUptime-lastDepth<1.2 }
 
@@ -60,6 +60,8 @@ final class SceneStore {
         revision &+= 1
         busy = false
         current = nil
+        currentDisplay = nil
+        compactFallback = nil
         lastCapture = -.infinity
         lastDepth = -.infinity
         lastRefresh = -.infinity
@@ -72,7 +74,7 @@ final class SceneStore {
         guard next != window else { return }
         let time = ProcessInfo.processInfo.systemUptime
         if next.slam != window.slam { landmarks.prune(time:time,window:next) }
-        if next.cloud<window.cloud { current = nil }
+        if next.cloud<window.cloud || next.slam<window.slam { current = nil; currentDisplay=compactFallback }
         window = next
         rebuild(time:time,capture:nil)
     }
@@ -124,16 +126,25 @@ final class SceneStore {
         revision &+= 1
         queue.async { [buffer,window,revision,weak self] in
             if let capture {
-                buffer.history.add(capture.sample(),stamp:capture.stamp,now:time,window:window)
+                // Both sources already exist in this accepted capture; no new
+                // sensor requests. The feature points also remain visible while
+                // a valid depth frame exists, in the same session axes.
+                let depth=capture.depthDisplayPoints()
+                if !depth.isEmpty { buffer.history.add(depth,stamp:capture.stamp,now:time,window:window) }
+                let features=capture.features.map { capture.transform.session($0.point) }
+                if !features.isEmpty { buffer.history.add(features,stamp:capture.stamp,now:time,window:window,landmark:true) }
+                if depth.isEmpty && features.isEmpty { buffer.history.advance(to:time,window:window) }
             } else {
                 buffer.history.advance(to:time,window:window)
             }
-            let cloud = buffer.history.snapshot(revision:revision)
+            let cloud = buffer.history.snapshots(revision:revision)
             let expires = buffer.history.expires
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.revision == revision else { return }
                 self.busy = false
-                self.current = cloud
+                self.current = cloud.full
+                self.currentDisplay = cloud.display
+                self.compactFallback = cloud.old
                 self.expires = expires
             }
         }

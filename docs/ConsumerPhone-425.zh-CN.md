@@ -1,0 +1,36 @@
+# 4.2.5 (425) · 原生行程画中画 / Native trip picture in picture
+
+## 如何打开
+在「设置 → 显示与实时活动」或「导航 → 更多」点「行程视频画中画」。播放器显示当前已经记录的个人路线和同一场景的可用点云。点「进入系统画中画」发起 **AVKit 系统窗口**请求，在切换 App 后显示，不是应用内浮层。「行程小窗」仍指应用内概览；历史详情中的「历史回放」仍指单独生成的有限视频。三者不会被标成同一种能力。
+
+**English.** From Settings → Display & Live Activities, or the navigation menu, choose **Trip Video PiP**. Preview the actual route, then tap **Start system PiP**. AVKit, not an in-app overlay, manages this window. The existing inline overview and finite historical movie are separate.
+
+## 数据的含义
+- 系统播放器只订阅已有行程产生的显示数据。不会要求启动相机、运动、位置或音频采集，不附加 VoIP 或多任务摄像头权限。
+- 只在几何数据或可见状态变化时生成显示帧；根据真实 PiP 尺寸选择 320、480 或 640 像素宽的 16:9 视频和相应点数预算。显示时间来自观测，不用重复的帧制造新观测。
+- 行程仍依法取得新路线样本时，画中画才能显示更新。ARKit 在后台或相机不可用时可能中断；最后点云可显示为**已暂停**，没有新点时不会伪造。锁屏和用户强制退出不是跨 App 画中画。
+- 点击系统关闭或返回，或开始历史播放，会释放该播放器的媒体资源。普通记录和 Live Activity 独立运作。设备不支持、系统拒绝、无数据时提供清晰状态；无机会不会将请求显示成已开始。
+- 小窗底部采用导航界面同一时刻的实际来源与模型采纳回执；模型仅推理但未被已验证融合逻辑采纳时，显示旁路，不夸大为有效修正。未改变模型、标定、融合策略或阈值。
+- 系统画中画本身不能保证授予 LiDAR 访问。该界面没有实现通话，不会将导航标为 VoIP 或视频通话，也不以循环媒体、静音音轨获取后台时间。
+
+**English.** This is a user-started visual media surface, not a background sensor mechanism. It renders route changes and previously observed points, with the observation time and capture state. The recording and Live Activity are independent. On interruption, the last cloud is not reported as new. No microphone, synthetic audio, CallKit/VoIP, camera entitlement or keepalive was added.
+
+## 验证与边界
+- 标准 Core Video / Core Media 像素回归核对真实路线、点云、画面变化、暂停说明、缩放预算和空输入拒绝。
+- 原生界面从显示设置打开播放器，验证非空预览及送入 AVSampleBufferDisplayLayer 的真实帧，检查系统支持/启动回调，独立记录实际结果。不把模拟器未允许 PiP 当成真机成功。
+- 安装包有普通 ZIP 和 STORE 两个未签版本；STORE 打包器规范化中央目录 mtime-only 时间戳，避免生成声明多于已有字段的本地记录。原包内的可执行、模型、资源内容及 Unix 权限不变。
+- 真实 iPhone 仍需验证其他 App 上方窗口、外部点击关闭/恢复、不同系统下实际回调、点云中断、温升及电池使用。
+
+[Apple: Picture in Picture sample buffer content](https://developer.apple.com/documentation/avkit/avpictureinpicturecontroller/contentsource-swift.class/init%28samplebufferdisplaylayer%3Aplaybackdelegate%3A%29) · [Apple: ARSession interruptions](https://developer.apple.com/documentation/arkit/arsessionobserver/sessionwasinterrupted%28_%3A%29)
+
+## 统一三维场景 / One spatial view
+
+全量窗口仍按设置秒数工作；已经自然过期的显示点以**当前行程内存**中的有界稀疏摘要展示。新旧点共享同一场景坐标并抑制重复，换场/重置后清空；没有保存的旧原始点不会被补造，也不把 ARWorldMap 文件大小当作 LiDAR 点云容量。设置在一行说明实际范围和当前组成。近处与远处按窗口像素预算选择，视口之外不绘制。行程记录/历史文件不会因为渲染简化而被删除。
+
+三维自由观察：一指平移、双指旋转、捏合缩放。拖动退出跟随；定位图标恢复跟随已有路径末点，取景图标恢复全景。它们不改变实际位置或路线。
+
+The full window and the on-trip compact display history share one view. The renderer culls outside the viewport and selects visible levels of detail against the pixel budget. This is transient visualization, not a new archive or a positioning algorithm.
+
+## 自动回溯显示 / Recorded checkpoint readout
+
+已有终点或单个途中场景可直接进入自动回溯；多处候选仍需选择实际对应的保存场景，不推测当前位置。当原匹配逻辑提供可信、同一行程的结果时，若地图带原始 sample ID，按存档 ID 显示该途中定位点的真实 1 起算编号。旧地图没有编号就不显示编号。低置信或过期显示“未找到”，不因为能找到文件而吸附到路径。距离/方向来自既有已经接受的结果，不宣称新增了无卫星条件下的位置识别能力。可停止当前回溯并在历史里手动选点。

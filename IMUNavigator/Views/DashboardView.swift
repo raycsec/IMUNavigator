@@ -295,6 +295,7 @@ private struct RouteMenu: View {
         Menu {
             Section("导航") {
                 TravelPicker(engine:engine)
+                TripSystemPlayerButton()
                 Toggle(isOn:$tripOverview) { Label("行程小窗",systemImage:"rectangle.inset.filled") }
                     .accessibilityIdentifier("trip.overview.enable")
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
@@ -386,7 +387,7 @@ private struct NavigationStage: View {
         #if DEBUG && targetEnvironment(simulator)
         if previewDepth || previewHUD { return Self.sampleCloud }
         #endif
-        return movingVehicle ? nil : engine.sceneSnapshot
+        return movingVehicle ? nil : engine.sceneDisplaySnapshot
     }
 
     var body: some View {
@@ -580,6 +581,9 @@ private struct RouteGuidance: View {
                 if map.searching { ProgressView() }
                 else { Button("重扫") { engine.findCheckpoint() }.raySecondary() }
             }.font(.subheadline).padding(.horizontal,10)
+        } else if map.returning && !engine.canDisplayHistoryGuidance {
+            Label("未找到可信的当前匹配，自动回溯已暂停",systemImage:"location.slash")
+                .font(.caption).accessibilityIdentifier("trip.retrace.unavailable")
         } else if map.returning && (engine.positionUnreliable || engine.interruptedSamples || (map.pointGoal && !engine.selectedGoalPositionFresh)) {
             Label("等待可靠位置，回溯指引已暂停",systemImage:"location.slash")
                 .font(.caption).foregroundStyle(Color.rayWarm)
@@ -593,6 +597,10 @@ private struct RouteGuidance: View {
                 } else { Image(systemName:map.pointGoal && heading == nil ? "location.slash" : "arrow.up.and.down") }
                 VStack(alignment:.leading,spacing:3) {
                     Text(map.pointGoal && heading == nil ? L("方向不可用") : map.pointGoal ? LF("下一段：%@",leg?.instruction ?? L("方向不可用")) : leg?.instruction ?? L("回溯"))
+                    if engine.automaticReturnDisplay == .found,let n=engine.confirmedHistoryOrdinal {
+                        Text(LF("匹配位置：原始记录 #%lld",Int64(n))).font(.caption)
+                            .accessibilityIdentifier("navigation.matchedOrdinal")
+                    }
                     if let end = map.destination {
                         Text((engine.manualReturn ? "≈" : "")+LF(map.pointGoal ? "距目的地直线 %.1f m" : "距起点直线 %.1f m",simd_distance(end,Vector(p.x,p.y,p.z))))
                             .font(.caption).accessibilityIdentifier("navigation.directDistance")

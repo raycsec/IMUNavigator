@@ -23,6 +23,7 @@ struct MainView: View {
             }
         }
         .overlay(alignment:.trailing) { TripOverviewHost().padding(.trailing,6) }
+        .overlay(alignment:.topLeading) { TripSystemPlayerHost().padding(.leading,6) }
         .tabBarMinimizeBehavior(.never)
         .symbolRenderingMode(.monochrome)
         .tint(Color.rayAccent)

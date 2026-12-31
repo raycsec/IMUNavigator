@@ -1,6 +1,43 @@
 import Foundation
 import simd
 
+/// Frozen display camera. All quantities are in the normalized orbit scene,
+/// not in navigation coordinates. Limit clipping to pixels the panel can show.
+nonisolated struct OrbitViewport: Equatable, Sendable {
+    typealias P = SIMD3<Float>
+    let eye, right, up, back: P
+    let tanX, tanY: Float
+    let width, height: Int
+    static let near:Float = 0.005
+    static let far:Float = 256
+
+    func local(_ scene:P) -> P {
+        let v=scene-eye
+        return P(dot(v,right),dot(v,up),-dot(v,back))
+    }
+    func pixel(_ v:P) -> SIMD2<Float> {
+        SIMD2((v.x/(v.z*tanX)+1)*Float(width)*0.5,(v.y/(v.z*tanY)+1)*Float(height)*0.5)
+    }
+    func visible(_ v:P) -> Bool {
+        v.z>=Self.near && v.z<=Self.far && abs(v.x)<=v.z*tanX && abs(v.y)<=v.z*tanY
+    }
+    // Exact linear clipping handles a segment with both endpoints offscreen.
+    func clip(_ a:P,_ b:P) -> (Float,Float)? {
+        let x=local(a), y=local(b)
+        var lo:Float=0, hi:Float=1
+        func bound(_ i:Float,_ j:Float) -> Bool {
+            if i<0 && j<0 { return false }
+            if i<0 { lo=max(lo,i/(i-j)) }
+            if j<0 { hi=min(hi,i/(i-j)) }
+            return lo<=hi
+        }
+        guard bound(x.z-Self.near,y.z-Self.near),bound(Self.far-x.z,Self.far-y.z),
+              bound(x.z*tanX+x.x,y.z*tanX+y.x),bound(x.z*tanX-x.x,y.z*tanX-y.x),
+              bound(x.z*tanY+x.y,y.z*tanY+y.y),bound(x.z*tanY-x.y,y.z*tanY-y.y) else { return nil }
+        return (lo,hi)
+    }
+}
+
 nonisolated struct RouteMesh: Sendable {
     typealias Position = SIMD3<Float>
     typealias Sample = SIMD3<Double>
@@ -50,7 +87,7 @@ nonisolated struct RouteMesh: Sendable {
         return result
     }
 
-    static func build(_ samples: [Sample], inset: Bool) -> RouteMesh {
+    static func build(_ samples: [Sample], inset: Bool, viewport:OrbitViewport? = nil) -> RouteMesh {
         let valid = samples.filter { length_squared($0)<1e20 }
         var low = valid.first ?? .zero
         var high = low
@@ -61,16 +98,55 @@ nonisolated struct RouteMesh: Sendable {
         let center = (low+high)*0.5
         let radius = valid.reduce(1.2) { max($0,length($1-center)) }
         let scale = (inset ? 0.82 : 0.85)/radius
-        var points = [Position]()
-        for p in reduce(valid,limit:inset ? 768 : 2304) {
-            let raw = (p-center)*scale
-            let v = Position(Float(raw.x),Float(raw.z),Float(-raw.y))
-            if let previous = points.last, length_squared(previous-v)<1e-10 { continue }
-            points.append(v)
+        func scene(_ p:Sample) -> Position {
+            let v=(p-center)*scale
+            return Position(Float(v.x),Float(v.z),Float(-v.y))
+        }
+        var points = [Position](), breaks=Set<Int>()
+        let cap=inset ? 768 : 2304
+        let routeFirst=valid.first.map(scene) ?? .zero, routeLast=valid.last.map(scene) ?? .zero
+        if let view=viewport, valid.count>1 {
+            var pieces=[[Position]](), run=[Position]()
+            var prior=scene(valid[0]), lastPixel=SIMD2<Float>(repeating:.infinity)
+            func finish() {
+                if run.count>1 { pieces.append(run) }
+                run.removeAll(keepingCapacity:true); lastPixel=SIMD2(repeating:.infinity)
+            }
+            for p in valid.dropFirst() {
+                let next=scene(p)
+                if let (l,h)=view.clip(prior,next) {
+                    let a=prior+(next-prior)*l, b=prior+(next-prior)*h
+                    if run.isEmpty { run.append(a); lastPixel=view.pixel(view.local(a)) }
+                    let screen=view.pixel(view.local(b))
+                    // Retain the newest exact segment tip and only coalesce
+                    // subpixel transitions. Do not join across offscreen gaps.
+                    if length_squared(screen-lastPixel)>=2.25 || run.count==1 {
+                        if length_squared(b-run[run.count-1])>1e-12 { run.append(b) }
+                        lastPixel=screen
+                    } else if run.count>1 { run[run.count-1]=b }
+                    if h<1 { finish() }
+                } else { finish() }
+                prior=next
+            }
+            finish()
+            let count=pieces.reduce(0){$0+$1.count}
+            var rest=cap
+            for piece in pieces where rest>=2 {
+                let n=min(piece.count,rest,max(2,piece.count*cap/max(1,count)))
+                if !points.isEmpty { breaks.insert(points.count) }
+                for i in 0..<n { points.append(piece[i*(piece.count-1)/(n-1)]) }
+                rest-=n
+            }
+        } else {
+            for p in reduce(valid,limit:cap) {
+                let v=scene(p)
+                if let previous=points.last,length_squared(previous-v)<1e-10 { continue }
+                points.append(v)
+            }
         }
         let floor = Float((low.z-center.z)*scale)-(inset ? 0.11 : 0.075)
-        let first = points.first ?? .zero
-        let last = points.last ?? .zero
+        let first = routeFirst
+        let last = routeLast
         guard points.count>1 else {
             return RouteMesh(start:first,end:last,floor:floor,vertices:Data(),colors:Data(),
                              faces:Data(),guides:Data(),hasRoute:false,center:center,scale:scale)
@@ -95,11 +171,12 @@ nonisolated struct RouteMesh: Sendable {
         let baseColor = Position(0.43,0.61,0.73)
         let topColor = Position(0.90,0.95,0.98)
         for (i,p) in points.enumerated() {
-            let previous = points[max(0,i-1)]
-            let next = points[min(points.count-1,i+1)]
+            let previous = points[breaks.contains(i) ? i : max(0,i-1)]
+            let next = points[breaks.contains(i+1) ? i : min(points.count-1,i+1)]
             let span = next-previous
-            let fallback = i>0 ? p-previous : next-p
-            let tangent = normalize(length_squared(span)>1e-10 ? span : fallback)
+            let fallback = length_squared(p-previous)>1e-12 ? p-previous : next-p
+            let direction = length_squared(span)>1e-10 ? span : fallback
+            let tangent = length_squared(direction)>1e-12 ? normalize(direction) : Position(1,0,0)
             let projected = normal-tangent*dot(tangent,normal)
             if length_squared(projected)>1e-5 {
                 normal = normalize(projected)
@@ -117,7 +194,7 @@ nonisolated struct RouteMesh: Sendable {
                 let shaded = tint*(0.65+0.35*intensity)+Position(repeating:0.34*pow(intensity,10))
                 vertices.append(p+direction*tube)
                 colors.append(SIMD4<Float>(shaded,1))
-                if i>0 {
+                if i>0 && !breaks.contains(i) {
                     let a = UInt32((i-1)*sides+j)
                     let b = UInt32((i-1)*sides+(j+1)%sides)
                     let c = a+UInt32(sides)
@@ -127,7 +204,7 @@ nonisolated struct RouteMesh: Sendable {
                 }
             }
             let foot = Position(p.x,floor+0.002,p.z)
-            if i>0 {
+            if i>0 && !breaks.contains(i) {
                 guides.append(Position(previous.x,floor+0.002,previous.z))
                 guides.append(foot)
             }

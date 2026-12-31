@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425]
   workflow_dispatch:
 permissions:
   contents: read
@@ -44,6 +44,10 @@ jobs:
           /tmp/phone-trip-plan
           swiftc -O IMUNavigator/Views/TripReplayPlan.swift IMUNavigator/Views/TripMovieWriter.swift Tests/TripMovieAppleCheck.swift -o /tmp/phone-trip-movie
           /tmp/phone-trip-movie
+          swiftc -O IMUNavigator/Views/TripPiPRenderer.swift Tests/TripPiPAppleCheck.swift -o /tmp/phone-live-media
+          /tmp/phone-live-media
+          swiftc -O IMUNavigator/Engine/TripAutomaticReturn.swift Tests/TripAutoDisplayCheck.swift -o /tmp/trip-auto-display
+          /tmp/trip-auto-display
           python3 -B Tests/store_ipa_check.py
           python3 -B Tests/phone_diagnostic_summary_check.py
           python3 -B Tools/audit_phone_inference_signing.py --self-test
@@ -76,6 +80,8 @@ jobs:
           /tmp/presentation
           swiftc -Onone IMUNavigator/Views/RouteMesh.swift Tests/RouteMeshCheck.swift -o /tmp/mesh
           /tmp/mesh
+          swiftc -O IMUNavigator/Engine/SceneMemory.swift IMUNavigator/Views/RouteMesh.swift IMUNavigator/Views/SceneDisplayLOD.swift Tests/SceneDisplayLODCheck.swift -o /tmp/scene-display-lod
+          /tmp/scene-display-lod
           swiftc -Onone IMUNavigator/Shared/NavigationReadout.swift IMUNavigator/Shared/Localization.swift Tests/ActivityCheck.swift -o /tmp/live
           /tmp/live
       - name: Route and archive
@@ -257,7 +263,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -273,13 +279,14 @@ jobs:
           TAG: v${{ needs.ios.outputs.version }}-b${{ github.run_number }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" == "refs/heads/work/consumer-phone-425" ]]; then TAG="v4.2.5-b425-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
 
           无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
-          简体中文 / English。应用内路线与已有点云小窗；可生成并播放有限本地历史视频，支持设备可用系统视频画中画。后台相机与 LiDAR 不因画中画获得额外采集权限。
-          在历史记录中按原始记录点选目的地；未定位不提供虚构引导。新增原生权限与能力页。通用未签 IPA 不申请后台 Neural Engine entitlement。普通和 Feather STORE 两包内容相同。
+          简体中文 / English。原生行程视频画中画、已有路线和场景点的显示、可缩放和平移的统一三维视图；历史播放器另保留。后台相机与 LiDAR 不因画中画获得额外采集权限。
+          在历史记录中按原始记录点选目的地；已验证的途中定位点显示原始序号，过期/无匹配不提供虚构引导。新增原生权限与能力页。通用未签 IPA 不申请后台 Neural Engine entitlement。普通和 Feather STORE 两包内容相同。
           回放、Core ML、归档、iPhoneOS 编译与模拟器验收按本次工作流记录。此包未因此证明 A19 Pro 实际 ANE 占用、地下真值精度或当地底图对准。
 
           Commit ${GITHUB_SHA}

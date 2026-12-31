@@ -55,7 +55,7 @@ struct TripOverviewHost: View {
                 guard phase == .active,!collapsed else { return }
                 while !Task.isCancelled {
                     let riding = engine.transit || engine.motionStateStr == "Transit"
-                    frame = OverviewFrame(path:engine.trace,memory:riding || !withCloud ? nil : engine.sceneSnapshot,
+                    frame = OverviewFrame(path:engine.trace,memory:riding || !withCloud ? nil : engine.sceneDisplaySnapshot,
                                           stamp:engine.lastPresentationSampleDate,cameraFeed:engine.cameraFeedPresentation,recording:engine.isRecording,riding:riding)
                     do { try await Task.sleep(for:.seconds(1)) } catch { return }
                 }

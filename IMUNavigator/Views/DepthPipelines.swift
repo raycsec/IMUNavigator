@@ -25,7 +25,7 @@ nonisolated struct DepthSource: @unchecked Sendable {
 
 nonisolated struct DepthRegistration: Sendable {
     let origin: SIMD4<Float>
-    let rotation: SIMD4<Float>
+    var rotation: SIMD4<Float>
 }
 
 nonisolated struct DepthHistory: Sendable {
@@ -52,9 +52,15 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
     private let queue: MTLCommandQueue
     private let points: MTLBuffer
     private var remembered: MTLBuffer?
-    private var uploadedRevision: UInt64?
+    private struct UploadKey:Equatable {
+        let revision:UInt64
+        let count:Int
+        let view:OrbitViewport
+        let center:SIMD3<Double>
+        let limit:Int
+    }
+    private var uploadedRevision: UploadKey?
     private var uploadedCount = 0
-    private static let historyLimit = 180_000
     private let pipelines: DepthPipelines
     private let cache: CVMetalTextureCache?
     private let lock = NSLock()
@@ -100,23 +106,32 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
         let quality: CVMetalTexture
     }
 
-    private func upload(_ cloud: CloudSnapshot) -> MTLBuffer? {
-        if cloud.revision == uploadedRevision { return remembered }
-        let n = min(cloud.points.count,Self.historyLimit)
-        guard n>0 else { return nil }
-        let stride = MemoryLayout<SIMD4<Float>>.stride
-        if remembered == nil {
-            remembered = queue.device.makeBuffer(length:Self.historyLimit*stride,
-                options:[.storageModeShared,.cpuCacheModeWriteCombined])
+    private func upload(_ history:DepthHistory, eye:DepthOrbit, width:Int, height:Int) -> MTLBuffer? {
+        let cloud=history.cloud, reg=history.transform
+        let c=reg.rotation.x, s=reg.rotation.y
+        // Express the *existing display transform* in the same scene axes as
+        // the orbit panel. This is the inverse of the shader's rigid rotation,
+        // not a pose estimate or a new registration.
+        func oriented(_ p:SIMD4<Float>)->SIMD3<Float> { SIMD3(c*p.x+s*p.z,p.y,c*p.z-s*p.x) }
+        let v=OrbitViewport(eye:oriented(eye.origin+eye.back*eye.projection.z),
+                  right:oriented(eye.right),up:oriented(eye.up),back:oriented(eye.back),
+                  tanX:1/eye.projection.x,tanY:1/eye.projection.y,width:width,height:height)
+        let center=SIMD3<Double>(Double(reg.origin.x),Double(reg.origin.y),Double(reg.origin.z))
+        let cap=reg.rotation.z>1 ? 6_000 : 12_000
+        let key=UploadKey(revision:cloud.revision,count:cloud.points.count,view:v,center:center,limit:cap)
+        if key==uploadedRevision { return uploadedCount>0 ? remembered : nil }
+        let plan=SceneDisplayLOD.select(cloud,center:center,scale:1,view:v,limit:cap)
+        let n=plan.indices.count, stride=MemoryLayout<SIMD4<Float>>.stride
+        uploadedCount=0; uploadedRevision=nil
+        guard n>0 else { uploadedRevision=key; return nil }
+        if (remembered?.length ?? 0)<n*stride {
+            let capacity=min(cap,max(128,n+n/2))
+            remembered=queue.device.makeBuffer(length:capacity*stride,options:[.storageModeShared,.cpuCacheModeWriteCombined])
         }
         guard let remembered else { return nil }
-        cloud.points.withUnsafeBufferPointer { storage in
-            if let start = storage.baseAddress {
-                remembered.contents().copyMemory(from:start,byteCount:n*stride)
-            }
-        }
-        uploadedRevision = cloud.revision
-        uploadedCount = n
+        let dst=remembered.contents().bindMemory(to:SIMD4<Float>.self,capacity:remembered.length/stride)
+        for (index,src) in plan.indices.enumerated() { dst[index]=cloud.points[src] }
+        uploadedCount=n; uploadedRevision=key
         return remembered
     }
 
@@ -166,7 +181,7 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
                                          threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
             compute.endEncoding()
         }
-        let historical = job.history.flatMap { upload($0.cloud) }
+        let historical = job.history.flatMap { upload($0,eye:job.eye,width:job.drawable.texture.width,height:job.drawable.texture.height) }
         guard valid(job.epoch), job.count>0 || historical != nil else { return false }
 
         let pass = MTLRenderPassDescriptor()
@@ -195,9 +210,9 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
             draw.setViewport(MTLViewport(originX:0,originY:0,width:width,height:height,znear:0.5,zfar:1))
             draw.setRenderPipelineState(pipelines.history)
             draw.setVertexBuffer(historical,offset:0,index:0)
+            transform.rotation.z=1 // CPU selection has already applied the pixel/thermal budget.
             draw.setVertexBytes(&transform,length:MemoryLayout<DepthRegistration>.stride,index:2)
-            let step = Int(transform.rotation.z)
-            historyCount = (uploadedCount+step-1)/step
+            historyCount = uploadedCount
             draw.drawPrimitives(type:.point,vertexStart:0,vertexCount:historyCount)
         } else { historyCount = 0 }
         draw.endEncoding()

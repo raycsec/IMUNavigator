@@ -3,7 +3,69 @@ import simd
 
 nonisolated struct CloudSnapshot: Sendable {
     let revision: UInt64
-    let points: [SIMD4<Float>]
+    let points: ArraySlice<SIMD4<Float>>
+    let fullCount: Int
+    let retainedSpan: Double?
+    let tiles: [DisplayPointTile]
+    var compactCount: Int { points.count-fullCount }
+    init(revision: UInt64, points: [SIMD4<Float>]) {
+        self.init(revision:revision, points:points[...], fullCount:points.count, span:nil)
+    }
+    init(revision: UInt64, points: ArraySlice<SIMD4<Float>>, fullCount:Int, span:Double?, tiles:[DisplayPointTile]? = nil) {
+        self.revision=revision; self.points=points; self.fullCount=fullCount; self.retainedSpan=span
+        self.tiles = tiles ?? DisplayPointTile.index(points)
+    }
+}
+
+/// A read-only range into one immutable published display snapshot. Blocks need
+/// no duplicate position storage. The orbit renderer can skip offscreen ranges
+/// before reading individual points.
+nonisolated struct DisplayPointTile: Sendable {
+    let range: Range<Int>
+    let lo: SIMD3<Float>
+    let hi: SIMD3<Float>
+    static func index(_ p: ArraySlice<SIMD4<Float>>) -> [Self] {
+        var result = [Self]()
+        result.reserveCapacity((p.count+127)/128)
+        for i in stride(from:p.startIndex,to:p.endIndex,by:128) {
+            let range=i..<min(i+128,p.endIndex)
+            var lo=SIMD3<Float>(repeating:.infinity), hi = -lo
+            for k in range {
+                let v=p[k], q=SIMD3(v.x,v.y,v.z)
+                guard q.x.isFinite, q.y.isFinite, q.z.isFinite else { continue }
+                lo=simd_min(lo,q); hi=simd_max(hi,q)
+            }
+            if lo.x.isFinite { result.append(Self(range:range,lo:lo,hi:hi)) }
+        }
+        return result
+    }
+}
+
+/// For rendering only. Bounded age tiers keep representatives of older
+/// already-presented points in the same session coordinate system. Never
+/// supplied to scene registration, tracking or persistent storage.
+private nonisolated struct CompactDisplayHistory {
+    struct Observation {
+        let point: SIMD3<Float>
+        let time: Double
+    }
+    struct Block { let level: Int; let samples: [Observation] }
+    var blocks = [Block]()
+    static let perBlock = 32
+    static func representatives<T>(_ input: [T]) -> [T] {
+        guard input.count>perBlock else { return input }
+        return (0..<perBlock).map { input[$0*(input.count-1)/(perBlock-1)] }
+    }
+    mutating func retain(_ input:[SIMD3<Float>], time:Double) {
+        blocks.append(Block(level:0,samples: Self.representatives(input).map { Observation(point:$0,time:time) }))
+        var depth=0
+        // Blocks remain chronological; pairs are adjacent and never reordered.
+        while let i=blocks.firstIndex(where:{$0.level==depth}), i+4 < blocks.count, blocks[i+4].level==depth {
+            let merged=Self.representatives(blocks[i].samples + blocks[i+1].samples)
+            blocks.replaceSubrange(i...i+1,with:[Block(level:depth+1,samples:merged)])
+            depth += 1
+        }
+    }
 }
 
 nonisolated struct SceneWindow: Equatable, Sendable {
@@ -44,66 +106,108 @@ nonisolated struct SceneHistory {
     private struct Frame {
         let time: Double
         let points: [SIMD3<Float>]
+        let landmark:Bool
     }
     private var clock = -Double.infinity
     private var last = -Double.infinity
+    private var lastSLAM = -Double.infinity
     private var frames = [Frame]()
     private var size = 0
     private var span = 20.0
+    private var slamSpan = 20.0
+    private var displayHistory = CompactDisplayHistory()
+    private var displayFeatures = CompactDisplayHistory()
     var count: Int { frames.count }
-    var expires: Double { (frames.last?.time ?? -.infinity)+span }
+    var expires: Double {
+        max((frames.last(where:{!$0.landmark})?.time ?? -.infinity)+span,
+            (frames.last(where:{$0.landmark})?.time ?? -.infinity)+slamSpan)
+    }
 
     mutating func advance(to now: Double, window: SceneWindow) {
         guard now.isFinite, now>=clock else { return }
         clock = now
-        let cutoff = now-min(span,window.cloud)
-        span = window.cloud
-        var n = 0
-        while n<frames.count, frames[n].time<=cutoff {
-            size -= frames[n].points.count
-            n += 1
+        let cutoff = now-min(span,window.cloud), featureCutoff = now-min(slamSpan,window.slam)
+        span = window.cloud; slamSpan=window.slam
+        // The two source windows expire independently. Move only already
+        // observed render points into the summaries; shares no estimator state.
+        var write=0
+        for read in frames.indices {
+            let frame=frames[read]
+            if frame.time <= (frame.landmark ? featureCutoff : cutoff) {
+                if frame.landmark { displayFeatures.retain(frame.points,time:frame.time) }
+                else { displayHistory.retain(frame.points,time:frame.time) }
+                size-=frame.points.count
+            } else {
+                if write != read { frames[write]=frame }
+                write+=1
+            }
         }
-        if n>0 { frames.removeFirst(n) }
+        if write<frames.count { frames.removeLast(frames.count-write) }
     }
 
-    mutating func add(_ input: [SIMD3<Float>], stamp: Double, now: Double, window: SceneWindow) {
+    mutating func add(_ input: [SIMD3<Float>], stamp: Double, now: Double, window: SceneWindow, landmark:Bool=false) {
         guard now.isFinite, now>=clock else { return }
         advance(to:now,window:window)
-        guard stamp.isFinite,stamp>=0,stamp<=now,now-stamp<0.5,stamp-last>=0.25 else { return }
-        // Bounded exact de-duplication, preserving first-sample order. Points
-        // are already mapped into the same session space before this queue.
+        guard stamp.isFinite,stamp>=0,stamp<=now,now-stamp<0.5,stamp-(landmark ? lastSLAM : last)>=0.25 else { return }
         var seen = Set<SIMD3<Float>>()
         seen.reserveCapacity(min(768,input.count))
         let valid = input.prefix(768).filter { length_squared($0).isFinite && seen.insert($0).inserted }
         guard !valid.isEmpty else { return }
-        last = stamp
-        if let prior = frames.last, prior.points == valid {
-            // Refresh the last observation, never keep another identical frame.
-            frames[frames.count-1] = Frame(time:stamp,points:prior.points)
+        if landmark { lastSLAM=stamp } else { last=stamp }
+        if let i=frames.lastIndex(where:{$0.landmark==landmark}),frames[i].points==valid {
+            frames[i]=Frame(time:stamp,points:frames[i].points,landmark:landmark)
             return
         }
-        frames.append(Frame(time:stamp,points:valid))
+        frames.append(Frame(time:stamp,points:valid,landmark:landmark))
         size += valid.count
     }
 
-    func snapshot(revision: UInt64) -> CloudSnapshot? {
-        guard size>0 else { return nil }
-        let budget = min(size,Self.limit)
-        var output = [SIMD4<Float>]()
-        output.reserveCapacity(budget)
-        var offset = 0
+    // Separate *views* over the same immutable storage: the old API reports
+    // only the full fidelity window; the unified renderer includes the compact
+    // representatives. The raw slice never includes expired observations.
+    func snapshots(revision: UInt64) -> (full:CloudSnapshot?, display:CloudSnapshot?, old:CloudSnapshot?) {
+        guard size>0 || !displayHistory.blocks.isEmpty || !displayFeatures.blocks.isEmpty else { return (nil,nil,nil) }
+        let budget=min(size,Self.limit)
+        var oldKeys = Set<SIMD3<Float>>()
+        let blocks = displayHistory.blocks + displayFeatures.blocks
+        for b in blocks { for s in b.samples { oldKeys.insert(s.point) } }
+        var output=[SIMD4<Float>]()
+        output.reserveCapacity(budget + oldKeys.count)
+        var offset=0
         for frame in frames {
-            let brightness = Float(max(0.15,1-0.85*(clock-frame.time)/span))
-            let end = offset+frame.points.count
+            let brightness=Float(max(0.15,1-0.85*(clock-frame.time)/(frame.landmark ? slamSpan : span)))
+            let end=offset+frame.points.count
             while output.count<budget {
-                let i = output.count*size/budget
+                let i=output.count*size/budget
                 if i>=end { break }
-                output.append(SIMD4(frame.points[i-offset],brightness))
+                let p=frame.points[i-offset]
+                if !oldKeys.isEmpty { oldKeys.remove(p) }
+                output.append(SIMD4(p,brightness))
             }
-            offset = end
+            offset=end
         }
-        return CloudSnapshot(revision:revision,points:output)
+        // Preserve chronological order and prefer identical recent geometry.
+        var oldest:Double?, newest:Double?
+        for b in blocks { for s in b.samples where oldKeys.remove(s.point) != nil {
+            oldest=min(oldest ?? s.time,s.time); newest=max(newest ?? s.time,s.time)
+            output.append(SIMD4(s.point,0.20))
+        }}
+        let firstFull=frames.lazy.map(\.time).min(), lastFull=frames.lazy.map(\.time).max()
+        let fullSpan=firstFull.flatMap { first in lastFull.map { $0-first } }
+        let full=budget>0 ? CloudSnapshot(revision:revision,points:output[..<budget],fullCount:budget,span:fullSpan) : nil
+        guard output.count>budget, let oldest, let newest else { return (full,full,nil) }
+        // The compact-only fallback stays small and zero-based. A suspended
+        // app must not show an expired raw frame when the view wakes first.
+        let summary=Array(output[budget...])
+        let old=CloudSnapshot(revision:revision,points:summary[...],fullCount:0,span:newest-oldest)
+        guard budget>0 else { return (nil,old,old) }
+        var tiles=full?.tiles ?? []
+        tiles.reserveCapacity(tiles.count+old.tiles.count)
+        tiles += old.tiles.map { DisplayPointTile(range:($0.range.lowerBound+budget)..<($0.range.upperBound+budget),lo:$0.lo,hi:$0.hi) }
+        return (full,CloudSnapshot(revision:revision,points:output[...],fullCount:budget,
+                                   span:max(newest,lastFull ?? newest)-min(oldest,firstFull ?? oldest),tiles:tiles),old)
     }
+    func snapshot(revision:UInt64) -> CloudSnapshot? { snapshots(revision:revision).full }
 }
 
 nonisolated struct LandmarkWindow {

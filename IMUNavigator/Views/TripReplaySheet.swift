@@ -61,6 +61,7 @@ import SwiftUI
     }
     func play(allowPiP:Bool) {
         guard let file else { return }
+        NotificationCenter.default.post(name:.closeTripSystemPlayer,object:nil)
         endPlayback()
         pipNotice = nil
         if allowPiP && Self.pipSupported {

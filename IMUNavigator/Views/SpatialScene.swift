@@ -185,17 +185,11 @@ private nonisolated struct OrbitCloud: Sendable {
     let indices: Data
     let count: Int
 
-    init(_ points: [SIMD4<Float>], limit: Int) {
-        let n = min(points.count,max(0,min(limit,Int(UInt16.max))))
+    init(_ cloud: CloudSnapshot, selected:[Int]) {
         var pairs = [SIMD4<Float>]()
-        pairs.reserveCapacity(n*2)
-        for i in 0..<n {
-            // Stratified sampling avoids stripes on a regular depth lattice.
-            let low = i*points.count/n
-            let high = (i+1)*points.count/n
-            let seed = (UInt32(i) &* 0x9e37_79b9) >> 16
-            let p = points[low+Int(seed)%(high-low)]
-            guard p.w.isFinite, length_squared(SIMD3(p.x,p.y,p.z))<1e20 else { continue }
+        pairs.reserveCapacity(selected.count*2)
+        for idx in selected {
+            let p=cloud.points[idx]
             let weight = min(1,max(0.15,p.w))
             pairs.append(SIMD4(p.x,p.z,-p.y,0))
             pairs.append(SIMD4<Float>(0.32,0.45,0.54,0.18)+SIMD4<Float>(0.16,0.16,0.17,0.37)*weight)
@@ -214,10 +208,12 @@ struct SpatialScene: UIViewRepresentable {
     var destination: Vector? = nil
     var memory: CloudSnapshot? = nil
     var statistics: OrbitMeter? = nil
+    var following: Binding<Bool>? = nil
+    var fitRequest: UInt64 = 0
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     @Environment(\.scenePhase) var phase
 
-    final class State {
+    final class State: NSObject {
         private let camera = SCNNode()
         private let grid = SCNNode()
         private let cloud = SCNNode()
@@ -237,7 +233,18 @@ struct SpatialScene: UIViewRepresentable {
         private var installedCloud: OrbitCloud.Key?
         private weak var meter: OrbitMeter?
         private var pointCount = 0
-        private var pending: ([Vector],Bool,CloudSnapshot?)?
+        private var pending: ([Vector],Bool,CloudSnapshot?,OrbitViewport?)?
+        private var latest: ([Vector],Bool,CloudSnapshot?,Int)?
+        private var requestedView:OrbitViewport?
+        private var installedView:OrbitViewport?
+        private var lastPathView:OrbitViewport?
+        private var follows:Binding<Bool>?
+        private var followMode=false
+        private var lastFit:UInt64=0
+        private var target=SIMD3<Float>.zero
+        private var distance:Float=3.05, yaw:Float=0.65, pitch:Float=0.49
+        private var insetView=false
+        private var animationRefresh=false
         private var last: ([Vector],Bool)?
         private let meshQueue = DispatchQueue(label:"com.raysec.orbit.mesh",qos:.userInitiated)
         private var working = false
@@ -301,23 +308,90 @@ struct SpatialScene: UIViewRepresentable {
             for node in [cloud,grid,guides,tube,start,finish,halo,foot,waypoint,camera] { scene.rootNode.addChildNode(node) }
             camera.camera = SCNCamera()
             camera.camera?.fieldOfView = 42
-            camera.camera?.automaticallyAdjustsZRange = true
-            camera.position = SCNVector3(1.6,1.44,2.12)
-            camera.look(at:SCNVector3Zero)
+            camera.camera?.automaticallyAdjustsZRange = false
+            camera.camera?.zNear=Double(OrbitViewport.near); camera.camera?.zFar=Double(OrbitViewport.far)
             view.pointOfView = camera
-            view.allowsCameraControl = true
-            view.defaultCameraController.target = SCNVector3Zero
-            view.defaultCameraController.interactionMode = .orbitTurntable
-            view.accessibilityLabel = L("三维轨迹，蓝灰色起点，白色当前位置")
+            insetView=inset
+            view.allowsCameraControl=false
+            setCamera()
+            for n in 1...2 {
+                let pan=UIPanGestureRecognizer(target:self,action:#selector(drag(_:)))
+                pan.minimumNumberOfTouches=n; pan.maximumNumberOfTouches=n
+                view.addGestureRecognizer(pan)
+            }
+            view.addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(zoom(_:))))
+            view.isAccessibilityElement=true
+            view.accessibilityIdentifier="orbit.viewport"
+            view.accessibilityLabel=L("三维轨迹，蓝灰色起点，白色当前位置")
+            view.accessibilityHint=L("单指平移，双指拖动旋转，捏合缩放")
         }
 
-        func fit(_ size: CGSize) {
-            guard size.width>0, size.height>0, let lens = camera.camera else { return }
-            let axis: SCNCameraProjectionDirection = size.height>size.width ? .horizontal : .vertical
-            if lens.projectionDirection != axis {
-                lens.projectionDirection = axis
-                lens.fieldOfView = 42
+        private func setCamera() {
+            let c=cos(pitch)
+            let arm=SIMD3<Float>(sin(yaw)*c,sin(pitch),cos(yaw)*c)
+            camera.simdPosition=target+arm*distance
+            camera.look(at:SCNVector3(target.x,target.y,target.z))
+        }
+        func controls(_ binding:Binding<Bool>?, fitToken:UInt64) {
+            follows=binding
+            let next=binding?.wrappedValue ?? false
+            let fit=fitToken != lastFit
+            guard next != followMode || fit else { return }
+            followMode=next; lastFit=fitToken
+            if fit { target = .zero; distance=3.05; yaw=0.65; pitch=0.49 }
+            else if next { target=installed?.end ?? .zero }
+            cameraChanged()
+        }
+        private func manual() {
+            if followMode { followMode=false; follows?.wrappedValue=false }
+        }
+        @objc private func drag(_ pan:UIPanGestureRecognizer) {
+            guard let v=viewport, pan.state == .began || pan.state == .changed else { return }
+            manual()
+            let d=pan.translation(in:v); pan.setTranslation(.zero,in:v)
+            if pan.minimumNumberOfTouches==2 {
+                yaw-=Float(d.x)*0.008
+                pitch=min(1.47,max(-1.47,pitch+Float(d.y)*0.008))
+            } else {
+                let t=camera.simdWorldTransform
+                let unit=2*distance*tan(21*Float.pi/180)/Float(max(1,min(v.bounds.width,v.bounds.height)))
+                target += SIMD3(t.columns.1.x,t.columns.1.y,t.columns.1.z)*Float(d.y)*unit -
+                          SIMD3(t.columns.0.x,t.columns.0.y,t.columns.0.z)*Float(d.x)*unit
             }
+            cameraChanged()
+        }
+        @objc private func zoom(_ pinch:UIPinchGestureRecognizer) {
+            guard pinch.state == .began || pinch.state == .changed else { return }
+            manual()
+            distance=min(128,max(0.012,distance/Float(max(0.1,pinch.scale))))
+            pinch.scale=1; cameraChanged()
+        }
+        private func cameraChanged() {
+            setCamera(); viewport?.setNeedsDisplay()
+            guard !animationRefresh else { return }
+            animationRefresh=true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }; self.animationRefresh=false
+                guard let (path,inset,memory,limit)=self.latest else { return }
+                self.submit(path,inset:inset,foreground:self.active,goal:self.destination,memory:memory,limit:limit)
+            }
+        }
+        private func cameraView() -> OrbitViewport? {
+            guard let v=viewport, v.bounds.width>0,v.bounds.height>0 else { return nil }
+            let scale=v.contentScaleFactor
+            let w=max(1,min(8192,Int((v.bounds.width*scale).rounded())))
+            let h=max(1,min(8192,Int((v.bounds.height*scale).rounded())))
+            let aspect=Float(w)/Float(h), f=tan(21*Float.pi/180)
+            let t=camera.simdWorldTransform
+            func xyz(_ p:SIMD4<Float>)->SIMD3<Float>{ SIMD3(p.x,p.y,p.z) }
+            return OrbitViewport(eye:xyz(t.columns.3),right:xyz(t.columns.0),up:xyz(t.columns.1),
+                     back:xyz(t.columns.2),tanX:f*max(1,aspect),tanY:f*max(1,1/aspect),width:w,height:h)
+        }
+        func fit(_ size: CGSize) {
+            guard size.width>0,size.height>0,let lens=camera.camera else { return }
+            let axis: SCNCameraProjectionDirection = size.height>size.width ? .horizontal : .vertical
+            lens.projectionDirection=axis; lens.fieldOfView=42
+            if requestedView != cameraView() { cameraChanged() }
         }
 
         func detach() {
@@ -327,7 +401,7 @@ struct SpatialScene: UIViewRepresentable {
             generation &+= 1
             pending = nil
             clearCloud()
-            last = nil
+            last = nil; latest=nil; requestedView=nil; installedView=nil; lastPathView=nil
             installed = nil
             meter?.setTriangles(0)
             meter = nil
@@ -358,7 +432,7 @@ struct SpatialScene: UIViewRepresentable {
         private func clearCloud() {
             if requestedCloud != nil { generation &+= 1 }
             requestedCloud = nil
-            installedCloud = nil
+            installedCloud = nil; installedView=nil
             if pointCount != 0 {
                 pointCount = 0
                 meter?.setPoints(0)
@@ -377,6 +451,7 @@ struct SpatialScene: UIViewRepresentable {
 
         func submit(_ path: [Vector], inset: Bool, foreground: Bool, goal: Vector?,
                     memory: CloudSnapshot?, limit: Int) {
+            latest=(path,inset,memory,limit)
             if destination != goal {
                 destination = goal
                 updateWaypoint()
@@ -396,38 +471,48 @@ struct SpatialScene: UIViewRepresentable {
             if let memory, !memory.points.isEmpty {
                 requestedCloud = OrbitCloud.Key(revision:memory.revision,count:memory.points.count,limit:limit)
             } else { clearCloud() }
-            pending = (path,inset,requestedCloud == installedCloud ? nil : memory)
+            requestedView=cameraView()
+            pending=(path,inset,memory,requestedView)
             if !working { next() }
         }
 
         private func next() {
-            guard attached,visible,active,let (path,inset,memory) = pending else { working = false; return }
+            guard attached,visible,active,let (path,inset,memory,view) = pending else { working = false; return }
             working = true
             pending = nil
             let token = generation
             let prior = last
             let key = requestedCloud
-            let snapshot = key == installedCloud ? nil : memory
+            let priorView=lastPathView
+            let previousMesh=installed
+            let snapshot = key==installedCloud && view==installedView && prior?.0==path ? nil : memory
             meshQueue.async { [weak self] in
-                let changed = prior?.1 != inset || prior?.0 != path
-                let mesh = changed ? RouteMesh.build(path,inset:inset) : nil
+                let changed = prior?.1 != inset || prior?.0 != path || view != priorView
+                let mesh = changed ? RouteMesh.build(path,inset:inset,viewport:view) : nil
                 let count = (mesh?.guides.count ?? 0)/16
                 let indices = Array(0..<UInt32(count)).withUnsafeBytes { Data($0) }
-                let points = snapshot.map { OrbitCloud($0.points,limit:key?.limit ?? 0) }
+                let points:OrbitCloud? = snapshot.flatMap { c in
+                    guard let view,let fit=mesh ?? previousMesh else { return nil }
+                    let chosen=SceneDisplayLOD.select(c,center:fit.center,scale:fit.scale,view:view,limit:key?.limit ?? 0)
+                    return OrbitCloud(c,selected:chosen.indices)
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self,self.attached else { return }
-                    guard self.generation == token, self.visible, self.active else {
+                    guard self.generation == token, self.visible, self.active, view == self.requestedView else {
                         self.next()
                         return
                     }
                     if let mesh {
                         self.install(mesh,indices:indices)
-                        self.last = (path,inset)
+                        self.last = (path,inset); self.lastPathView=view
+                        if self.followMode, mesh.end != self.target {
+                            self.target=mesh.end; self.cameraChanged()
+                        }
                     }
                     let current = key == self.requestedCloud
                     if let points, current {
                         self.installCloud(points,inset:inset)
-                        self.installedCloud = key
+                        self.installedCloud = key; self.installedView=view
                     }
                     if mesh != nil || (points != nil && current) {
                         self.redraw(hasRoute:self.installed?.hasRoute == true || self.pointCount>0)
@@ -491,7 +576,7 @@ struct SpatialScene: UIViewRepresentable {
             finish.simdPosition = mesh.end
             halo.simdPosition = mesh.end
             foot.simdPosition = SIMD3(mesh.end.x,mesh.floor+0.006,mesh.end.z)
-            guard mesh.hasRoute else { tube.geometry = nil; guides.geometry = nil; return }
+            guard mesh.hasRoute,!mesh.faces.isEmpty else { tube.geometry = nil; guides.geometry = nil; return }
             let tint = SCNGeometrySource(data:mesh.colors,semantic:.color,vectorCount:mesh.colors.count/16,
                                          usesFloatComponents:true,componentsPerVector:4,bytesPerComponent:4,
                                          dataOffset:0,dataStride:16)
@@ -539,6 +624,7 @@ struct SpatialScene: UIViewRepresentable {
         configureHUD(view.layer,enabled:nativeHUD && !inset)
         view.delegate = statistics
         context.coordinator.setMeter(statistics)
+        context.coordinator.controls(following,fitToken:fitRequest)
         view.isPlaying = false
         let info = ProcessInfo.processInfo
         let hot = info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue

@@ -132,6 +132,47 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
+    func testSystemTripPiPFromDisplaySettings() {
+        continueAfterFailure = false
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments=["--preview-settings","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch();defer {app.terminate()}
+        let display=app.buttons["Display & Live Activities"]
+        XCTAssertTrue(display.waitForExistence(timeout:15),app.debugDescription);display.tap()
+        let open=app.buttons["trip.pip.open"]
+        XCTAssertTrue(open.waitForExistence(timeout:8),app.debugDescription);open.tap()
+        let start=app.buttons["trip.pip.start"], state=app.staticTexts["trip.pip.state"]
+        XCTAssertTrue(start.waitForExistence(timeout:6),app.debugDescription)
+        let ready=NSPredicate(format:"value MATCHES %@", ".*frames=[1-9][0-9]*;.*")
+        let loaded=XCTNSPredicateExpectation(predicate:ready,object:state)
+        XCTAssertEqual(XCTWaiter.wait(for:[loaded],timeout:8),.completed,app.debugDescription)
+        let before = (state.value as? String) ?? ""
+        XCTAssertTrue(before.contains("active=false"),before)
+        // A frozen sample never produces a stream of fabricated sensor/picture frames.
+        let observation=app.staticTexts["trip.pip.observation"]
+        XCTAssertTrue(observation.exists)
+        let capture=XCTAttachment(screenshot:app.screenshot())
+        capture.name="Real route sample and system PiP control";capture.lifetime = .keepAlways; add(capture)
+        if start.isEnabled {
+            start.tap()
+            let stop=app.buttons["trip.pip.stop"]
+            if stop.waitForExistence(timeout:7) {
+                XCTAssertTrue((state.value as? String)?.contains("active=true")==true)
+                print("SYSTEM_PIP_OUTCOME=didStart_active"); stop.tap()
+            } else {
+                XCTAssertTrue(state.exists,app.debugDescription)
+                XCTAssertFalse((state.value as? String)?.contains("active=true")==true)
+                XCTAssertFalse(state.label.isEmpty)
+                print("SYSTEM_PIP_OUTCOME=not_active_or_system_refused",state.label)
+            }
+        } else { print("SYSTEM_PIP_OUTCOME=unavailable_on_test_device",state.label) }
+        let close=app.buttons["trip.pip.close"]
+        if close.waitForExistence(timeout:2) { close.tap() }
+        XCTAssertTrue(close.waitForNonExistence(timeout:5))
+        XCTAssertTrue(open.exists)
+    }
+
+    @MainActor
     func testTripOverviewFollowsTabs() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
@@ -295,6 +336,23 @@ final class SliderUITests: XCTestCase {
         XCTAssertTrue(bar.isHittable)
         XCTAssertTrue(app.frame.contains(bar.frame))
         XCTAssertGreaterThanOrEqual(bar.frame.height,34)
+        let orbit = app.descendants(matching:.any).matching(identifier:"orbit.viewport").firstMatch
+        let follow = app.buttons["orbit.follow"], fit = app.buttons["orbit.fit"]
+        XCTAssertTrue(orbit.waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertTrue(follow.isHittable && fit.isHittable,app.debugDescription)
+        follow.tap()
+        let on = NSPredicate(format:"value == %@", "Following")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:on,object:follow)],timeout:4),.completed)
+        let start = orbit.coordinate(withNormalizedOffset:.init(dx:0.42,dy:0.60))
+        let end = orbit.coordinate(withNormalizedOffset:.init(dx:0.69,dy:0.52))
+        start.press(forDuration:0.12,thenDragTo:end)
+        let off = NSPredicate(format:"value == %@", "Free View")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:off,object:follow)],timeout:4),.completed)
+        follow.tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:on,object:follow)],timeout:4),.completed)
+        fit.tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:off,object:follow)],timeout:4),.completed)
+        print("PASS orbit pan exits follow, recenter restores, full view fits")
         bar.tap()
         XCTAssertTrue(app.staticTexts["Render Rate"].waitForExistence(timeout:8),app.debugDescription)
         print("PASS orbit statistics visible and expandable while retracing")

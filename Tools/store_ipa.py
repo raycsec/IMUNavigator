@@ -25,6 +25,31 @@ def _read_digest(stream, out=None):
     return h.digest()
 
 
+def canonical_extra(extra: bytes) -> bytes:
+    """A central Info-ZIP UT record may set extra flags but carry just mtime.
+    ZipFile writes this field to the local header as well; its flags there
+    must correspond to the timestamps physically present. Keep other fields.
+    """
+    result = bytearray()
+    at = 0
+    while at < len(extra):
+        if len(extra)-at < 4:
+            raise ValueError("truncated ZIP extra-field header")
+        code = int.from_bytes(extra[at:at+2], "little")
+        length = int.from_bytes(extra[at+2:at+4], "little")
+        end = at+4+length
+        if end > len(extra):
+            raise ValueError("truncated ZIP extra-field payload")
+        body = extra[at+4:end]
+        # The mtime-only central form is unambiguous; neither invent atime
+        # nor ctime. The DOS timestamp and all five existing bytes persist
+        # except the two flags that incorrectly imply local timestamps.
+        if code == 0x5455 and length == 5 and body[0] in (3,5,7):
+            body = bytes([1]) + body[1:]
+        result.extend(extra[at:at+4]); result.extend(body); at=end
+    return bytes(result)
+
+
 def repack(source: Path, destination: Path) -> None:
     if source.resolve() == destination.resolve():
         raise ValueError("source and destination must differ")
@@ -44,6 +69,7 @@ def repack(source: Path, destination: Path) -> None:
             hashes = []
             for entry in src_data:
                 info = copy(entry)
+                info.extra = canonical_extra(entry.extra)
                 info.compress_type = ZIP_STORED
                 with src.open(entry) as inp, dst.open(info, "w") as out:
                     hashes.append(_read_digest(inp, out))

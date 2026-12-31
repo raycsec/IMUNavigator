@@ -1,12 +1,20 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.2.4
+# IMUNavigator · Raysec 4.2.5
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.2.5（425）· 系统行程画中画与场景显示
+
+[本轮使用说明与系统边界 / System PiP guide](docs/ConsumerPhone-425.zh-CN.md) · [全部预发布 / Versioned pre-releases](https://github.com/raycsec/IMUNavigator/releases)
+
+可从设置或导航菜单主动打开 **播放器式系统画中画**，与应用内概览和历史回放区分。只用已经取得的个人路线及场景点，点击关闭后释放媒体资源；系统暂停相机时显示暂停，不伪装后台采集。单一三维视图面向实际视口简化显示；未签安装包不新增摄像头或后台推理权限。
+
+Native trip video PiP displays existing route and cloud updates; it does not grant background camera access. See the guide for supported and device-dependent behavior.
 
 ## 4.2.4（424）测试预发布 · Beta download
 
