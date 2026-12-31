@@ -11,7 +11,7 @@ concurrency:
 jobs:
   ios:
     runs-on: macos-15
-    timeout-minutes: 52
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.package.outputs.version }}
     steps:
@@ -223,7 +223,7 @@ jobs:
             activity-en.png
       - name: Live mode switch and slider under sensor load
         id: ui
-        timeout-minutes: 15
+        timeout-minutes: 22
         run: bash Tools/ui_test.sh "$SIMULATOR_ID"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && (steps.ui.outcome == 'success' || steps.ui.outcome == 'failure') }}
@@ -275,8 +275,8 @@ jobs:
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
 
           无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
-          简体中文 / English。手机测速区分实测、估算、静止与等待。地图区分定位记录和估算轨迹，相机与对齐视图改善线段可见性。
-          个人步行回溯区分沿途距离、直线距离和方向；可选途中定位点有容量限制。常规压缩与 Feather STORE 两份均为同内容未签名 IPA。
+          简体中文 / English。应用内路线与已有点云小窗；可生成并播放有限本地历史视频，支持设备可用系统视频画中画。后台相机与 LiDAR 不因画中画获得额外采集权限。
+          在历史记录中按原始记录点选目的地；未定位不提供虚构引导。新增原生权限与能力页。通用未签 IPA 不申请后台 Neural Engine entitlement。普通和 Feather STORE 两包内容相同。
           回放、Core ML、归档、iPhoneOS 编译与模拟器验收按本次工作流记录。此包未因此证明 A19 Pro 实际 ANE 占用、地下真值精度或当地底图对准。
 
           Commit ${GITHUB_SHA}

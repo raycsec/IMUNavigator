@@ -19,6 +19,15 @@ for target in ('IMUNavigator', 'INSLiveActivity'):
                 literals = re.findall(r'"([a-z][a-z0-9]*(?:\.[a-z0-9]+)+)"',line)
                 names.update(x for x in literals if not x.startswith(('settings.', 'alignment.', 'com.')))
             names.update(re.findall(r'symbol:\s*"([a-z0-9.]+)"',line))
+# The privacy form uses an enum and a reusable capability row; verify those
+# identifiers on the actual simulator as well, not only static Label literals.
+privacy = Path("IMUNavigator/Views/PhonePrivacyView.swift").read_text()
+palette = privacy.split("var symbol: String {",1)[1].split("\n    }",1)[0]
+names.update(re.findall(r'case \.[A-Za-z]+: "([a-z0-9.]+)"',palette))
+for line in privacy.splitlines():
+    if line.strip().startswith("capability("):
+        literal = re.search(r',"([a-z0-9.]+)"\)$',line.strip())
+        if literal: names.add(literal.group(1))
 if {'navigation.background', 'navigation.done'} & names:
     raise SystemExit('Accessibility IDs must be excluded from the SF Symbols inventory')
 if any(n.startswith(('brain', 'cpu', 'memorychip')) for n in names):
