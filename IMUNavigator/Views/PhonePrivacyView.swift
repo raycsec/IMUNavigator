@@ -209,7 +209,7 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
         location.requestAlwaysAuthorization()
     }
     nonisolated func locationManagerDidChangeAuthorization(_ manager:CLLocationManager) {
-        Task { @MainActor [weak self] in self?.refresh() }
+        Task { @MainActor [weak self] in self?.refreshOnActivation() }
     }
     nonisolated func centralManagerDidUpdateState(_ sender:CBCentralManager) {
         Task { @MainActor [weak self] in

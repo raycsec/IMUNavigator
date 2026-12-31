@@ -434,8 +434,17 @@ struct DisplaySettings: View {
             Section {
                 Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"rectangle") }
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
-                Toggle(isOn:$tripOverview) { Label("行程小窗",systemImage:"rectangle.inset.filled") }
-                    .accessibilityIdentifier("settings.tripOverview")
+                HStack(spacing:12) {
+                    // The title and the native switch are separate real hit targets.
+                    // A wide SwiftUI Form row must not masquerade as the switch itself.
+                    Button { tripOverview.toggle() } label: {
+                        Label("行程小窗",systemImage:"rectangle.inset.filled")
+                            .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                    }.buttonStyle(.borderless).accessibilityIdentifier("settings.tripOverview.title")
+                    Toggle("行程小窗",isOn:$tripOverview)
+                        .toggleStyle(.switch).labelsHidden().fixedSize()
+                        .accessibilityIdentifier("settings.tripOverview")
+                }.accessibilityElement(children:.contain)
                 Toggle(isOn:$depth) { Label("LiDAR 深度小窗",systemImage:"cube") }
                 Toggle(isOn:$rotate) { Label("平面轨迹航向朝上",systemImage:"location.north.line") }
             }.listRowBackground(Color.rayCard)

@@ -132,7 +132,7 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
-    func testTripOverviewAndFiniteHistoryMovie() {
+    func testTripOverviewFollowsTabs() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         app.launchArguments = ["--preview-settings","--preview-route",
@@ -143,7 +143,15 @@ final class SliderUITests: XCTestCase {
         XCTAssertTrue(display.waitForExistence(timeout:15),app.debugDescription)
         display.tap()
         let control = app.switches["settings.tripOverview"].firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout:8),app.debugDescription); control.tap()
+        XCTAssertTrue(control.waitForExistence(timeout:8),app.debugDescription)
+        let labelButton = app.buttons["settings.tripOverview.title"]
+        XCTAssertTrue(labelButton.isHittable,app.debugDescription)
+        if (control.value as? String) == "1" { labelButton.tap() }
+        XCTAssertEqual(control.value as? String,"0",app.debugDescription)
+        // Hit the actual UISwitch, not the parent Form cell.
+        XCTAssertLessThan(control.frame.width,125,control.debugDescription)
+        control.coordinate(withNormalizedOffset:CGVector(dx:0.78,dy:0.5)).tap()
+        XCTAssertEqual(control.value as? String,"1",app.debugDescription)
         let close = app.buttons["trip.overview.close"]
         XCTAssertTrue(close.waitForExistence(timeout:8),app.debugDescription)
         let status = app.staticTexts["trip.overview.status"]
@@ -153,6 +161,12 @@ final class SliderUITests: XCTestCase {
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout:5))
         app.terminate()
+    }
+
+    @MainActor
+    func testFiniteHistoryMovieAtSystemPlayerEntry() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         app.launchArguments = ["--preview-archive","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch()
         defer { app.terminate() }
