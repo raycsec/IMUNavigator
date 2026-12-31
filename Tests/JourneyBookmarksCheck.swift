@@ -76,6 +76,11 @@ import Foundation
         do { try JourneyBookmarks.retain(active,id:aliasID,in:unsafeLeaf); preconditionFailure("followed archive symlink") }
         catch let error as CocoaError { precondition(error.code == .fileWriteNoPermission) }
         precondition(!JourneyBookmarks.contains(aliasID,in:folder))
+        try JourneyBookmarks.retain(active,id:aliasID,in:folder)
+        precondition(!JourneyBookmarks.contains(aliasID,in:unsafeLeaf))
+        do { try JourneyBookmarks.remove(aliasID,in:unsafeLeaf); preconditionFailure("deleted via symlink") }
+        catch let error as CocoaError { precondition(error.code == .fileWriteNoPermission) }
+        precondition(JourneyBookmarks.contains(aliasID,in:folder))
         print("PASS journey archive: hard-link identity, old data after atomic replacement, capacity, rollback, pruning and deletion")
     }
 }

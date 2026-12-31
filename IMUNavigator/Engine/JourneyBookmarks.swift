@@ -22,14 +22,19 @@ enum JourneyBookmarks {
         return info.fileSize
     }
 
+    private nonisolated static func isSymlinkLeaf(_ directory: URL) -> Bool {
+        (try? directory.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) == true
+    }
+
     nonisolated static func contains(_ id: UUID, in directory: URL) -> Bool {
-        guard let n = size(of:url(id,in:directory)) else { return false }
+        guard !isSymlinkLeaf(directory), let n = size(of:url(id,in:directory)) else { return false }
         return (1...byteLimit).contains(n)
     }
 
     nonisolated static func remove(_ id: UUID, in directory: URL) throws {
         lock.lock()
         defer { lock.unlock() }
+        guard !isSymlinkLeaf(directory) else { throw CocoaError(.fileWriteNoPermission) }
         let file = url(id,in:directory)
         // Cocoa maps missing paths to different error codes on Darwin/Linux.
         // The operation concerns one known filename, not a directory tree.
@@ -51,7 +56,7 @@ enum JourneyBookmarks {
         let fm = FileManager.default
         // A canonical container may have an alias higher in its path (e.g.
         // /var on macOS), but do not follow a replaced/symlinked archive leaf.
-        if (try? directory.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) == true {
+        if isSymlinkLeaf(directory) {
             throw CocoaError(.fileWriteNoPermission)
         }
         try fm.createDirectory(at:directory,withIntermediateDirectories:true)
