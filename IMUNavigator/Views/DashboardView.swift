@@ -285,6 +285,7 @@ private struct RouteMenu: View {
     let hasPath: Bool
     @Binding var display: Display
     @AppStorage("showDepthInset") private var depth = true
+    @AppStorage("tripOverviewVisible") private var tripOverview = false
     @AppStorage("sceneHUD") private var hud = false
     @AppStorage("retainJourneyWaypoints") private var retainWaypoints = false
     @State private var confirmErase = false
@@ -294,6 +295,8 @@ private struct RouteMenu: View {
         Menu {
             Section("导航") {
                 TravelPicker(engine:engine)
+                Toggle(isOn:$tripOverview) { Label("行程小窗",systemImage:"rectangle.inset.filled") }
+                    .accessibilityIdentifier("trip.overview.enable")
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$retainWaypoints) { Label("自动保留一个沿途定位点",systemImage:"mappin.and.ellipse") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
@@ -352,6 +355,7 @@ private struct NavigationStage: View {
     let previewDepth: Bool
     @Binding var expandDepth: Bool
     @AppStorage("sceneHUD") private var hud = false
+    @AppStorage("tripOverviewVisible") private var tripOverview = false
     private var movingVehicle: Bool { engine.transit || engine.motionStateStr == "Transit" }
     private var depth: Bool { previewDepth || (camera && engine.hasSceneDepth && showDepth) }
     private var cameraMode: Bool { display == .camera && (camera || previewDepth) }
@@ -430,10 +434,10 @@ private struct NavigationStage: View {
                             .clipShape(.rect(cornerRadius:22))
                             .overlay { RoundedRectangle(cornerRadius:22).stroke(.white.opacity(0.2),lineWidth:1) }
                             .padding(expanded ? 0 : 9)
-                    } else if hasPath {
+                    } else if hasPath && !tripOverview {
                         routeOverview(goal:goal,size:geo.size)
                     }
-                    if movingVehicle && hasPath && depth && !expandDepth {
+                    if movingVehicle && hasPath && depth && !expandDepth && !tripOverview {
                         routeOverview(goal:goal,size:geo.size)
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }

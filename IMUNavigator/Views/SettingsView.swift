@@ -414,6 +414,7 @@ private struct RecordingSettings: View {
 }
 
 struct DisplaySettings: View {
+    @AppStorage("tripOverviewVisible") private var tripOverview = false
     @AppStorage("slamMemorySeconds") private var slam = 20.0
     @AppStorage("cloudMemorySeconds") private var cloud = 20.0
     let engine: SensorFusionEngine
@@ -430,6 +431,8 @@ struct DisplaySettings: View {
             Section {
                 Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"rectangle") }
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
+                Toggle(isOn:$tripOverview) { Label("行程小窗",systemImage:"rectangle.inset.filled") }
+                    .accessibilityIdentifier("settings.tripOverview")
                 Toggle(isOn:$depth) { Label("LiDAR 深度小窗",systemImage:"cube") }
                 Toggle(isOn:$rotate) { Label("平面轨迹航向朝上",systemImage:"location.north.line") }
             }.listRowBackground(Color.rayCard)

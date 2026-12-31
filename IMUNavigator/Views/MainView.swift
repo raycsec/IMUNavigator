@@ -22,6 +22,7 @@ struct MainView: View {
                 SettingsView()
             }
         }
+        .overlay(alignment:.trailing) { TripOverviewHost().padding(.trailing,6) }
         .tabBarMinimizeBehavior(.never)
         .symbolRenderingMode(.monochrome)
         .tint(Color.rayAccent)

@@ -253,6 +253,7 @@ struct SessionDetailView: View {
     @State private var showRenameAlert = false
     @State private var showDeleteAlert = false
     @State private var showCharts = false
+    @State private var showReplay = false
     @State private var newName = ""
     @State private var failure = ""
     @Environment(\.dismiss) private var dismiss
@@ -349,6 +350,12 @@ struct SessionDetailView: View {
 
     var body: some View {
         returnPrompts
+        .sheet(isPresented:$showReplay) {
+            if let session {
+                TripReplaySheet(samples:session.points.map { TripReplayPlan.Sample(p:Vector($0.x,$0.y,$0.z),
+                                     breakBefore:($0.gapSeconds ?? 0)>0) })
+            }
+        }
         .sheet(item:$selectedPoint) { point in
             HistoryPointInspector(point:point).presentationDetents([.medium,.large])
                 .presentationDragIndicator(.visible)
@@ -362,6 +369,8 @@ struct SessionDetailView: View {
 
     private var actions: some View {
         Menu {
+            Button("历史回放",systemImage:"play.rectangle") { showReplay = true }
+                .disabled((session?.points.count ?? 0)<2).accessibilityIdentifier("history.movie.open")
             if waypointStored {
                 Button("移除沿途定位点",systemImage:"trash",role:.destructive) { deleteWaypoint = true }
                     .disabled(engine.isRecording)
@@ -382,7 +391,7 @@ struct SessionDetailView: View {
             Button(role:.destructive) { showDeleteAlert = true } label: { Label("删除",systemImage:"trash") }
         } label: {
             Image(systemName:"ellipsis.circle")
-        }.disabled(isLoading).accessibilityLabel("管理轨迹")
+        }.disabled(isLoading).accessibilityLabel("管理轨迹").accessibilityIdentifier("history.manage")
     }
 
     private var waypointButton: some View {

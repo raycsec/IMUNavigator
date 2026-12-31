@@ -132,6 +132,49 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
+    func testTripOverviewAndFiniteHistoryMovie() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments = ["--preview-settings","--preview-route",
+                               "-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        if app.buttons["trip.overview.close"].exists { app.buttons["trip.overview.close"].tap() }
+        let display = app.buttons.matching(NSPredicate(format:"label == %@", "Display & Live Activities")).firstMatch
+        XCTAssertTrue(display.waitForExistence(timeout:15),app.debugDescription)
+        display.tap()
+        let control = app.switches["settings.tripOverview"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout:8),app.debugDescription); control.tap()
+        let close = app.buttons["trip.overview.close"]
+        XCTAssertTrue(close.waitForExistence(timeout:8),app.debugDescription)
+        let status = app.staticTexts["trip.overview.status"]
+        XCTAssertTrue(status.waitForExistence(timeout:8),app.debugDescription)
+        app.tabBars.buttons.element(boundBy:0).tap()
+        XCTAssertTrue(close.exists,"Mini window must follow navigation inside the app")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout:5))
+        app.terminate()
+        app.launchArguments = ["--preview-archive","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let manage = app.buttons["history.manage"]
+        XCTAssertTrue(manage.waitForExistence(timeout:15),app.debugDescription); manage.tap()
+        let movie = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@", "history.movie.open","Trip Replay")).firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout:5),app.debugDescription); movie.tap()
+        let play = app.buttons["history.movie.play"]
+        XCTAssertTrue(play.waitForExistence(timeout:35),app.debugDescription)
+        XCTAssertTrue(app.staticTexts["history.movie.duration"].exists)
+        XCTAssertTrue(app.buttons["history.movie.export"].exists)
+        play.tap()
+        let stop = app.buttons["End playback"]
+        XCTAssertTrue(stop.waitForExistence(timeout:5),app.debugDescription)
+        // Natural end, not an automatic loop; the same verified file remains exportable.
+        XCTAssertTrue(play.waitForExistence(timeout:25),app.debugDescription)
+        XCTAssertFalse(stop.exists)
+        app.buttons["history.movie.close"].tap()
+        XCTAssertTrue(manage.waitForExistence(timeout:5))
+    }
+
+    @MainActor
     func testHistoryAlignment() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
