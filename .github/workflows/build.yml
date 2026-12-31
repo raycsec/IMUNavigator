@@ -234,5 +234,5 @@ jobs:
             cmp existing/SHA256SUMS.txt SHA256SUMS.txt
           else
             gh release create "$TAG" IMUNavigator_Unsigned.ipa SHA256SUMS.txt \
-              --target "$GITHUB_SHA" --title "IMUNavigator $TAG · Unsigned IPA" --notes-file notes.md
+              --prerelease --latest=false --target "$GITHUB_SHA" --title "IMUNavigator $TAG · Unsigned IPA" --notes-file notes.md
           fi
