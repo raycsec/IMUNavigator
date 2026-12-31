@@ -37,6 +37,14 @@ import Foundation
             precondition(PhoneMapSource.resolve(hasFixes:false,hasFit:true,preferEstimate:requested) == .estimate)
             precondition(PhoneMapSource.resolve(hasFixes:true,hasFit:true,preferEstimate:requested) == (requested ? .estimate : .measured))
         }
+        for source in [PhoneMapSource.measured,.estimate,.waiting] {
+            for aligned in [false,true] {
+                for hasDestination in [false,true] {
+                    precondition(source.canShowReturnMarker(alignedReference:aligned,hasDestination:hasDestination)
+                                 == (source != .waiting && aligned && hasDestination))
+                }
+            }
+        }
         let china = P(31.22,121.47),outside = P(-33.86,151.21)
         let groups = PhoneMapFix.runs([fix(1,china.x,china.y),fix(2,china.x,china.y),
             fix(3,nil,nil),fix(5,31.23,121.48),fix(6,31.25,121.49,55),

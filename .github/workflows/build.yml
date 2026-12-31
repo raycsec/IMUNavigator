@@ -229,9 +229,9 @@ jobs:
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
 
           无签名 IPA，需要自行签名。请同时签名主应用与实时活动扩展。
-          简体中文 / English。历史回溯可自动匹配已保存的终点地图。支持 10–120 秒的独立环扫和三维点云记忆。
-          改进三维统计栏和模型速度融合。模型页显示每个模型实际参与融合的时间。
-          自动测试包含回放、Core ML、归档、设备编译和模拟器启动。实际性能依赖传感器与后台权限。
+          简体中文 / English。手机测速区分实测、估算、静止与等待。地图区分定位记录和估算轨迹，相机与对齐视图改善线段可见性。
+          个人步行回溯区分沿途距离、直线距离和方向；可选途中定位点有容量限制。常规压缩与 Feather STORE 两份均为同内容未签名 IPA。
+          回放、Core ML、归档、iPhoneOS 编译与模拟器验收按本次工作流记录。此包未因此证明 A19 Pro 实际 ANE 占用、地下真值精度或当地底图对准。
 
           Commit ${GITHUB_SHA}
           [GitHub Actions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})

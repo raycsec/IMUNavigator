@@ -496,3 +496,7 @@
 "沿路线剩余 %.1f m" = "Along route: %.1f m";
 "实时单帧 · 不定位" = "Live frame · No location";
 "自动保留一个沿途定位点" = "Automatically retain one waypoint per walk";
+"回溯目标（估算）" = "Retrace target (estimated)";
+"移除当前定位点？" = "Remove the current checkpoint?";
+"仅移除当前定位点" = "Remove current checkpoint only";
+"历史行程中保留的沿途地图不会被删除。要彻底清理，请在相应的历史记录中移除沿途地图。" = "A waypoint map retained by a saved trip will remain. To remove it too, delete the waypoint map in that trip’s history.";

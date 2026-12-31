@@ -34,6 +34,11 @@ struct PhoneViewport: Sendable {
 
 enum PhoneMapSource: Sendable {
     case waiting, measured, estimate
+    /// The base polyline can be measured or fitted; a return marker has its own
+    /// provenance and is rendered only with a direction-aligned geographic fit.
+    func canShowReturnMarker(alignedReference: Bool, hasDestination: Bool) -> Bool {
+        self != .waiting && alignedReference && hasDestination
+    }
     static func resolve(hasFixes:Bool,hasFit:Bool,preferEstimate:Bool) -> Self {
         if hasFixes && (!hasFit || !preferEstimate) { return .measured }
         return hasFit ? .estimate : .waiting

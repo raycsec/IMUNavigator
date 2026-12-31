@@ -49,6 +49,16 @@ import Foundation
         let source = try Data(contentsOf:active)
         let remaining = try fm.contentsOfDirectory(atPath:folder.path)
         precondition(source == next && remaining.isEmpty)
+        // Removing the current reference alone must not silently delete a trip's shared map.
+        let linkID = UUID()
+        try body.write(to:active,options:.atomic)
+        try JourneyBookmarks.retain(active,id:linkID,in:folder)
+        try fm.removeItem(at:active)
+        precondition(JourneyBookmarks.contains(linkID,in:folder))
+        let retained = try Data(contentsOf:JourneyBookmarks.url(linkID,in:folder))
+        precondition(retained == body)
+        try JourneyBookmarks.remove(linkID,in:folder)
+        precondition(!JourneyBookmarks.contains(linkID,in:folder))
         print("PASS journey archive: hard-link identity, old data after atomic replacement, capacity, rollback, pruning and deletion")
     }
 }

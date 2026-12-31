@@ -63,8 +63,9 @@ struct WorldMapView: View, Equatable {
                     }
                     Marker("起点",systemImage:"flag.fill",coordinate:start).tint(Color.raySelection)
                     Marker(L(measured ? "最近记录点" : "估算终点"),systemImage:"mappin",coordinate:end).tint(Color.rayAction)
-                    if !measured,let target,let goal = coordinate(target) {
-                        Marker("回溯目标",systemImage:"arrow.uturn.left",coordinate:goal).tint(Color.rayWarm)
+                    if source.canShowReturnMarker(alignedReference:reference?.aligned == true,hasDestination:target != nil),
+                       let target,let goal = coordinate(target) {
+                        Marker("回溯目标（估算）",systemImage:"arrow.uturn.left",coordinate:goal).tint(Color.rayWarm)
                     }
                 }
                 .mapStyle(.standard(elevation:.flat))

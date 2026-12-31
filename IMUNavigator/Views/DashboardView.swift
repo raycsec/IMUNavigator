@@ -334,8 +334,10 @@ private struct RouteMenu: View {
         .confirmationDialog("删除回溯路线？",isPresented:$eraseRoute,titleVisibility:.visible) {
             Button("删除",role:.destructive) { map.eraseEndpoint() }
         }
-        .confirmationDialog("删除定位点和地图？",isPresented:$confirmErase) {
-            Button("删除定位点",role:.destructive) { map.erase() }
+        .confirmationDialog("移除当前定位点？",isPresented:$confirmErase,titleVisibility:.visible) {
+            Button("仅移除当前定位点",role:.destructive) { map.erase() }
+        } message: {
+            Text("历史行程中保留的沿途地图不会被删除。要彻底清理，请在相应的历史记录中移除沿途地图。")
         }
     }
 }
