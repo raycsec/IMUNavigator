@@ -31,10 +31,11 @@ private nonisolated struct ArchiveFile: Identifiable, Sendable {
         try await Task.detached(priority:.utility) {
             let id = SessionWriter.archiveID(at:url)
             try FileManager.default.removeItem(at:url)
-            if let id, Relocalization.hasEndpoint(id) {
+            if let id, Relocalization.hasEndpoint(id) || Relocalization.hasWaypoint(id) {
                 let others = try ArchiveFile.read()
                 if !others.contains(where:{ SessionWriter.archiveID(at:$0.id)==id }) {
                     Relocalization.removeEndpoint(id)
+                    try Relocalization.removeWaypoint(id)
                 }
             }
         }.value
@@ -226,9 +227,11 @@ private struct StoredReturn: View {
 struct SessionDetailView: View {
     @EnvironmentObject private var engine: SensorFusionEngine
     let onNavigate: (() -> Void)?
+    @State private var waypointStored = false
     @State private var mapStored = false
     @State private var archiveID: UUID?
     @State private var confirmAlignment = false
+    @State private var deleteWaypoint = false
     @State private var deleteMap = false
     @State private var currentURL: URL
     let onDeleted: () -> Void
@@ -269,6 +272,7 @@ struct SessionDetailView: View {
                     Label("记录超过 32 MiB",systemImage:"doc.text")
                 } actions: {
                     if mapStored { returnButton(compact:true) }
+                    if waypointStored { waypointButton }
                     ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
                 }
             } else if let data = session {
@@ -315,6 +319,13 @@ struct SessionDetailView: View {
             Button("取消",role:.cancel) {}
             Button("已对准，开始") { retrace(manual:true) }
         } message: { Text("站在这条轨迹的终点，将手机朝向返程第一段。位置和方向为估算值。") }
+        .confirmationDialog("移除沿途定位点？",isPresented:$deleteWaypoint,titleVisibility:.visible) {
+            Button("删除",role:.destructive) {
+                guard let id = archiveID,!engine.isRecording else { return }
+                do { try Relocalization.removeWaypoint(id); waypointStored = Relocalization.hasWaypoint(id) }
+                catch { failure = error.localizedDescription }
+            }
+        }
         .confirmationDialog("删除终点地图？",isPresented:$deleteMap,titleVisibility:.visible) {
             Button("删除",role:.destructive) {
                 guard let id = archiveID,!engine.isRecording else { return }
@@ -335,6 +346,10 @@ struct SessionDetailView: View {
 
     private var actions: some View {
         Menu {
+            if waypointStored {
+                Button("移除沿途定位点",systemImage:"trash",role:.destructive) { deleteWaypoint = true }
+                    .disabled(engine.isRecording)
+            }
             if mapStored {
                 if route.count>=2 {
                     Button("手动对齐终点",systemImage:"scope") { confirmAlignment = true }
@@ -354,6 +369,13 @@ struct SessionDetailView: View {
         }.disabled(isLoading).accessibilityLabel("管理轨迹")
     }
 
+    private var waypointButton: some View {
+        Button { retrace(manual:false,waypoint:true) } label: {
+            Label("从沿途定位点回溯",systemImage:"mappin.and.ellipse")
+                .frame(maxWidth:.infinity,minHeight:26)
+        }.raySecondary().accessibilityIdentifier("history.retrace.waypoint")
+    }
+
     private func returnButton(compact:Bool) -> some View {
         Button {
             if engine.isRecording { failure = L("请先结束当前记录") }
@@ -366,10 +388,15 @@ struct SessionDetailView: View {
         }.rayPrimary().accessibilityIdentifier("history.retrace")
     }
 
-    private func retrace(manual: Bool) {
+    private func retrace(manual: Bool, waypoint: Bool = false) {
         guard !engine.isRecording else { failure = L("请先结束当前记录"); return }
         guard !engine.transit else { failure = L("乘车时无法步行回溯"); return }
-        if manual {
+        if waypoint {
+            guard let id = archiveID,Relocalization.hasWaypoint(id) else {
+                waypointStored = false; failure = L("沿途定位点不可用"); return
+            }
+            engine.startReturnFromCheckpoint(historyID:id,waypoint:true)
+        } else if manual {
             engine.startManualReturn(route)
         } else {
             guard let id = archiveID,Relocalization.hasEndpoint(id) else {
@@ -432,6 +459,7 @@ struct SessionDetailView: View {
             .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
             .background(Color.rayCard).clipShape(.rect(cornerRadius:20))
             if mapStored || route.count>=2 { returnButton(compact:compact) }
+            if waypointStored { waypointButton }
         }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
     }
 
@@ -503,11 +531,13 @@ struct SessionDetailView: View {
                 let export = tooLarge
                 let id = export ? SessionWriter.archiveID(at:url) : nil
                 let saved = id.map { Relocalization.hasEndpoint($0) } ?? false
+                let waypoint = id.map { Relocalization.hasWaypoint($0) } ?? false
                 DispatchQueue.main.async {
                     guard self.currentURL == url else { return }
                     self.session = nil
                     self.archiveID = id
                     self.mapStored = saved
+                    self.waypointStored = waypoint
                     self.exportOnly = export
                     self.isLoading = false
                 }
@@ -541,11 +571,13 @@ struct SessionDetailView: View {
             session.points = rPts
             let preview = session
             let saved = Relocalization.hasEndpoint(session.id)
+            let waypoint = Relocalization.hasWaypoint(session.id)
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
                 self.observedRoute = observations
                 self.archiveID = preview.id
                 self.mapStored = saved
+                self.waypointStored = waypoint
                 self.session = preview; self.route = route; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
             }
         }

@@ -68,6 +68,8 @@ jobs:
         run: |
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/RouteRecovery.swift Tests/RouteCheck.swift -o /tmp/route
           /tmp/route
+          swiftc -Onone -g IMUNavigator/Engine/JourneyBookmarks.swift IMUNavigator/Engine/DepthDisplayPolicy.swift Tests/JourneyBookmarksCheck.swift -o /tmp/imu-journey
+          /tmp/imu-journey
           sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift Tests/Archive.swift -o /tmp/archive
           /tmp/archive

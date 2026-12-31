@@ -286,6 +286,7 @@ private struct RouteMenu: View {
     @Binding var display: Display
     @AppStorage("showDepthInset") private var depth = true
     @AppStorage("sceneHUD") private var hud = false
+    @AppStorage("retainJourneyWaypoints") private var retainWaypoints = false
     @State private var confirmErase = false
     @State private var eraseRoute = false
 
@@ -294,6 +295,7 @@ private struct RouteMenu: View {
             Section("导航") {
                 TravelPicker(engine:engine)
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
+                Toggle(isOn:$retainWaypoints) { Label("自动保留一个沿途定位点",systemImage:"mappin.and.ellipse") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
             }
             if recording || map.endpointAvailable {
@@ -567,11 +569,14 @@ private struct RouteGuidance: View {
                 .foregroundStyle(engine.relativeEstimate || engine.positionUnreliable ? Color.rayWarm : Color.rayAccent)
         } else if map.searching || engine.waitingForEndpoint {
             HStack {
-                Label(map.searching && map.message != "请靠近原终点" ? L("对准原场景") : L(map.message),systemImage:"viewfinder")
+                Label(map.searching && map.message != "请靠近原终点" && map.message != "请靠近已保存的沿途定位点" ? L("对准原场景") : L(map.message),systemImage:"viewfinder")
                 Spacer()
                 if map.searching { ProgressView() }
                 else { Button("重扫") { engine.findCheckpoint() }.raySecondary() }
             }.font(.subheadline).padding(.horizontal,10)
+        } else if map.returning && (engine.positionUnreliable || engine.interruptedSamples) {
+            Label("等待可靠位置，回溯指引已暂停",systemImage:"location.slash")
+                .font(.caption).foregroundStyle(Color.rayWarm)
         } else if let target = map.target,let p = engine.currentPoint {
             let d = target-Vector(p.x,p.y,p.z)
             let leg = NavigationReadout.Leg(delta:d,localHeading:p.heading)
@@ -581,7 +586,11 @@ private struct RouteGuidance: View {
                 } else { Image(systemName:"arrow.up.and.down") }
                 VStack(alignment:.leading,spacing:3) {
                     Text(leg?.instruction ?? L("回溯"))
-                    Text((engine.manualReturn ? "≈" : "")+LF("剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
+                    if let end = map.destination {
+                        Text((engine.manualReturn ? "≈" : "")+LF("距起点直线 %.1f m",simd_distance(end,Vector(p.x,p.y,p.z))))
+                            .font(.caption).accessibilityIdentifier("navigation.directDistance")
+                    }
+                    Text((engine.manualReturn ? "≈" : "")+LF("沿路线剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("navigation.remaining")
                 }
                 Spacer()

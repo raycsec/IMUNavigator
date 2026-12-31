@@ -17,7 +17,7 @@ import simd
             h.add(points,stamp:t,now:t,window:long)
         }
         let first = h.snapshot(revision:15)!
-        precondition(h.count==480 && first.points.count==180000 && first.revision==15)
+        precondition(h.count==480 && first.points.count==480 && first.revision==15)
         precondition(first.points.first!.x==160 && first.points.last!.x==639)
         precondition(first.points.first!.w<0.16 && first.points.last!.w==1)
         h.advance(to:160,window:short)
@@ -30,6 +30,15 @@ import simd
         h.add([.zero],stamp:50,now:281,window:long)
         h.add([SIMD3(.nan,1,1)],stamp:281,now:281,window:long)
         precondition(h.count==0)
+        let distinct = (0..<768).map { SIMD3<Float>(Float($0),0,0) }
+        for i in 0..<40 { h.add(distinct,stamp:Double(i)/4+300,now:Double(i)/4+300,window:long) }
+        precondition(h.count==1 && h.snapshot(revision:17)?.points.count==768)
+        for i in 0..<480 {
+            let pts = distinct.map { $0 + SIMD3(0,Float(i+1),0) }
+            let t = 320.0 + Double(i)/4
+            h.add(pts,stamp:t,now:t,window:long)
+        }
+        precondition(h.snapshot(revision:18)?.points.count==180000)
         var map = LandmarkWindow()
         func features(_ offset: Float) -> [LandmarkWindow.Feature] {
             (0..<88).map { LandmarkWindow.Feature(id:UInt64($0),point:SIMD3(offset,Float($0),0)) }

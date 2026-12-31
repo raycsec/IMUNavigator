@@ -124,6 +124,15 @@ final class SliderUITests: XCTestCase {
         XCTAssertTrue(dialog.waitForExistence(timeout:10))
         XCTAssertFalse(dialog.buttons["Aligned, Start"].exists)
         print("PASS linked history selects automatic SLAM and fails closed without AR hardware")
+        app.terminate()
+        app.launchArguments += ["--linked-waypoint"]
+        app.launch()
+        let waypoint = app.buttons["history.retrace.waypoint"]
+        XCTAssertTrue(waypoint.waitForExistence(timeout:15),app.debugDescription)
+        waypoint.tap()
+        XCTAssertTrue(dialog.waitForExistence(timeout:10),app.debugDescription)
+        XCTAssertFalse(dialog.buttons["Aligned, Start"].exists)
+        print("PASS saved waypoint entry fails closed without real AR matching")
     }
 
     @MainActor
@@ -164,6 +173,20 @@ final class SliderUITests: XCTestCase {
         bar.tap()
         XCTAssertTrue(app.staticTexts["Render Rate"].waitForExistence(timeout:8),app.debugDescription)
         print("PASS orbit statistics visible and expandable while retracing")
+    }
+
+    @MainActor
+    func testPersonalReturnReadouts() {
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments = ["--preview-return","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let direct = app.staticTexts["navigation.directDistance"]
+        let along = app.staticTexts["navigation.remaining"]
+        XCTAssertTrue(direct.waitForExistence(timeout:12),app.debugDescription)
+        XCTAssertTrue(along.exists,app.debugDescription)
+        XCTAssertTrue(direct.label.contains("28.2 m"),direct.label)
+        XCTAssertFalse(along.label == direct.label)
     }
 
     @MainActor

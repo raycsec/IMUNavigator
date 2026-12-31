@@ -8,6 +8,8 @@ struct RouteRecovery {
     private var remaining = 0.0
     private(set) var distanceLeft = 0.0
     private(set) var target: Vector?
+    // Independent from the next turn/look-ahead waypoint.
+    var destination: Vector? { path.first }
 
     static func manualPath(_ original: [Vector], facing degrees: Double) -> [Vector]? {
         guard original.count>=2, let end = original.last,

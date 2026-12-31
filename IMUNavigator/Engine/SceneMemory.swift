@@ -70,9 +70,18 @@ nonisolated struct SceneHistory {
         guard now.isFinite, now>=clock else { return }
         advance(to:now,window:window)
         guard stamp.isFinite,stamp>=0,stamp<=now,now-stamp<0.5,stamp-last>=0.25 else { return }
-        let valid = input.prefix(768).filter { length_squared($0).isFinite }
+        // Bounded exact de-duplication, preserving first-sample order. Points
+        // are already mapped into the same session space before this queue.
+        var seen = Set<SIMD3<Float>>()
+        seen.reserveCapacity(min(768,input.count))
+        let valid = input.prefix(768).filter { length_squared($0).isFinite && seen.insert($0).inserted }
         guard !valid.isEmpty else { return }
         last = stamp
+        if let prior = frames.last, prior.points == valid {
+            // Refresh the last observation, never keep another identical frame.
+            frames[frames.count-1] = Frame(time:stamp,points:prior.points)
+            return
+        }
         frames.append(Frame(time:stamp,points:valid))
         size += valid.count
     }

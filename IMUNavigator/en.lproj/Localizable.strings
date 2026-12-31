@@ -484,3 +484,15 @@
 "两路没有连续的共同时间段" = "No continuous time interval shared by both sources";
 "当前融合来源" = "Active source";
 "测量时间偏差" = "Measured time offset";
+"已保存沿途定位点" = "Waypoint saved for this route";
+"当前定位点已保存，沿途地图未能归档" = "Current checkpoint saved; could not retain the route waypoint";
+"请靠近已保存的沿途定位点" = "Move closer to the saved waypoint";
+"沿途定位点不可用" = "The saved waypoint is unavailable";
+"移除沿途定位点" = "Remove saved waypoint";
+"移除沿途定位点？" = "Remove the saved waypoint?";
+"从沿途定位点回溯" = "Retrace from saved waypoint";
+"等待可靠位置，回溯指引已暂停" = "Waiting for a reliable position. Return guidance paused.";
+"距起点直线 %.1f m" = "Direct to start: %.1f m";
+"沿路线剩余 %.1f m" = "Along route: %.1f m";
+"实时单帧 · 不定位" = "Live frame · No location";
+"自动保留一个沿途定位点" = "Automatically retain one waypoint per walk";

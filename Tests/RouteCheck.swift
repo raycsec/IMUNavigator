@@ -97,6 +97,13 @@ import simd
     }
 
     static func main() {
+        var distances = RouteRecovery()
+        distances.begin([.zero,Vector(0,3,0),Vector(4,3,0)])
+        distances.advance(to:Vector(4,3,0))
+        precondition(distances.distanceLeft == 7 && distances.destination == .zero)
+        precondition(length(distances.destination!-Vector(4,3,0)) == 5)
+        distances.advance(to:Vector(0,3,0)); distances.advance(to:.zero)
+        precondition(distances.destination == nil && distances.distanceLeft == 0)
         checkManualPath()
         checkEndpointLock()
         var route = RouteRecovery()
