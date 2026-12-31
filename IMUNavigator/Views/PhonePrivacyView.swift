@@ -10,7 +10,7 @@ import Photos
 import ActivityKit
 
 private enum PrivacyItem: String, CaseIterable, Identifiable {
-    case location, camera, activity, steps, bluetooth, photosAdd
+    case location, camera, activity, steps, altitude, bluetooth, photosAdd
     var id: Self { self }
     var titleKey: String {
         switch self {
@@ -18,6 +18,7 @@ private enum PrivacyItem: String, CaseIterable, Identifiable {
         case .camera: "相机与 AR 显示"
         case .activity: "运动与健身活动"
         case .steps: "计步数据"
+        case .altitude: "气压高度计"
         case .bluetooth: "附近蓝牙信标"
         case .photosAdd: "仅添加到照片"
         }
@@ -28,6 +29,7 @@ private enum PrivacyItem: String, CaseIterable, Identifiable {
         case .camera: "camera"
         case .activity: "figure.walk"
         case .steps: "shoeprints.fill"
+        case .altitude: "arrow.up.and.down"
         case .bluetooth: "antenna.radiowaves.left.and.right"
         case .photosAdd: "photo"
         }
@@ -39,6 +41,11 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
     let location = CLLocationManager()
     private let motion = CMMotionActivityManager()
     private let steps = CMPedometer()
+    private let altimeter = CMAltimeter()
+    private var globalCheck = UUID()
+    @Published private(set) var globalLocation: Bool?
+    @Published private(set) var radioKey = "蓝牙设备状态尚未检查"
+    @Published private(set) var backupKey = "系统未提供状态"
     private var central: CBCentralManager?
     private var bluetoothUnsupported = false
     private var observing: Task<Void,Never>?
@@ -85,12 +92,12 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
     private func bluetoothState() -> PhonePrivacyState {
         // Reading CBManager.authorization does not instantiate a scanning manager.
         if central?.state == .unsupported { bluetoothUnsupported = true }
-        if bluetoothUnsupported { return .unsupported }
+
         switch CBManager.authorization {
-        case .allowedAlways: return central?.state == .unsupported ? .unsupported : .allowed
+        case .allowedAlways: return .allowed
         case .denied: return .denied
         case .restricted: return .restricted
-        case .notDetermined: return central?.state == .unsupported ? .unsupported : .undecided
+        case .notDetermined: return bluetoothUnsupported ? .unsupported : .undecided
         @unknown default: return .unknown
         }
     }
@@ -105,11 +112,12 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
         }
     }
     func refresh() {
-        let loc = locationState()
+        let loc = PhonePrivacyState.location(locationState(),global:globalLocation)
         let next: [PrivacyItem:PhonePrivacyState] = [
             .location:loc, .camera:cameraState(),
             .activity:motionState(CMMotionActivityManager.authorizationStatus(),available:CMMotionActivityManager.isActivityAvailable()),
             .steps:motionState(CMPedometer.authorizationStatus(),available:CMPedometer.isStepCountingAvailable()),
+            .altitude:motionState(CMAltimeter.authorizationStatus(),available:CMAltimeter.isRelativeAltitudeAvailable()),
             .bluetooth:bluetoothState(), .photosAdd:photoState()
         ]
         if states != next { states = next }
@@ -120,16 +128,33 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
             @unknown default: precise = nil
             }
         } else { precise = nil }
+        backupKey = motionState(CMSensorRecorder.authorizationStatus(),available:CMSensorRecorder.isAccelerometerRecordingAvailable()).titleKey
         activitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
         if let pending, next[pending] != .undecided { closePending() }
         if loc == .undecided && attemptedAlways {
             UserDefaults.standard.removeObject(forKey:"privacy.fullTimeRequestAttempted"); attemptedAlways = false
         }
     }
+    func refreshOnActivation() {
+        refresh()
+        let ticket = UUID()
+        globalCheck = ticket
+        Task { [weak self] in
+            let available = await Task.detached(priority:.utility) { CLLocationManager.locationServicesEnabled() }.value
+            guard let self, self.globalCheck == ticket else { return }
+            self.globalLocation = available
+            self.refresh()
+        }
+    }
+    func checkRadio() {
+        guard pending == nil, CBManager.authorization == .allowedAlways else { return }
+        central = CBCentralManager(delegate:self,queue:.main,options:[CBCentralManagerOptionShowPowerAlertKey:false])
+    }
     func closePending() {
         observing?.cancel(); observing = nil
         if pending == .activity { motion.stopActivityUpdates() }
         if pending == .steps { steps.stopUpdates() }
+        if pending == .altitude { altimeter.stopRelativeAltitudeUpdates() }
         // The permissions page never scans, discovers or records a Bluetooth identifier.
         central = nil
         pending = nil
@@ -150,6 +175,10 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
             }
         case .steps:
             steps.startUpdates(from:Date()) { [weak self] _,_ in
+                Task { @MainActor in self?.refresh() }
+            }
+        case .altitude:
+            altimeter.startRelativeAltitudeUpdates(to:.main) { [weak self] _,_ in
                 Task { @MainActor in self?.refresh() }
             }
         case .bluetooth:
@@ -181,8 +210,20 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
     nonisolated func locationManagerDidChangeAuthorization(_ manager:CLLocationManager) {
         Task { @MainActor [weak self] in self?.refresh() }
     }
-    nonisolated func centralManagerDidUpdateState(_ central:CBCentralManager) {
-        Task { @MainActor [weak self] in self?.refresh() }
+    nonisolated func centralManagerDidUpdateState(_ sender:CBCentralManager) {
+        Task { @MainActor [weak self] in
+            guard let self,self.central === sender else { return }
+            switch sender.state {
+            case .poweredOn: self.radioKey = "上次检查：蓝牙已开启"
+            case .poweredOff: self.radioKey = "上次检查：蓝牙已关闭"
+            case .unsupported: self.bluetoothUnsupported = true; self.radioKey = "此设备不支持"
+            case .unauthorized: self.radioKey = "上次检查：蓝牙访问不可用"
+            case .resetting,.unknown: self.radioKey = "蓝牙设备状态尚未检查"
+            @unknown default: self.radioKey = "系统未提供状态"
+            }
+            self.refresh()
+            if self.pending == nil && sender.state != .unknown && sender.state != .resetting { self.central = nil }
+        }
     }
 }
 
@@ -203,6 +244,9 @@ struct PhonePrivacyView: View {
                 Text("仅在点选时请求。受限项目由系统或设备管理策略决定。此页不扫描信标、不保存运动样本，也不读取照片。")
             }
             Section("定位级别与精度") {
+                if store.globalLocation == false {
+                    Text("请先在系统的“隐私与安全性”中检查定位服务总开关。")
+                }
                 let status = store.states[.location] ?? .unknown
                 Label(L(status.locationGranted ? (store.precise == true ? "精确位置已开启" : store.precise == false ? "仅大致位置" : "系统未提供状态") : "未获位置权限，精度不可用"),systemImage:"scope")
                     .accessibilityIdentifier("privacy.location.precision")
@@ -216,16 +260,21 @@ struct PhonePrivacyView: View {
                 capability("实时活动与灵动岛",store.activitiesEnabled ? "系统允许实时活动" : "系统未允许实时活动","rectangle")
                 capability("视频画中画",AVPictureInPictureController.isPictureInPictureSupported() ? "系统支持，播放时仍需可用" : "此设备不支持","pip")
                 capability("深度场景能力",ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) ? "支持场景深度，仍需前台相机" : "此设备不支持","cube")
-                capability("后台记录",!background ? "应用内已关闭" : (store.states[.location]?.locationGranted == true ? "已请求，由系统调度" : "等待定位权限"),"clock")
+                capability("后台记录",!background ? "应用内已关闭" : (store.states[.location]?.locationGranted == true ? "已开启；开始记录后可尝试后台运行" : "等待定位权限"),"clock")
+                capability("蓝牙设备状态",store.radioKey,"antenna.radiowaves.left.and.right")
+                if store.states[.bluetooth] == .allowed {
+                    Button("检查蓝牙设备状态") { store.checkRadio() }.disabled(store.pending != nil)
+                }
+                capability("后台加速度备份",store.backupKey,"waveform.path")
                 capability("后台模型执行","按实际签名与系统运行机会，不能在此授权","bolt")
             } header: { Text("功能与系统能力") } footer: {
                 Text("本应用不请求普通通知。实时活动不是通知授权，画中画也不授予后台相机或持续运行时间。")
             }
             Button("打开系统设置") { settings() }.accessibilityIdentifier("privacy.openSettings")
         }.inspectorStyle().navigationTitle("权限与系统能力")
-        .onAppear { store.refresh() }
+        .onAppear { store.refreshOnActivation() }
         .onChange(of:scenePhase) { _,new in
-            if new == .active { store.refresh() } else if new == .background { store.closePending() }
+            if new == .active { store.refreshOnActivation() } else if new == .background { store.closePending() }
         }
         .onDisappear { store.closePending() }
     }

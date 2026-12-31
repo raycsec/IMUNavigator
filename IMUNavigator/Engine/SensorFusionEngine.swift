@@ -2,6 +2,7 @@ import Foundation
 import ARKit
 import CoreMotion
 import CoreLocation
+import CoreBluetooth
 import ActivityKit
 import simd
 import Combine
@@ -197,6 +198,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var lastGap = -Double.infinity
     var worldYaw: Double { bridge.cameraYaw }
     private let scene = SceneStore()
+    var lastPresentationSampleDate: Date? { lastFrameDate }
     var sceneSnapshot: CloudSnapshot? { scene.snapshot }
     var hasSceneDepth: Bool {
         cameraActive && ((depthCoverage != nil && ProcessInfo.processInfo.systemUptime-depthTime<0.9) || scene.recentDepth)
@@ -795,8 +797,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         acceptLocationFrom = Date()
         configureLocation()
         continuity.begin(token,allowed:s.enableBackgroundRecording)
-        if bleScanner == nil { bleScanner = BluetoothScanner() }
-        bleScanner?.startScanning()
+        configureBeaconObservation()
         configurePressure(s.recordBarometer)
         if CMMotionActivityManager.isActivityAvailable() {
             activity.startActivityUpdates(to:.main) { [weak self] state in
@@ -965,6 +966,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         barometer.stopRelativeAltitudeUpdates()
         pedometer.stopUpdates()
         bleScanner?.stopScanning()
+        bleScanner = nil
         stopLiveActivity()
         statusText = "Stopped"
         currentSpeed = 0
@@ -1116,8 +1118,23 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         releaseVisual()
     }
 
+    func configureBeaconObservation() {
+        let permission = CBManager.authorization
+        guard UserDefaults.standard.bool(forKey:"recordNearbyBeacons"),isRecording,awake,!backgroundMode,
+              permission == .allowedAlways || permission == .notDetermined else {
+            bleScanner?.stopScanning()
+            bleScanner = nil
+            return
+        }
+        if bleScanner == nil {
+            bleScanner = BluetoothScanner()
+            bleScanner?.startScanning()
+        }
+    }
+
     @objc private func background() {
         guard isRecording, !backgroundMode else { return }
+        bleScanner?.stopScanning(); bleScanner = nil
         setModelContext(.inactive)
         if cameraActive { suspendCamera() }
         drainMotion()
@@ -1144,6 +1161,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         drainMotion()
         let wasBackground = backgroundMode
         backgroundMode = false
+        configureBeaconObservation()
         publish([.stage,.signal,.readings])
         recordTransition("foreground")
         if (usingReturnCamera || AppSettings.shared.coreNavMode == .fusion) && ARWorldTrackingConfiguration.isSupported {

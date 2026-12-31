@@ -13,7 +13,7 @@ struct TripOverviewHost: View {
     private struct OverviewFrame {
         let path:[Vector]
         let memory:CloudSnapshot?
-        let stamp:Date
+        let stamp:Date?
         let recording:Bool
         let riding:Bool
     }
@@ -55,7 +55,7 @@ struct TripOverviewHost: View {
                 while !Task.isCancelled {
                     let riding = engine.transit || engine.motionStateStr == "Transit"
                     frame = OverviewFrame(path:engine.trace,memory:riding || !withCloud ? nil : engine.sceneSnapshot,
-                                          stamp:.now,recording:engine.isRecording,riding:riding)
+                                          stamp:engine.lastPresentationSampleDate,recording:engine.isRecording,riding:riding)
                     do { try await Task.sleep(for:.seconds(1)) } catch { return }
                 }
             }
@@ -63,10 +63,11 @@ struct TripOverviewHost: View {
         }
     }
     private func summary(_ frame:OverviewFrame) -> String {
-        let foreground = phase == .active && frame.recording
+        let age = frame.stamp.map { Date().timeIntervalSince($0) }
+        let foreground = phase == .active && frame.recording && (age.map { (0.0..<18.0).contains($0) } ?? false)
         let status = foreground ? L("应用内记录") : L("最近快照")
         let cloud = !withCloud ? L("仅路线") : frame.riding ? L("无车内配准点云") :
             frame.memory.map { LF("已记录 %lld 点",Int64($0.points.count)) } ?? L("暂无已记录点云")
-        return status+" · "+frame.stamp.formatted(date:.omitted,time:.standard)+" · "+cloud
+        return status+" · "+(frame.stamp?.formatted(date:.omitted,time:.standard) ?? L("观测时间未知"))+" · "+cloud
     }
 }

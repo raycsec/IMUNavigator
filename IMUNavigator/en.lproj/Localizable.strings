@@ -600,3 +600,15 @@
 "无法读取这个记录点" = "Unable to read this recorded sample.";
 "未找到已存场景，当前位置和方向不可用" = "Saved scene not found. Current location and direction unavailable.";
 "当前定位点已保存；三处沿途场景已满" = "Current checkpoint saved. The three route slots are full.";
+"设备定位服务已关闭或不可用" = "Device location services off or unavailable";
+"气压高度计" = "Barometric altimeter";
+"蓝牙设备状态尚未检查" = "Bluetooth hardware not checked";
+"上次检查：蓝牙已开启" = "Last check: Bluetooth on";
+"上次检查：蓝牙已关闭" = "Last check: Bluetooth off";
+"上次检查：蓝牙访问不可用" = "Last check: Bluetooth access unavailable";
+"请先在系统的“隐私与安全性”中检查定位服务总开关。" = "Check the device-wide Location Services switch in Privacy & Security in Settings.";
+"已开启；开始记录后可尝试后台运行" = "Enabled; background execution may be requested once recording starts";
+"蓝牙设备状态" = "Bluetooth hardware status";
+"检查蓝牙设备状态" = "Check Bluetooth hardware";
+"前台记录附近蓝牙信标" = "Record nearby Bluetooth beacons in foreground";
+"观测时间未知" = "Observation time unavailable";

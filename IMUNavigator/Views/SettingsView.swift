@@ -369,6 +369,7 @@ private struct RecordingSettings: View {
     @AppStorage("recordGNSS") private var gnss = true
     @AppStorage("recordBarometer") private var pressure = true
     @AppStorage("recordAcceleration") private var motion = true
+    @AppStorage("recordNearbyBeacons") private var beacons = false
 
     var body: some View {
         Form {
@@ -398,6 +399,8 @@ private struct RecordingSettings: View {
                 }.listRowBackground(Color.rayCard)
             }
             Section("传感器记录") {
+                Toggle(isOn:$beacons) { Label("前台记录附近蓝牙信标",systemImage:"antenna.radiowaves.left.and.right") }
+                    .onChange(of:beacons) { _,_ in engine.configureBeaconObservation() }
                 Toggle(isOn:Binding(get:{ gnss },set:{ gnss = $0; engine.changeSensors() })) {
                     Label("GNSS 辅助与记录",systemImage:"location")
                 }
