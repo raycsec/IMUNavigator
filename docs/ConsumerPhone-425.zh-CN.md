@@ -34,3 +34,10 @@ The full window and the on-trip compact display history share one view. The rend
 ## 自动回溯显示 / Recorded checkpoint readout
 
 已有终点或单个途中场景可直接进入自动回溯；多处候选仍需选择实际对应的保存场景，不推测当前位置。当原匹配逻辑提供可信、同一行程的结果时，若地图带原始 sample ID，按存档 ID 显示该途中定位点的真实 1 起算编号。旧地图没有编号就不显示编号。低置信或过期显示“未找到”，不因为能找到文件而吸附到路径。距离/方向来自既有已经接受的结果，不宣称新增了无卫星条件下的位置识别能力。可停止当前回溯并在历史里手动选点。
+
+
+### 实际验收记录（2027-01-01，UTC+8）
+
+- [前一候选 43dfc42](https://github.com/raycsec/IMUNavigator/actions/runs/52998078035)：Apple iPhoneOS Release、真实 CoreMedia 帧像素测试、统一 3D 场景呈现、途中样本编号/归档、模型与系统模拟器门通过。iPhone 17 Pro / iOS 26.2 (x86_64) 的 12 项界面测试中 11 通过；唯一失败为旧的滑块压力交互。新 PiP 界面实际渲染了路线并诚实报告该模拟器不支持系统 PiP，不能证明物理 iPhone 跨 App 启动。
+- 同一 Intel 宿主：24 对 × 13 窗口的实际模型输出最大差 0。这不是 A19/ANE 或实机精度证据。合成 131,072 点场景，近景显示 5,476 点、远景 144 点、离屏 0，近只访问 16,384 个；80 个视口 CPU 准备 70.46 ms，选中位置 87,616 B（源数据 2,097,152 B），非 GPU 帧时间。
+- [当前候选 ff1216f](https://github.com/raycsec/IMUNavigator/commit/ff1216f558ef024d90f18c965161d6ce26b07acf)：用真正的 UIKit 滑块保护触摸期间的草稿并在结束时提交；关闭视频面板时不订阅高频界面更新。相同 12 项门均保留。[正式 CI 两次执行](https://github.com/raycsec/IMUNavigator/actions/runs/53007097240) 均收到 GitHub 的托管 runner 失联注释，未完成本次最终交互及封包验证。无 425 正式产物，不把前一候选的测试转算为本次通过。

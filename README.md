@@ -10,6 +10,8 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 ## 4.2.5（425）· 系统行程画中画与场景显示
 
+**源码候选，尚未发布 425 IPA。** 同一候选的两次 [Apple CI 执行](https://github.com/raycsec/IMUNavigator/actions/runs/53007097240) 均因托管 runner 失联中断，未生成可验证的发行包。当前下载请用下方 424 预发布。 **Source candidate only; 425 has not been packaged or released.**
+
 [本轮使用说明与系统边界 / System PiP guide](docs/ConsumerPhone-425.zh-CN.md) · [全部预发布 / Versioned pre-releases](https://github.com/raycsec/IMUNavigator/releases)
 
 可从设置或导航菜单主动打开 **播放器式系统画中画**，与应用内概览和历史回放区分。只用已经取得的个人路线及场景点，点击关闭后释放媒体资源；系统暂停相机时显示暂停，不伪装后台采集。单一三维视图面向实际视口简化显示；未签安装包不新增摄像头或后台推理权限。
