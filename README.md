@@ -4,6 +4,14 @@
 
 ## 当前测试预发布 / Current prerelease
 
+[**IMUNavigator 4.2.5（425）Beta 1**](https://github.com/raycsec/IMUNavigator/releases/tag/v4.2.5-b425-beta.1)：[普通未签名 IPA](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/IMUNavigator_Unsigned.ipa) · [Feather STORE 未签名 IPA](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/IMUNavigator_Feather_STORE.ipa) · [SHA-256](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/SHA256SUMS.txt)。
+
+425 的[发行标签源码](https://github.com/raycsec/IMUNavigator/tree/v4.2.5-b425-beta.1)与[独立开发分支及验收记录](https://github.com/raycsec/IMUNavigator/blob/work/consumer-phone-425/docs/ConsumerPhone-425.zh-CN.md)不代表本页的 `main` 源码。两包仅压缩方式不同，需自行合法签名。9 项验收通过，含 12/12 项 iOS 模拟器界面测试（零跳过）；未验证真机安装、跨 App 画中画、后台采集及 ANE 性能。
+
+Build 425 is a prerelease from a separate development branch, not a mainline build. Both IPAs are unsigned. The simulator tests passed; physical-device behavior remains unverified.
+
+## 上一测试预发布 / Previous prerelease
+
 **IMUNavigator 4.2.4（424）Beta 1**：[未签名 IPA 下载与 SHA-256 / Downloads](https://github.com/raycsec/IMUNavigator/releases/tag/v4.2.4-b424-beta.1) · [424 工程源码](https://github.com/raycsec/IMUNavigator/tree/1862d30d0948b63f883b7a60e892bacf37cd3254) · [424 README 与测试范围](https://github.com/raycsec/IMUNavigator/blob/work/consumer-phone-424/README.md)。
 
 普通版与适合 Feather 导入的 STORE 版内容相同，均须自行合法签名。iOS 模拟器 UI 测试通过 11/11，未进行真机安装、后台功耗或定位精度验收。此预发布不替代下方主线版本说明。后续经主线验证门发布的未签名 IPA 默认标为预发布，不更新 Latest。
