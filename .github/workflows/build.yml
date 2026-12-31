@@ -124,6 +124,8 @@ jobs:
           if-no-files-found: error
           path: ${{ runner.temp }}/phone-model-ab.json
       - name: Simulator
+        id: simulator
+        if: ${{ !cancelled() && steps.device.outcome == 'success' }}
         timeout-minutes: 18
         run: |
           id="$SIMULATOR_ID"
@@ -223,6 +225,7 @@ jobs:
             activity-en.png
       - name: Live mode switch and slider under sensor load
         id: ui
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         timeout-minutes: 22
         run: bash Tools/ui_test.sh "$SIMULATOR_ID"
       - uses: actions/upload-artifact@v4
