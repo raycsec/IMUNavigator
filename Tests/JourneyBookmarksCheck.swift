@@ -59,16 +59,23 @@ import Foundation
         precondition(retained == body)
         try JourneyBookmarks.remove(linkID,in:folder)
         precondition(!JourneyBookmarks.contains(linkID,in:folder))
-        // Alias the parent exactly as /var can resolve to /private/var on Apple.
-        let alias = root.appendingPathComponent("waypoint-alias")
-        try fm.createSymbolicLink(at:alias,withDestinationURL:folder)
+        // Alias the parent, not the app-controlled archive directory itself,
+        // exactly as /var resolves to /private/var on Apple.
+        let aliasRoot = root.appendingPathComponent("root-alias")
+        try fm.createSymbolicLink(at:aliasRoot,withDestinationURL:root)
+        let aliasedFolder = aliasRoot.appendingPathComponent("waypoints",isDirectory:true)
         try body.write(to:active,options:.atomic)
         let aliasID = UUID()
-        try JourneyBookmarks.retain(active,id:aliasID,in:alias,maxBytes:4096,maxCount:1)
+        try JourneyBookmarks.retain(active,id:aliasID,in:aliasedFolder,maxBytes:4096,maxCount:1)
         let aliasContents = try Data(contentsOf:JourneyBookmarks.url(aliasID,in:folder))
         precondition(aliasContents == body)
-        try JourneyBookmarks.remove(aliasID,in:alias)
-        try JourneyBookmarks.remove(aliasID,in:alias)
+        try JourneyBookmarks.remove(aliasID,in:aliasedFolder)
+        try JourneyBookmarks.remove(aliasID,in:aliasedFolder)
+        let unsafeLeaf = root.appendingPathComponent("archive-link")
+        try fm.createSymbolicLink(at:unsafeLeaf,withDestinationURL:folder)
+        do { try JourneyBookmarks.retain(active,id:aliasID,in:unsafeLeaf); preconditionFailure("followed archive symlink") }
+        catch let error as CocoaError { precondition(error.code == .fileWriteNoPermission) }
+        precondition(!JourneyBookmarks.contains(aliasID,in:folder))
         print("PASS journey archive: hard-link identity, old data after atomic replacement, capacity, rollback, pruning and deletion")
     }
 }

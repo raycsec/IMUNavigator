@@ -49,6 +49,11 @@ enum JourneyBookmarks {
             throw CocoaError(.fileWriteOutOfSpace)
         }
         let fm = FileManager.default
+        // A canonical container may have an alias higher in its path (e.g.
+        // /var on macOS), but do not follow a replaced/symlinked archive leaf.
+        if (try? directory.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) == true {
+            throw CocoaError(.fileWriteNoPermission)
+        }
         try fm.createDirectory(at:directory,withIntermediateDirectories:true)
         let staged = directory.appendingPathComponent(".incoming-" + UUID().uuidString)
         defer { try? fm.removeItem(at:staged) }

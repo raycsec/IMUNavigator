@@ -1346,7 +1346,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             ground = sample
             if before != phoneSpeed.reading(at:now) { publish(.readings) }
         }
-        guard fix.horizontalAccuracy >= 0, fix.horizontalAccuracy < 50,
+        guard (0.0..<50.0).contains(fix.horizontalAccuracy),
               fix.timestamp > (currentGNSS?.timestamp ?? .distantPast) else { return }
         satellite = SatelliteFix(time:stamp,latitude:fix.coordinate.latitude,
                                  longitude:fix.coordinate.longitude,accuracy:fix.horizontalAccuracy)

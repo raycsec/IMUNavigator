@@ -264,7 +264,7 @@ struct SessionDetailView: View {
         self.onDeleted = onDeleted
     }
 
-    var body: some View {
+    private var content: some View {
         Group {
             if isLoading { ProgressView("正在加载…") }
             else if exportOnly {
@@ -281,6 +281,10 @@ struct SessionDetailView: View {
                 ContentUnavailableView("无法读取轨迹",systemImage:"exclamationmark.triangle")
             }
         }
+    }
+
+    private var headerContent: some View {
+        content
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(InspectorBackground()).tint(Color.rayAccent)
         .navigationTitle(ArchiveFile.title(currentURL) ?? session?.metadata.startTime.formatted(date:.numeric,time:.shortened) ?? L("轨迹详情"))
@@ -294,6 +298,10 @@ struct SessionDetailView: View {
             requested = true
             loadSessionDataAsync()
         }
+    }
+
+    private var editPrompts: some View {
+        headerContent
         .alert("重命名轨迹",isPresented:$showRenameAlert) {
             TextField("新名称",text:$newName)
             Button("取消",role:.cancel) {}
@@ -315,6 +323,10 @@ struct SessionDetailView: View {
         .alert("操作失败",isPresented:Binding(get:{ !failure.isEmpty },set:{ if !$0 { failure = "" } })) {
             Button("知道了",role:.cancel) {}
         } message: { Text(failure) }
+    }
+
+    private var returnPrompts: some View {
+        editPrompts
         .alert("手动对齐终点",isPresented:$confirmAlignment) {
             Button("取消",role:.cancel) {}
             Button("已对准，开始") { retrace(manual:true) }
@@ -333,6 +345,10 @@ struct SessionDetailView: View {
                 mapStored = Relocalization.hasEndpoint(id)
             }
         }
+    }
+
+    var body: some View {
+        returnPrompts
         .sheet(item:$selectedPoint) { point in
             HistoryPointInspector(point:point).presentationDetents([.medium,.large])
                 .presentationDragIndicator(.visible)
