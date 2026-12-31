@@ -40,6 +40,10 @@ jobs:
           python3 Tools/check_locales.py
           swiftc -O IMUNavigator/Engine/PhonePrivacyPolicy.swift Tests/PhonePrivacyCheck.swift -o /tmp/phone-privacy
           /tmp/phone-privacy
+          swiftc -O IMUNavigator/Views/TripReplayPlan.swift Tests/TripReplayPlanCheck.swift -o /tmp/phone-trip-plan
+          /tmp/phone-trip-plan
+          swiftc -O IMUNavigator/Views/TripReplayPlan.swift IMUNavigator/Views/TripMovieWriter.swift Tests/TripMovieAppleCheck.swift -o /tmp/phone-trip-movie
+          /tmp/phone-trip-movie
           python3 -B Tests/store_ipa_check.py
           python3 -B Tests/phone_diagnostic_summary_check.py
           python3 -B Tools/audit_phone_inference_signing.py --self-test
