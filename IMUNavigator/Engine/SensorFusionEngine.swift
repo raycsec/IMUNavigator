@@ -351,7 +351,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func saveCheckpoint() { saveLocation(finish:false) }
     func saveEndpointAndStop() { saveLocation(finish:true) }
 
-    private var hasJourneyWaypoint = false
+    private var journeyCaptureCount = 0
+    private var lastWaypointDistance = 0.0
+    private var historyGoal: PersonalRouteGoal?
+    var selectedGoalPositionFresh: Bool {
+        cameraActive && confidence == "Normal" && nav.usedVisual && !positionUnreliable && !interruptedSamples &&
+            !localization.searching && abs(ProcessInfo.processInfo.systemUptime-nav.visualTime)<0.30
+    }
+    var selectedGoalHeading: Double? { selectedGoalPositionFresh ? headingFilter.degrees : nil }
     private var waypointAttempt = -Double.infinity
     private var closingAt: Date?
     func finishTrip() {
@@ -375,16 +382,21 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         guard cameraActive,bridge.ready,nav.usedVisual,confidence=="Normal",!nav.isRiding,!transit,rotationSpeed<1.6,
               abs(ProcessInfo.processInfo.systemUptime-nav.visualTime)<0.12 else {
-            if automatic { stopRecording(); return }
+            if automatic { if finish { stopRecording() }; return }
             localization.message = "请等待视觉追踪正常"
             return
         }
         let token = epoch
         let path = RouteRecovery.bounded(route,end:nav.position)
+        let occupied = finish ? [] : Relocalization.waypointSlots(token)
+        // A full trip set is never overwritten silently. A further manual
+        // save still updates the global checkpoint and explains the limit.
+        let slot = JourneyBookmarks.slots.first(where:{ !occupied.contains($0) })
+        if waypointOnly && slot == nil { return }
         if finish { closingAt = Date() }
         localization.save(arSession,epoch:epoch,position:nav.position,distance:nav.distance,path:path,
                           reference:AppSettings.shared.recordGNSS ? geoReference : nil,frameYaw:bridge.cameraYaw,
-                          saveEndpoint:finish,automatic:automatic,waypointOnly:waypointOnly,failure:{ [weak self] in
+                          saveEndpoint:finish,automatic:automatic,waypointOnly:waypointOnly,archiveSlot:slot,routeSampleID:lastPoint?.id,failure:{ [weak self] in
             guard finish,let self,self.epoch==token,self.isRecording else { return }
             if !automatic {
                 self.closingAt = nil
@@ -396,14 +408,19 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }) { [weak self] in
             guard let self,self.epoch==token else { return }
             if finish { self.stopRecording() }
-            else { self.hasJourneyWaypoint = Relocalization.hasWaypoint(token) }
+            else if let slot,Relocalization.hasWaypoint(token,slot:slot) {
+                self.journeyCaptureCount += 1; self.lastWaypointDistance = self.nav.distance
+            }
         }
     }
 
-    func startReturnFromCheckpoint(historyID: UUID? = nil, waypoint: Bool = false) {
+    func startReturnFromCheckpoint(historyID: UUID? = nil, waypoint: Bool = false, slot:Int = 0, goal:PersonalRouteGoal? = nil) {
         guard !isRecording else { return }
+        if let goal, historyID != goal.archive || !goal.samples.indices.contains(goal.index) {
+            archiveError = L("记录点与地图不符"); return
+        }
         if let historyID {
-            guard waypoint ? Relocalization.hasWaypoint(historyID) : Relocalization.hasEndpoint(historyID) else {
+            guard waypoint ? Relocalization.hasWaypoint(historyID,slot:slot) : Relocalization.hasEndpoint(historyID) else {
                 archiveError = L(waypoint ? "沿途定位点不可用" : "未识别终点"); return
             }
         } else if !localization.endpointAvailable && !localization.available { return }
@@ -416,7 +433,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             archiveError = L("请允许访问相机")
             return
         }
-        startRecording(returning:true,historyID:historyID,waypoint:waypoint)
+        startRecording(returning:true,historyID:historyID,waypoint:waypoint,slot:slot,goal:goal)
     }
 
     func startManualReturn(_ path: [Vector]) {
@@ -612,6 +629,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                     if ProcessInfo.processInfo.arguments.contains("--linked-waypoint") {
                         let directory = URL.applicationSupportDirectory.appendingPathComponent("JourneyWaypoints",isDirectory:true)
                         try! JourneyBookmarks.retain(fixture,id:example.id,in:directory)
+                        if ProcessInfo.processInfo.arguments.contains("--linked-pair") {
+                            try! JourneyBookmarks.retain(fixture,id:example.id,in:directory,slot:1)
+                        }
                     }
                 }
                 try! JSONEncoder().encode(example).write(to:url,options:.atomic)
@@ -664,7 +684,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
     }
 
-    func startRecording(returning: Bool = false, historyID: UUID? = nil, waypoint: Bool = false, manualPath: [Vector]? = nil) {
+    func startRecording(returning: Bool = false, historyID: UUID? = nil, waypoint: Bool = false, slot:Int = 0, goal:PersonalRouteGoal? = nil, manualPath: [Vector]? = nil) {
         guard !isRecording, motion.isDeviceMotionAvailable else { return }
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
@@ -688,7 +708,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         epoch = UUID()
         let token = epoch
         started = ProcessInfo.processInfo.systemUptime
-        hasJourneyWaypoint = false
+        journeyCaptureCount = 0
+        lastWaypointDistance = 0
+        historyGoal = goal
         waypointAttempt = started
         Diagnostics.shared.begin(token)
         Diagnostics.shared.event("record.start",["build":Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "422","mode":s.coreNavMode.rawValue,"background":String(s.enableBackgroundRecording),"storage":s.storageFormat.rawValue,"model":UserDefaults.standard.string(forKey:"modelBackend") ?? "ane","hz_request":"200","zupt_g":String(s.zuptThreshold),"zupt_rad_s":String(s.zuptGyroThreshold)],sync:true)
@@ -745,7 +767,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         recoveredName = nil
         prefixPath = []
         referenceCount = 0
-        localization.beginTrip(endpoint:returning && (historyID != nil || localization.endpointAvailable),historyID:historyID,waypoint:waypoint)
+        localization.beginTrip(endpoint:returning && (historyID != nil || localization.endpointAvailable),historyID:historyID,waypoint:waypoint,slot:slot)
+        localization.desiredGoal=goal
         renderPoints = []
         renderBounds = RenderBounds()
         chartPoints = []
@@ -901,6 +924,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         closingAt = nil
         scene.reset()
         recordTransition("record.stop")
+        historyGoal = nil
+        localization.desiredGoal=nil
         localization.backtrack([])
         returnRequested = false
         pendingManualPath = nil
@@ -1149,6 +1174,16 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func mapUnavailable() {
+        if historyGoal != nil {
+            retryRequired=true;returnRequested=true
+            if localization.message != "记录与地图不连续，当前位置和方向不可用" {
+                localization.message="未找到已存场景，当前位置和方向不可用"
+            }
+            // Keep the explicit selection awaiting a real match. Never silently
+            // switch its destination UI to coordinates from a fresh local track.
+            publish([.stage,.readings,.signal]);updateLiveActivity()
+            return
+        }
         retryRequired = false
         returnRequested = false
         localization.message = "地图不可用，保留当前轨迹"
@@ -1285,6 +1320,16 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                     return
                 }
             }
+            var returnPath = checkpoint.path
+            let explicit = returnRequested && historyGoal != nil
+            if explicit {
+                guard let leg=localization.selectedReturnPath else {
+                    retryRequired = true
+                    localization.message = "已识别地图，但到目的地的记录不连续；方向不可用"
+                    return
+                }
+                returnPath = RouteRecovery.bounded(leg,end:checkpoint.origin)
+            }
             closeStepInterval()
             let delta = bridge.pinMatchedMap(savedYaw:checkpoint.frameYaw ?? 0)
             headingFilter = HeadingTracker()
@@ -1293,8 +1338,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 recoveredName = checkpoint.name
                 let shift = point-FrameContinuity.rotate(nav.position,by:delta)
                 let rebase = RouteRebase(lastID:pointCounter-1,shift:shift,yaw:delta)
-                prefixPath = checkpoint.path + recordedTrace.map(rebase.apply)
-                referenceCount = returnRequested ? checkpoint.path.count : 0
+                prefixPath = returnPath + recordedTrace.map(rebase.apply)
+                referenceCount = returnRequested ? returnPath.count : 0
                 if !returnRequested { writer?.prefixPath = checkpoint.path }
                 writer?.rebase = rebase
                 localization.rebase(rebase.apply)
@@ -1312,7 +1357,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             modelFusion.reset(calibration:true)
             if returnRequested {
                 returnRequested = false
-                localization.backtrack(checkpoint.path)
+                localization.backtrack(returnPath,selected:explicit)
+                historyGoal = nil
+                localization.desiredGoal=nil
                 localization.advance(point)
             }
             pressure = PressureAid()
@@ -1356,11 +1403,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
             localization.scan(frame,seconds:scene.window.slam)
             // Opt-in, sparse, local-only. A single valid interior checkpoint
-            // per walk, physically distinct from the eventual endpoint. A
+            // is captured per interval, never exceeding the per-route slots. A
             // manual save can replace it. No capture during transit/return.
-            if !hot && !limited && !hasJourneyWaypoint && !localization.returning &&
+            if !hot && !limited && journeyCaptureCount < JourneyBookmarks.slots.count && !localization.returning &&
                 !usingReturnCamera && !manualReturn && !localization.busy && writer != nil &&
-                nav.distance>=20 && frame.timestamp-waypointAttempt>=30 {
+                nav.distance-lastWaypointDistance >= (journeyCaptureCount == 0 ? 20 : 60) && frame.timestamp-waypointAttempt>=30 {
                 waypointAttempt = frame.timestamp
                 if UserDefaults.standard.bool(forKey:"retainJourneyWaypoints") {
                     saveLocation(finish:false,automatic:true,waypointOnly:true)
@@ -1690,7 +1737,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         debugState.walkingConfidence = walkingAlignment.confidence
         debugState.vehicleUncertainty = nav.vehicleUncertainty
         updateModelInfo(applied:nav.usedLearned)
-        if !riding && !returnRequested && !localization.searching {
+        if !riding && !returnRequested && !localization.searching && (!localization.pointGoal || selectedGoalPositionFresh) {
             localization.advance(nav.position)
             if !localization.returning && pendingManualPath == nil { manualReturn = false }
         }
@@ -1772,8 +1819,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let ready = phase != .starting && phase != .interrupted && phase != .searching && phase != .uncertain
         let local = ready ? (nav.isRiding || transit ? nav.vehicleCourse : headingFilter.degrees) : nil
         let heading = local.map { NavigationReadout.normalized($0+(geoReference?.sessionYaw ?? 0)*180 / .pi) }
-        let delta = ready && !nav.isRiding && !transit ? localization.target.map { $0-nav.position } : nil
-        let leg = NavigationReadout.Leg(delta:delta,localHeading:local)
+        let delta = ready && !nav.isRiding && !transit && (!localization.pointGoal || selectedGoalPositionFresh) ? localization.target.map { $0-nav.position } : nil
+        let leg = localization.pointGoal && (!selectedGoalPositionFresh || selectedGoalHeading == nil) ? nil : NavigationReadout.Leg(delta:delta,localHeading:local)
         let engine = activeEngine == "Pure_IMU" ? "INS" : activeEngine
         let reading = displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
         return NavigationReadout(phase:phase,started:activityStart,background:backgroundMode,distance:nav.distance,

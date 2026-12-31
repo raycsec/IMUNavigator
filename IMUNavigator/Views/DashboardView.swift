@@ -298,7 +298,7 @@ private struct RouteMenu: View {
                 Toggle(isOn:$tripOverview) { Label("行程小窗",systemImage:"rectangle.inset.filled") }
                     .accessibilityIdentifier("trip.overview.enable")
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
-                Toggle(isOn:$retainWaypoints) { Label("自动保留一个沿途定位点",systemImage:"mappin.and.ellipse") }
+                Toggle(isOn:$retainWaypoints) { Label("自动保留沿途定位点（最多三处）",systemImage:"mappin.and.ellipse") }
                 Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
             }
             if recording || map.endpointAvailable {
@@ -580,20 +580,21 @@ private struct RouteGuidance: View {
                 if map.searching { ProgressView() }
                 else { Button("重扫") { engine.findCheckpoint() }.raySecondary() }
             }.font(.subheadline).padding(.horizontal,10)
-        } else if map.returning && (engine.positionUnreliable || engine.interruptedSamples) {
+        } else if map.returning && (engine.positionUnreliable || engine.interruptedSamples || (map.pointGoal && !engine.selectedGoalPositionFresh)) {
             Label("等待可靠位置，回溯指引已暂停",systemImage:"location.slash")
                 .font(.caption).foregroundStyle(Color.rayWarm)
         } else if let target = map.target,let p = engine.currentPoint {
             let d = target-Vector(p.x,p.y,p.z)
-            let leg = NavigationReadout.Leg(delta:d,localHeading:p.heading)
+            let heading = map.pointGoal ? engine.selectedGoalHeading : p.heading
+            let leg = NavigationReadout.Leg(delta:d,localHeading:heading)
             HStack(spacing:10) {
                 if let turn = leg?.turn {
                     Image(systemName:"location.north.fill").rotationEffect(.degrees(turn))
-                } else { Image(systemName:"arrow.up.and.down") }
+                } else { Image(systemName:map.pointGoal && heading == nil ? "location.slash" : "arrow.up.and.down") }
                 VStack(alignment:.leading,spacing:3) {
-                    Text(leg?.instruction ?? L("回溯"))
+                    Text(map.pointGoal && heading == nil ? L("方向不可用") : map.pointGoal ? LF("下一段：%@",leg?.instruction ?? L("方向不可用")) : leg?.instruction ?? L("回溯"))
                     if let end = map.destination {
-                        Text((engine.manualReturn ? "≈" : "")+LF("距起点直线 %.1f m",simd_distance(end,Vector(p.x,p.y,p.z))))
+                        Text((engine.manualReturn ? "≈" : "")+LF(map.pointGoal ? "距目的地直线 %.1f m" : "距起点直线 %.1f m",simd_distance(end,Vector(p.x,p.y,p.z))))
                             .font(.caption).accessibilityIdentifier("navigation.directDistance")
                     }
                     Text((engine.manualReturn ? "≈" : "")+LF("沿路线剩余 %.1f m",map.distanceLeft)).font(.caption).foregroundStyle(.secondary)
@@ -604,8 +605,8 @@ private struct RouteGuidance: View {
             }.font(.subheadline.weight(.medium)).monospacedDigit().padding(14)
                 .rayPanel(20)
                 .accessibilityElement(children:.contain)
-        } else if map.message == "已回到起点" && engine.isRecording {
-            Label("已回到起点",systemImage:"flag.fill").foregroundStyle(Color.rayAccent)
+        } else if (map.message == "已回到起点" || map.message == "已到所选记录点") && engine.isRecording {
+            Label(L(map.message),systemImage:"flag.fill").foregroundStyle(Color.rayAccent)
         } else if engine.cameraActive && (display == .camera || map.busy || map.message != "环视周围环境，建立定位点") {
             VStack(spacing:7) {
                 HStack {

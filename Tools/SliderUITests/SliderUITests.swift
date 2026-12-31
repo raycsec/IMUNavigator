@@ -213,6 +213,40 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
+    func testHistoryDestinationNoFixAndPerMapRemoval() {
+        continueAfterFailure=false
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments=["--preview-archive","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let pick=app.buttons["history.goal.pick"]
+        XCTAssertTrue(pick.waitForExistence(timeout:20),app.debugDescription)
+        pick.tap()
+        app.buttons["history.goal.next"].tap()
+        let keep=app.buttons["history.goal.set"]
+        XCTAssertTrue(NSPredicate(format:"enabled == true").evaluate(with:keep) ||
+            XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == true"),object:keep)],timeout:5) == .completed)
+        keep.tap()
+        XCTAssertTrue(pick.waitForExistence(timeout:8)); XCTAssertTrue(pick.label.contains("#2"),pick.label)
+        app.buttons["history.retrace"].tap()
+        let dialog=app.alerts.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout:6),app.debugDescription)
+        XCTAssertTrue(dialog.staticTexts["No location match. Guidance to this destination cannot start."].exists)
+        XCTAssertFalse(dialog.buttons["Aligned, Start"].exists)
+        app.terminate()
+        app.launchArguments += ["--linked-history","--linked-waypoint","--linked-pair"]
+        app.launch()
+        XCTAssertTrue(app.buttons["history.retrace.waypoints"].waitForExistence(timeout:18),app.debugDescription)
+        app.buttons["history.manage"].tap()
+        app.buttons["Remove waypoint 2"].tap()
+        app.buttons["Delete"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["history.retrace.waypoint"].waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertTrue(app.buttons["history.retrace"].exists)
+        let evidence=XCTAttachment(screenshot:app.screenshot())
+        evidence.name="Personal record · endpoint and first waypoint retained"; evidence.lifetime = .keepAlways; add(evidence)
+    }
+
+    @MainActor
     func testMemoryAndStatistics() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")

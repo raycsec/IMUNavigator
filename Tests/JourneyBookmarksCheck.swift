@@ -13,6 +13,25 @@ import Foundation
         precondition(view(.nan) == .hidden && view(-0.02) == .hidden && view(0.31) == .hidden)
         precondition(view(0.01,false,false,true) == .hidden && view(0.01,true,false,false,false,false) == .hidden)
         print("PASS depth presentation: stale/future/unavailable rejected; motion-limited/passenger single frame only")
+        let routeID=UUID()
+        let samples=PersonalRouteSamples((0..<20).map { .init(id:$0*3,point:SIMD3(Double($0),0,0),gapBefore:$0==10) })
+        let goal=PersonalRouteGoal(archive:routeID,samples:samples,index:4)
+        let p=SIMD3<Double>(7,0,0)
+        precondition(goal.candidatePath(epoch:routeID,recordedID:21,endpoint:false,origin:p) ==
+            [SIMD3(4,0,0),SIMD3(5,0,0),SIMD3(6,0,0),p])
+        precondition(goal.candidatePath(epoch:routeID,recordedID:nil,endpoint:false,origin:p)==nil)
+        precondition(goal.candidatePath(epoch:UUID(),recordedID:21,endpoint:true,origin:p)==nil)
+        precondition(goal.candidatePath(epoch:routeID,recordedID:54,endpoint:true,origin:SIMD3(18,0,0))==nil)
+        let priorFrame=PersonalRouteGoal(archive:routeID,samples:samples,index:4,rebaseThrough:23)
+        precondition(priorFrame.candidatePath(epoch:routeID,recordedID:21,endpoint:false,origin:p) == nil)
+        let many=PersonalRouteSamples((0..<12_000).map { .init(id:$0,point:SIMD3(Double($0),0,0),gapBefore:false) })
+        let deep=PersonalRouteGoal(archive:routeID,samples:many,index:13).candidatePath(epoch:routeID,recordedID:11_999,
+            endpoint:true,origin:SIMD3(11_999,0,0))
+        precondition(deep?.first == SIMD3(13,0,0) && deep?.last == SIMD3(11_999,0,0) && (deep?.count ?? 0) <= 2050)
+        let forward=PersonalRouteGoal(archive:routeID,samples:samples,index:8)
+        precondition(forward.candidatePath(epoch:routeID,recordedID:18,endpoint:false,origin:SIMD3(6,0,0)) ==
+            [SIMD3(8,0,0),SIMD3(7,0,0),SIMD3(6,0,0)])
+        print("PASS recorded destination: ordinal direction, preexisting matched map required, unknown midpoint, mismatched archive, route gap")
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("journey-test-" + UUID().uuidString)
         let folder = root.appendingPathComponent("waypoints")
@@ -81,6 +100,17 @@ import Foundation
         do { try JourneyBookmarks.remove(aliasID,in:unsafeLeaf); preconditionFailure("deleted via symlink") }
         catch let error as CocoaError { precondition(error.code == .fileWriteNoPermission) }
         precondition(JourneyBookmarks.contains(aliasID,in:folder))
+        try JourneyBookmarks.retain(active,id:aliasID,in:folder,slot:1)
+        try JourneyBookmarks.retain(active,id:aliasID,in:folder,slot:2)
+        precondition(JourneyBookmarks.available(aliasID,in:folder)==[0,1,2])
+        try JourneyBookmarks.remove(aliasID,in:folder,slot:1)
+        precondition(JourneyBookmarks.available(aliasID,in:folder)==[0,2])
+        let final=try Data(contentsOf:active)
+        precondition(final==body)
+        // Combined count/bytes gate recognizes all slot names, including legacy UUID.plist.
+        try JourneyBookmarks.retain(active,id:other,in:folder,maxBytes:4096,maxCount:1,slot:2)
+        precondition(JourneyBookmarks.available(aliasID,in:folder).isEmpty && JourneyBookmarks.available(other,in:folder)==[2])
+        print("PASS three slots: per-item removal preserves source, combined legacy/new capacity")
         print("PASS journey archive: hard-link identity, old data after atomic replacement, capacity, rollback, pruning and deletion")
     }
 }

@@ -227,7 +227,12 @@ private struct StoredReturn: View {
 struct SessionDetailView: View {
     @EnvironmentObject private var engine: SensorFusionEngine
     let onNavigate: (() -> Void)?
-    @State private var waypointStored = false
+    @State private var slots = [Int]()
+    @State private var removeSlot = 0
+    @State private var goalSamples = PersonalRouteSamples([])
+    @State private var goalIndex:Int?
+    @State private var showGoal = false
+    private var waypointStored: Bool { !slots.isEmpty }
     @State private var mapStored = false
     @State private var archiveID: UUID?
     @State private var confirmAlignment = false
@@ -335,7 +340,7 @@ struct SessionDetailView: View {
         .confirmationDialog("移除沿途定位点？",isPresented:$deleteWaypoint,titleVisibility:.visible) {
             Button("删除",role:.destructive) {
                 guard let id = archiveID,!engine.isRecording else { return }
-                do { try Relocalization.removeWaypoint(id); waypointStored = Relocalization.hasWaypoint(id) }
+                do { try Relocalization.removeWaypoint(id,slot:removeSlot); slots = Relocalization.waypointSlots(id) }
                 catch { failure = error.localizedDescription }
             }
         }
@@ -356,9 +361,24 @@ struct SessionDetailView: View {
                                      breakBefore:($0.gapSeconds ?? 0)>0) })
             }
         }
+        .sheet(isPresented:$showGoal) {
+            HistoryDestinationSheet(samples:goalSamples,selected:goalIndex,hasMap:mapStored || waypointStored) { goalIndex=$0 }
+                .presentationDetents([.medium,.large])
+        }
         .sheet(item:$selectedPoint) { point in
-            HistoryPointInspector(point:point).presentationDetents([.medium,.large])
-                .presentationDragIndicator(.visible)
+            HistoryPointInspector(point:point)
+                .safeAreaInset(edge:.bottom) {
+                    Button {
+                        let source=goalSamples,id=point.id,url=currentURL
+                        Task {
+                            let i=await Task.detached(priority:.userInitiated) { source.index(forID:id) }.value
+                            guard currentURL==url,selectedPoint?.id==id else { return }
+                            selectedPoint=nil
+                            if let i { goalIndex=i } else { failure=L("无法读取这个记录点") }
+                        }
+                    } label: { Label("设为返回目的地",systemImage:"flag") }
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier("history.goal.fromPoint")
+                }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
         }
         .sheet(isPresented:$showCharts) {
             ScrollView { NavigationCharts(points:chartPoints).padding().padding(.top,8) }
@@ -371,14 +391,15 @@ struct SessionDetailView: View {
         Menu {
             Button("历史回放",systemImage:"play.rectangle") { showReplay = true }
                 .disabled((session?.points.count ?? 0)<2).accessibilityIdentifier("history.movie.open")
-            if waypointStored {
-                Button("移除沿途定位点",systemImage:"trash",role:.destructive) { deleteWaypoint = true }
-                    .disabled(engine.isRecording)
+            ForEach(slots,id:\.self) { slot in
+                Button(role:.destructive) { removeSlot=slot; deleteWaypoint=true } label:{
+                    Label(LF("移除沿途定位点 %d",Int32(slot+1)),systemImage:"trash")
+                }.disabled(engine.isRecording)
             }
             if mapStored {
                 if route.count>=2 {
                     Button("手动对齐终点",systemImage:"scope") { confirmAlignment = true }
-                        .disabled(engine.isRecording || engine.transit)
+                        .disabled(engine.isRecording || engine.transit || goalIndex != nil)
                 }
                 Button("删除终点地图",systemImage:"trash",role:.destructive) { deleteMap = true }
                     .disabled(engine.isRecording)
@@ -394,11 +415,27 @@ struct SessionDetailView: View {
         }.disabled(isLoading).accessibilityLabel("管理轨迹").accessibilityIdentifier("history.manage")
     }
 
-    private var waypointButton: some View {
-        Button { retrace(manual:false,waypoint:true) } label: {
-            Label("从沿途定位点回溯",systemImage:"mappin.and.ellipse")
-                .frame(maxWidth:.infinity,minHeight:26)
-        }.raySecondary().accessibilityIdentifier("history.retrace.waypoint")
+    @ViewBuilder private var waypointButton: some View {
+        if slots.count>1 {
+            Menu {
+                ForEach(slots,id:\.self) { slot in
+                    Button(LF("沿途定位点 %d",Int32(slot+1))) { retrace(manual:false,waypoint:true,slot:slot) }
+                }
+            } label: { Label("选择当前所在的已存场景",systemImage:"viewfinder") }
+            .raySecondary().accessibilityIdentifier("history.retrace.waypoints")
+        } else if let slot=slots.first {
+            Button { retrace(manual:false,waypoint:true,slot:slot) } label: {
+                Label("从沿途定位点回溯",systemImage:"mappin.and.ellipse")
+                    .frame(maxWidth:.infinity,minHeight:26)
+            }.raySecondary().accessibilityIdentifier("history.retrace.waypoint")
+        }
+    }
+
+    private var goalButton: some View {
+        Button { showGoal=true } label:{
+            Label(goalIndex.map { LF("目的地 #%d · 当前位置未确认",Int32($0+1)) } ?? L("选择返回目的地"),systemImage:"flag")
+                .font(.subheadline).frame(maxWidth:.infinity,minHeight:24)
+        }.buttonStyle(.bordered).accessibilityIdentifier("history.goal.pick")
     }
 
     private func returnButton(compact:Bool) -> some View {
@@ -406,31 +443,35 @@ struct SessionDetailView: View {
             if engine.isRecording { failure = L("请先结束当前记录") }
             else if engine.transit { failure = L("乘车时无法步行回溯") }
             else if mapStored { retrace(manual:false) }
+            else if goalIndex != nil { failure = L("当前位置未定位，不能开始所选目的地指引") }
             else { confirmAlignment = true }
         } label: {
-            Label(L(mapStored ? "自动定位并回溯" : "手动对齐并回溯"),systemImage:mapStored ? "viewfinder" : "scope")
+            Label(L(mapStored ? "自动定位并回溯" : goalIndex != nil ? "当前位置未定位" : "手动对齐并回溯"),systemImage:mapStored ? "viewfinder" : "scope")
                 .font(.headline).foregroundStyle(Color.rayInk).frame(maxWidth:.infinity,minHeight:compact ? 26 : 36)
         }.rayPrimary().accessibilityIdentifier("history.retrace")
     }
 
-    private func retrace(manual: Bool, waypoint: Bool = false) {
+    private func retrace(manual: Bool, waypoint: Bool = false,slot:Int = 0) {
         guard !engine.isRecording else { failure = L("请先结束当前记录"); return }
         guard !engine.transit else { failure = L("乘车时无法步行回溯"); return }
+        let goal = archiveID.flatMap { id in goalIndex.map { PersonalRouteGoal(archive:id,samples:goalSamples,index:$0,rebaseThrough:session?.rebase?.lastID) } }
         if waypoint {
-            guard let id = archiveID,Relocalization.hasWaypoint(id) else {
-                waypointStored = false; failure = L("沿途定位点不可用"); return
+            guard let id = archiveID,Relocalization.hasWaypoint(id,slot:slot) else {
+                slots = archiveID.map(Relocalization.waypointSlots) ?? []; failure = L("沿途定位点不可用"); return
             }
-            engine.startReturnFromCheckpoint(historyID:id,waypoint:true)
+            engine.startReturnFromCheckpoint(historyID:id,waypoint:true,slot:slot,goal:goal)
         } else if manual {
+            guard goal == nil else { failure=L("当前位置未定位，不能开始所选目的地指引");return }
             engine.startManualReturn(route)
         } else {
             guard let id = archiveID,Relocalization.hasEndpoint(id) else {
                 mapStored = false
-                if route.count>=2 { confirmAlignment = true }
+                if goal != nil { failure=L("当前位置未定位，不能开始所选目的地指引") }
+                else if route.count>=2 { confirmAlignment = true }
                 else { failure = L("未识别终点") }
                 return
             }
-            engine.startReturnFromCheckpoint(historyID:id)
+            engine.startReturnFromCheckpoint(historyID:id,goal:goal)
         }
         guard engine.isRecording else {
             failure = engine.archiveError ?? L("无法开始记录")
@@ -483,6 +524,7 @@ struct SessionDetailView: View {
             }
             .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
             .background(Color.rayCard).clipShape(.rect(cornerRadius:20))
+            if !goalSamples.isEmpty { goalButton }
             if mapStored || route.count>=2 { returnButton(compact:compact) }
             if waypointStored { waypointButton }
         }.padding(.horizontal,14).padding(.vertical,compact ? 2 : 10)
@@ -501,6 +543,8 @@ struct SessionDetailView: View {
         do {
             try FileManager.default.moveItem(at:currentURL,to:destination)
             currentURL = destination
+            goalIndex = nil
+            loadSessionDataAsync()
             onDeleted()
         } catch { failure = error.localizedDescription }
     }
@@ -512,6 +556,7 @@ struct SessionDetailView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let limit = 32 * 1024 * 1024
             var tooLarge = false
+            var pages=[SessionWriter.SamplePage]()
             var loadedSession: TrackingSession? = nil
             if url.pathExtension == "json" {
                 if let file = try? FileHandle(forReadingFrom:url) {
@@ -531,7 +576,7 @@ struct SessionDetailView: View {
                 defer { sqlite3_close(db) }
                 if sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
                     _ = sqlite3_limit(db,SQLITE_LIMIT_LENGTH,Int32(limit))
-                    loadedSession = SessionWriter.read(db)
+                    loadedSession = SessionWriter.read(db) { pages.append($0) }
                     tooLarge = loadedSession == nil && sqlite3_errcode(db) == SQLITE_TOOBIG
                     var stmt: OpaquePointer?
                     defer { sqlite3_finalize(stmt) }
@@ -556,13 +601,13 @@ struct SessionDetailView: View {
                 let export = tooLarge
                 let id = export ? SessionWriter.archiveID(at:url) : nil
                 let saved = id.map { Relocalization.hasEndpoint($0) } ?? false
-                let waypoint = id.map { Relocalization.hasWaypoint($0) } ?? false
+                let availableSlots = id.map(Relocalization.waypointSlots) ?? []
                 DispatchQueue.main.async {
                     guard self.currentURL == url else { return }
                     self.session = nil
                     self.archiveID = id
                     self.mapStored = saved
-                    self.waypointStored = waypoint
+                    self.slots = availableSlots
                     self.exportOnly = export
                     self.isLoading = false
                 }
@@ -592,17 +637,24 @@ struct SessionDetailView: View {
             let cPoints = samples
             let route = (session.prefixPath ?? []) + rPts.map { Vector($0.x,$0.y,$0.z) }
 
+            // Retain only the few fields needed for a selectable point. The
+            // plotted preview remains bounded, but does not limit selection.
+            let selectable = !pages.isEmpty ? SessionWriter.samples(in:url,pages:pages,id:session.id,rebase:session.rebase) : PersonalRouteSamples(session.points.map { raw -> PersonalRouteGoal.Sample in
+                let p=session.preview(raw)
+                return .init(id:p.id,point:Vector(p.x,p.y,p.z),gapBefore:(p.gapSeconds ?? 0)>0)
+            })
             let observations = WorldMapView.systemTrace(session.points)
             session.points = rPts
             let preview = session
             let saved = Relocalization.hasEndpoint(session.id)
-            let waypoint = Relocalization.hasWaypoint(session.id)
+            let availableSlots = Relocalization.waypointSlots(session.id)
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
+                self.goalSamples=selectable
                 self.observedRoute = observations
                 self.archiveID = preview.id
                 self.mapStored = saved
-                self.waypointStored = waypoint
+                self.slots = availableSlots
                 self.session = preview; self.route = route; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
             }
         }

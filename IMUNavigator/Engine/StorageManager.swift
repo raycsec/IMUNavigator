@@ -163,10 +163,14 @@ nonisolated final class SessionWriter: @unchecked Sendable {
         return try? JSONDecoder().decode(Header.self,from:data).id
     }
 
-    static func read(_ db: OpaquePointer?) -> TrackingSession? {
+    struct SamplePage: Sendable {
+        let key:Int64
+        let range:Range<Int>
+    }
+    static func read(_ db: OpaquePointer?, onPage: ((SamplePage) -> Void)? = nil) -> TrackingSession? {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db,"SELECT payload FROM chunks ORDER BY rowid",-1,&stmt,nil) == SQLITE_OK else { return nil }
+        guard sqlite3_prepare_v2(db,"SELECT payload,rowid FROM chunks ORDER BY rowid",-1,&stmt,nil) == SQLITE_OK else { return nil }
         var result: TrackingSession?
         var preview = [TrackingPoint]()
         var strideSize = 1
@@ -183,6 +187,9 @@ nonisolated final class SessionWriter: @unchecked Sendable {
             result = batch
             result?.prefixPath = prefix
             result?.rebase = rebase
+            if !batch.points.isEmpty {
+                onPage?(SamplePage(key:sqlite3_column_int64(stmt,1),range:index..<(index+batch.points.count)))
+            }
             for point in batch.points {
                 tail = point
                 if index % strideSize == 0 { preview.append(point) }
@@ -197,4 +204,49 @@ nonisolated final class SessionWriter: @unchecked Sendable {
         result?.points = preview
         return result
     }
+    // Reopen a finished personal archive read-only; a visible preview can remain
+    // 4096 points while every original ordinal has a real bounded-memory lookup.
+    static func samples(in url:URL,pages:[SamplePage],id:UUID,rebase:RouteRebase?) -> PersonalRouteSamples {
+        let fm=FileManager.default
+        let initial=try? fm.attributesOfItem(atPath:url.path)
+        let size=(initial?[.size] as? NSNumber)?.int64Value
+        let inode=(initial?[.systemFileNumber] as? NSNumber)?.uint64Value
+        let date=initial?[.modificationDate] as? Date
+        return PersonalRouteSamples(count:pages.last?.range.upperBound ?? 0) { range, visit in
+            guard !range.isEmpty else { return true }
+            guard let attrs=try? FileManager.default.attributesOfItem(atPath:url.path), let size,let date,let inode,
+                  (attrs[.size] as? NSNumber)?.int64Value==size,
+                  (attrs[.systemFileNumber] as? NSNumber)?.uint64Value==inode,
+                  attrs[.modificationDate] as? Date == date else { return false }
+            var db:OpaquePointer?, stmt:OpaquePointer?
+            defer { sqlite3_finalize(stmt);sqlite3_close(db) }
+            guard sqlite3_open_v2(url.path,&db,SQLITE_OPEN_READONLY,nil)==SQLITE_OK else { return false }
+            _=sqlite3_limit(db,SQLITE_LIMIT_LENGTH,32*1024*1024)
+            guard sqlite3_exec(db,"BEGIN",nil,nil,nil)==SQLITE_OK,
+                  sqlite3_prepare_v2(db,"SELECT payload FROM chunks WHERE rowid=?",-1,&stmt,nil)==SQLITE_OK else { return false }
+            var lo=0,hi=pages.count
+            while lo<hi {
+                let mid=lo+(hi-lo)/2
+                if pages[mid].range.upperBound<=range.lowerBound { lo=mid+1 } else { hi=mid }
+            }
+            var seen=0
+            for page in pages.dropFirst(lo) {
+                if page.range.lowerBound>=range.upperBound { break }
+                _=sqlite3_reset(stmt)
+                guard sqlite3_bind_int64(stmt,1,page.key)==SQLITE_OK,sqlite3_step(stmt)==SQLITE_ROW,
+                      let raw=chunk(stmt,limit:32*1024*1024),
+                      let batch=try? JSONDecoder().decode(TrackingSession.self,from:raw),
+                      batch.id==id,batch.points.count==page.range.count else { return false }
+                for i in page.range.clamped(to:range) {
+                    let p=batch.points[i-page.range.lowerBound]
+                    var xyz=SIMD3(p.x,p.y,p.z)
+                    if let rebase,p.id<=rebase.lastID { xyz=rebase.apply(xyz) }
+                    visit(i,.init(id:p.id,point:xyz,gapBefore:(p.gapSeconds ?? 0)>0))
+                    seen+=1
+                }
+            }
+            return seen==range.count
+        }
+    }
+
 }

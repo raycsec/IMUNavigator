@@ -5,15 +5,26 @@ import Darwin
 import Glibc
 #endif
 
-/// One explicitly saved, reusable point along each personal walk. A hard link
+/// Bounded, selected reusable points along each personal walk. A hard link
 /// retains the *existing* protected map. No depth/video or second map is written.
 enum JourneyBookmarks {
     private nonisolated static let lock = NSLock()
     nonisolated static let byteLimit = 64 * 1024 * 1024
     nonisolated static let countLimit = 8
 
-    nonisolated static func url(_ id: UUID, in directory: URL) -> URL {
-        directory.appendingPathComponent(id.uuidString).appendingPathExtension("plist")
+    nonisolated static let slots = 0..<3
+    // Slot zero retains the pre-424 UUID.plist naming, including existing hard links.
+    nonisolated static func url(_ id: UUID, in directory: URL, slot:Int = 0) -> URL {
+        directory.appendingPathComponent(slot == 0 ? id.uuidString : id.uuidString+"."+String(slot)).appendingPathExtension("plist")
+    }
+    nonisolated static func available(_ id: UUID, in directory: URL) -> [Int] {
+        slots.filter { contains(id,in:directory,slot:$0) }
+    }
+    private nonisolated static func managed(_ file:URL) -> Bool {
+        guard file.pathExtension == "plist" else { return false }
+        let fields = file.deletingPathExtension().lastPathComponent.split(separator:".",omittingEmptySubsequences:false)
+        guard let first = fields.first,UUID(uuidString:String(first)) != nil else { return false }
+        return fields.count == 1 || (fields.count == 2 && (fields[1] == "1" || fields[1] == "2"))
     }
 
     private nonisolated static func size(of url: URL) -> Int? {
@@ -26,16 +37,16 @@ enum JourneyBookmarks {
         (try? directory.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) == true
     }
 
-    nonisolated static func contains(_ id: UUID, in directory: URL) -> Bool {
-        guard !isSymlinkLeaf(directory), let n = size(of:url(id,in:directory)) else { return false }
+    nonisolated static func contains(_ id: UUID, in directory: URL, slot:Int = 0) -> Bool {
+        guard slots.contains(slot), !isSymlinkLeaf(directory), let n = size(of:url(id,in:directory,slot:slot)) else { return false }
         return (1...byteLimit).contains(n)
     }
 
-    nonisolated static func remove(_ id: UUID, in directory: URL) throws {
+    nonisolated static func remove(_ id: UUID, in directory: URL, slot:Int = 0) throws {
         lock.lock()
         defer { lock.unlock() }
-        guard !isSymlinkLeaf(directory) else { throw CocoaError(.fileWriteNoPermission) }
-        let file = url(id,in:directory)
+        guard slots.contains(slot), !isSymlinkLeaf(directory) else { throw CocoaError(.fileWriteNoPermission) }
+        let file = url(id,in:directory,slot:slot)
         // Cocoa maps missing paths to different error codes on Darwin/Linux.
         // The operation concerns one known filename, not a directory tree.
         if unlink(file.path) != 0 {
@@ -47,10 +58,10 @@ enum JourneyBookmarks {
     /// Validate and stage before atomic publication. Never replace a good
     /// checkpoint with an invalid file or silently fall back to copying it.
     nonisolated static func retain(_ source: URL, id: UUID, in directory: URL,
-                                   maxBytes: Int = byteLimit, maxCount: Int = countLimit) throws {
+                                   maxBytes: Int = byteLimit, maxCount: Int = countLimit, slot:Int = 0) throws {
         lock.lock()
         defer { lock.unlock() }
-        guard let n = size(of:source), n > 0, n <= maxBytes, maxCount > 0 else {
+        guard slots.contains(slot), let n = size(of:source), n > 0, n <= maxBytes, maxCount > 0 else {
             throw CocoaError(.fileWriteOutOfSpace)
         }
         let fm = FileManager.default
@@ -66,7 +77,7 @@ enum JourneyBookmarks {
         guard link(source.path,staged.path) == 0 else {
             throw NSError(domain:NSPOSIXErrorDomain,code:Int(errno))
         }
-        let destination = url(id,in:directory)
+        let destination = url(id,in:directory,slot:slot)
         guard rename(staged.path,destination.path) == 0 else {
             throw NSError(domain:NSPOSIXErrorDomain,code:Int(errno))
         }
@@ -84,7 +95,7 @@ enum JourneyBookmarks {
                 try fm.removeItem(at:file)
                 continue
             }
-            guard file.pathExtension == "plist", UUID(uuidString:file.deletingPathExtension().lastPathComponent) != nil,
+            guard managed(file),
                   let bytes = info.fileSize else { continue }
             entries.append((file,info.contentModificationDate ?? .distantPast,bytes))
         }

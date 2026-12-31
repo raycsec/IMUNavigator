@@ -14,6 +14,7 @@ nonisolated struct Checkpoint: Codable {
     var geoReference: GeoReference?
     var frameYaw: Double?
     var gravityOnly: Bool?
+    var routeSampleID: Int?
 
     static let url = URL.applicationSupportDirectory.appendingPathComponent("LocalCheckpoint.plist")
     static let endpointURL = URL.applicationSupportDirectory.appendingPathComponent("ReturnEndpoint.plist")
@@ -103,8 +104,11 @@ final class Relocalization: ObservableObject {
     private nonisolated static var waypointDirectory: URL {
         URL.applicationSupportDirectory.appendingPathComponent("JourneyWaypoints",isDirectory:true)
     }
-    nonisolated static func hasWaypoint(_ id: UUID) -> Bool { JourneyBookmarks.contains(id,in:waypointDirectory) }
-    nonisolated static func removeWaypoint(_ id: UUID) throws { try JourneyBookmarks.remove(id,in:waypointDirectory) }
+    nonisolated static func waypointSlots(_ id:UUID) -> [Int] { JourneyBookmarks.available(id,in:waypointDirectory) }
+    nonisolated static func hasWaypoint(_ id: UUID, slot:Int? = nil) -> Bool { slot.map { JourneyBookmarks.contains(id,in:waypointDirectory,slot:$0) } ?? !waypointSlots(id).isEmpty }
+    nonisolated static func removeWaypoint(_ id: UUID, slot:Int? = nil) throws {
+        for i in slot.map({ [$0] }) ?? Array(JourneyBookmarks.slots) { try JourneyBookmarks.remove(id,in:waypointDirectory,slot:i) }
+    }
 
     nonisolated static func hasEndpoint(_ id: UUID) -> Bool {
         let info = try? EndpointFiles.url(id).resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
@@ -119,8 +123,12 @@ final class Relocalization: ObservableObject {
     @Published private(set) var endpoint = false
     private(set) var historyID: UUID?
     private(set) var usingWaypoint = false
+    private(set) var waypointSlot = 0
+    private(set) var pointGoal = false
+    var desiredGoal:PersonalRouteGoal?
+    private(set) var selectedReturnPath:[Vector]?
     var selectedAvailable: Bool {
-        if let historyID { return usingWaypoint ? Self.hasWaypoint(historyID) : Self.hasEndpoint(historyID) }
+        if let historyID { return usingWaypoint ? Self.hasWaypoint(historyID,slot:waypointSlot) : Self.hasEndpoint(historyID) }
         return endpoint ? endpointAvailable : available
     }
     @Published var searching = false
@@ -152,8 +160,11 @@ final class Relocalization: ObservableObject {
     private var saveFailure: (() -> Void)?
     private var saveTimeout: Task<Void,Never>?
 
-    func beginTrip(endpoint: Bool, historyID: UUID? = nil, waypoint: Bool = false) {
+    func beginTrip(endpoint: Bool, historyID: UUID? = nil, waypoint: Bool = false, slot:Int = 0) {
         resetTrip()
+        desiredGoal=nil
+        selectedReturnPath=nil
+        self.waypointSlot = slot
         self.historyID = historyID
         self.usingWaypoint = historyID != nil && waypoint
         self.endpoint = historyID != nil || endpoint
@@ -310,7 +321,7 @@ final class Relocalization: ObservableObject {
     }
 
     func save(_ session: ARSession, epoch: UUID, position: Vector, distance: Double, path: [Vector],
-              reference: GeoReference?, frameYaw: Double, saveEndpoint: Bool, automatic: Bool = false, waypointOnly: Bool = false,
+              reference: GeoReference?, frameYaw: Double, saveEndpoint: Bool, automatic: Bool = false, waypointOnly: Bool = false, archiveSlot:Int? = 0, routeSampleID:Int? = nil,
               failure: (() -> Void)? = nil, completion: @escaping () -> Void) {
         guard !busy,!searching else { failure?(); return }
         let current = session.currentFrame
@@ -347,7 +358,7 @@ final class Relocalization: ObservableObject {
             self.queue.async {
                 do {
                     let data = try NSKeyedArchiver.archivedData(withRootObject:map,requiringSecureCoding:true)
-                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path,geoReference:reference,frameYaw:frameYaw,gravityOnly:gravityOnly)
+                    let record = Checkpoint(map:data,name:name,epoch:epoch,origin:position,distance:distance,path:path,geoReference:reference,frameYaw:frameYaw,gravityOnly:gravityOnly,routeSampleID:routeSampleID)
                     guard record.valid(endpoint:slot || waypointOnly) else { throw CocoaError(.fileWriteUnknown) }
                     let encoder = PropertyListEncoder()
                     encoder.outputFormat = .binary
@@ -364,11 +375,11 @@ final class Relocalization: ObservableObject {
                         guard id == self.request, self.busy else { return }
                         do {
                             if waypointOnly {
-                                guard UserDefaults.standard.bool(forKey:"retainJourneyWaypoints") else {
+                                guard let archiveSlot,UserDefaults.standard.bool(forKey:"retainJourneyWaypoints") else {
                                     self.yieldAutomaticWaypoint(); return
                                 }
                                 // Publish this one map, without displacing the user's last manual checkpoint.
-                                try JourneyBookmarks.retain(staged,id:epoch,in:Self.waypointDirectory)
+                                try JourneyBookmarks.retain(staged,id:epoch,in:Self.waypointDirectory,slot:archiveSlot)
                                 _ = self.takeFailure()
                                 self.busy = false
                                 self.message = "已保存沿途定位点"
@@ -384,15 +395,17 @@ final class Relocalization: ObservableObject {
                                 self.available = true
                             }
                             self.message = slot ? "已保存回溯路线" : "已保存定位点"
-                            if !slot && record.valid(endpoint:true) {
+                            if !slot && record.valid(endpoint:true), let archiveSlot {
                                 // The archive entry is the same immutable protected inode. Never
                                 // duplicate a world map or write raw camera / LiDAR frames.
                                 do {
-                                    try JourneyBookmarks.retain(url,id:epoch,in:Self.waypointDirectory)
+                                    try JourneyBookmarks.retain(url,id:epoch,in:Self.waypointDirectory,slot:archiveSlot)
                                     self.message = "已保存沿途定位点"
                                 } catch {
                                     self.message = "当前定位点已保存，沿途地图未能归档"
                                 }
+                            } else if !slot && archiveSlot == nil {
+                                self.message = "当前定位点已保存；三处沿途场景已满"
                             }
                             completion()
                         } catch {
@@ -419,8 +432,10 @@ final class Relocalization: ObservableObject {
         cancel()
         let slot = endpoint
         let archive = historyID
-        let waypoint = usingWaypoint
-        let url = archive.map { waypoint ? JourneyBookmarks.url($0,in:Self.waypointDirectory) : EndpointFiles.url($0) } ?? (slot ? Checkpoint.endpointURL : Checkpoint.url)
+        selectedReturnPath=nil
+        let desired=desiredGoal
+        let waypoint = usingWaypoint, selectedSlot = waypointSlot
+        let url = archive.map { waypoint ? JourneyBookmarks.url($0,in:Self.waypointDirectory,slot:selectedSlot) : EndpointFiles.url($0) } ?? (slot ? Checkpoint.endpointURL : Checkpoint.url)
         searching = true
         busy = true
         deadline = ProcessInfo.processInfo.systemUptime+18
@@ -433,10 +448,21 @@ final class Relocalization: ObservableObject {
                       let map = try NSKeyedUnarchiver.unarchivedObject(ofClass:ARWorldMap.self,from:record.map),
                       map.anchors.filter({ $0.name == record.name }).count == 1
                 else { throw CocoaError(.fileReadCorruptFile) }
+                let selection = desired?.candidatePath(epoch:record.epoch,recordedID:record.routeSampleID,
+                                                       endpoint:!waypoint,origin:record.origin)
+                if desired != nil && selection == nil {
+                    DispatchQueue.main.async {
+                        guard self.request == id,self.busy,self.searching else { return }
+                        self.busy=false;self.searching=false;self.saved=nil
+                        self.message="记录与地图不连续，当前位置和方向不可用"
+                        completion(false)
+                    }
+                    return
+                }
                 DispatchQueue.main.async {
                     guard self.request == id, self.busy, self.searching,
-                          self.endpoint == slot, self.historyID == archive, self.usingWaypoint == waypoint else { return }
-                    guard archive == nil || (waypoint ? Self.hasWaypoint(record.epoch) : Self.hasEndpoint(record.epoch)) else {
+                          self.endpoint == slot, self.historyID == archive, self.usingWaypoint == waypoint, self.waypointSlot == selectedSlot else { return }
+                    guard archive == nil || (waypoint ? Self.hasWaypoint(record.epoch,slot:selectedSlot) : Self.hasEndpoint(record.epoch)) else {
                         self.busy = false
                         self.searching = false
                         self.saved = nil
@@ -445,6 +471,7 @@ final class Relocalization: ObservableObject {
                         return
                     }
                     self.saved = record
+                    self.selectedReturnPath = selection
                     let config = SceneDepth.configuration(legacyHeading:record.gravityOnly != true)
                     config.initialWorldMap = map
                     self.busy = false
@@ -457,7 +484,7 @@ final class Relocalization: ObservableObject {
                 let exists = FileManager.default.fileExists(atPath:url.path)
                 DispatchQueue.main.async {
                     guard self.request == id, self.busy, self.searching,
-                          self.endpoint == slot, self.historyID == archive, self.usingWaypoint == waypoint else { return }
+                          self.endpoint == slot, self.historyID == archive, self.usingWaypoint == waypoint, self.waypointSlot == selectedSlot else { return }
                     self.busy = false
                     self.searching = false
                     self.saved = nil
@@ -501,7 +528,8 @@ final class Relocalization: ObservableObject {
         return (saved,saved.origin + FrameContinuity.rotate(aligned-saved.origin,by:saved.frameYaw ?? 0))
     }
 
-    func backtrack(_ points: [Vector]) {
+    func backtrack(_ points: [Vector], selected: Bool = false) {
+        pointGoal = selected && !returning && !points.isEmpty
         route.begin(returning ? [] : points)
         target = route.target
         returning = target != nil
@@ -522,7 +550,7 @@ final class Relocalization: ObservableObject {
         if target != route.target { target = route.target }
         if route.target == nil {
             returning = false
-            message = "已回到起点"
+            message = pointGoal ? "已到所选记录点" : "已回到起点"
         }
     }
 }

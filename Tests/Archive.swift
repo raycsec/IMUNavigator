@@ -31,8 +31,15 @@ import SQLite3
             } else {
                 var db: OpaquePointer?
                 precondition(sqlite3_open(writer.url.path,&db) == SQLITE_OK)
-                session = SessionWriter.read(db)
+                var pages=[SessionWriter.SamplePage]()
+                session = SessionWriter.read(db) { pages.append($0) }
                 sqlite3_close(db)
+                let source=SessionWriter.samples(in:writer.url,pages:pages,id:epoch,rebase:session?.rebase)
+                precondition(source.count==600 && source.sample(599)?.id==600 && source.sample(600)==nil)
+                precondition(source.sample(0)?.point.x==3 && source.sample(3)?.point.x==4)
+                var seen=[Int]()
+                precondition(source.visit(251..<260,{ _,p in seen.append(p.id) }))
+                precondition(seen==Array(252...260))
             }
             precondition(session?.points.count == 600 && session?.totalDistance == 600 && session?.points.last?.id == 600)
             guard let session else { fatalError("missing session") }
@@ -45,6 +52,7 @@ import SQLite3
             precondition(SessionWriter.archiveID(at:renamed)==epoch)
             try FileManager.default.removeItem(at:renamed)
         }
+        try await verifyUnplottedSample(meta)
         let fallback = SessionWriter(meta,format:.json)
         defer { try? FileManager.default.removeItem(at:fallback.url) }
         let nested = UUID().uuidString
@@ -60,6 +68,32 @@ import SQLite3
         precondition(SessionWriter.archiveID(at:missing)==nil && !FileManager.default.fileExists(atPath:missing.path))
         try verifyLegacyAndLimit(missing,id:id)
         print("PASS archive identity across JSON, SQLite, rename and bounded header lookup")
+    }
+
+    static func verifyUnplottedSample(_ meta:SessionMetadata) async throws {
+        let id=UUID(), writer=SessionWriter(meta,format:.sqlite,id:id)
+        defer { try? FileManager.default.removeItem(at:writer.url) }
+        writer.onError={ fatalError($0) }
+        for n in 0..<5000 {
+            let p=TrackingPoint(id:n,timestamp:Double(n)/100,source:.pedometerPDR,x:Double(n),y:0,z:0,speed:1,
+                heading:0,stepDisplacement:1,headingChange:0,distanceFromStart:Double(n),bearingFromStart:0,
+                cumulativeError:0,instantaneousError:nil,residual:0,accResidual:nil,isZUPTActive:false,
+                slamConfidence:"-",latitude:nil,longitude:nil,gnssAccuracy:nil,barometerAltitude:nil,
+                acceleration:nil,rotationRate:nil,bleDevices:nil)
+            writer.append(p,distance:Double(n))
+        }
+        await withCheckedContinuation { c in writer.flush(4999,finish:true) { c.resume() } }
+        var db:OpaquePointer?, pages=[SessionWriter.SamplePage]()
+        precondition(sqlite3_open_v2(writer.url.path,&db,SQLITE_OPEN_READONLY,nil)==SQLITE_OK)
+        let preview=SessionWriter.read(db) { pages.append($0) }
+        sqlite3_close(db)
+        precondition(preview?.id==id && preview?.points.contains(where:{ $0.id==13 })==false)
+        let originals=SessionWriter.samples(in:writer.url,pages:pages,id:id,rebase:nil)
+        precondition(originals.count==5000 && originals.sample(13)?.id==13 && originals.index(forID:13)==13)
+        let goal=PersonalRouteGoal(archive:id,samples:originals,index:13)
+        let geometry=goal.candidatePath(epoch:id,recordedID:800,endpoint:false,origin:Vector(800,0,0))
+        precondition(geometry?.first==Vector(13,0,0) && geometry?.last==Vector(800,0,0))
+        print("PASS 5000 original SQLite samples: choose unplotted #14, recover ordered segment across chunks")
     }
 
     static func verifyLegacyAndLimit(_ url: URL, id: UUID) throws {
