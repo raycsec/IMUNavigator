@@ -75,19 +75,29 @@ struct PhoneMapFix: Equatable, Sendable {
         }
         finish()
         let count = runs.reduce(0) { $0+$1.count }
-        guard limit >= 2,count > limit else { return runs }
-        // Downsample only inside a continuous run; never bridge runs to meet a budget.
-        // If thousands of isolated fixes exist, keep representative runs as separate dots.
+        guard limit > 0 else { return [] }
+        guard count > limit else { return runs }
+        if limit == 1 { return runs.last?.last.map { [[$0]] } ?? [] }
+        // Uniform global ranks include both real endpoints, even when the first
+        // or last continuous run is a singleton. Keep run boundaries separate.
+        let intervals = limit-1
+        let stride = (count-1)/intervals, remainder = (count-1)%intervals
         var selected = [[SIMD2<Double>]]()
-        var offset = 0
+        var groupStart = 0, rank = 0, residue = 0, emitted = 0
         for group in runs {
-            let prior = offset
-            offset += group.count
-            let budget = min(group.count,(offset*limit)/count-(prior*limit)/count)
-            if budget == 1 { selected.append([group[group.count/2]]) }
-            if budget >= 2 {
-                selected.append((0..<budget).map { group[$0*(group.count-1)/(budget-1)] })
+            let end = groupStart+group.count
+            var sampled = [SIMD2<Double>]()
+            while emitted < limit && rank < end {
+                sampled.append(group[rank-groupStart])
+                emitted += 1
+                if emitted < limit {
+                    rank += stride
+                    residue += remainder
+                    if residue >= intervals { rank += 1; residue -= intervals }
+                }
             }
+            if !sampled.isEmpty { selected.append(sampled) }
+            groupStart = end
         }
         return selected
     }

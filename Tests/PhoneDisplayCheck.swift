@@ -55,6 +55,17 @@ import Foundation
         precondition(limited.count==1 && limited[0].count==200)
         check(limited[0][199].y,101.9999)
 
+        let sparseEnds = (0..<20003).map { i in
+            fix(Double(i),31,100+Double(i)*0.0001,2,i == 1 || i == 20000)
+        }
+        let broken = PhoneMapFix.runs(sparseEnds)
+        precondition(broken.first == [P(31,100)] && broken.last?.last == P(31,102.0002))
+        precondition(broken.reduce(0) { $0 + $1.count } == 4096)
+        precondition(broken.count == 3 &&
+                     broken[1].allSatisfy { $0.y>100 && $0.y<102 } &&
+                     broken[2].allSatisfy { $0.y>=102 })
+        precondition(PhoneMapFix.runs(sparseEnds,limit:0).isEmpty)
+        precondition(PhoneMapFix.runs(sparseEnds,limit:1) == [[P(31,102.0002)]])
         let visual = (0...15).map { t in (Double(t)/10,V(Double(t)/10+7,4,0)) }
         let blind = (0...15).map { t in (Double(t)/10+0.23,V(0,Double(t)/10+20,0)) }
         let cmp = PhoneAlignmentComparison(visual,blind,yaw: -.pi/2,mirrorX:false,mirrorY:false)!
