@@ -37,6 +37,7 @@ jobs:
           python3 Tools/check_locales.py
           python3 -B Tests/store_ipa_check.py
           python3 -B Tests/phone_diagnostic_summary_check.py
+          swiftc -O IMUNavigator/Engine/PhoneSpeedDisplay.swift Tests/PhoneSpeedDisplayCheck.swift -o /tmp/phone-speed && /tmp/phone-speed
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/TunnelCheck.swift -o /tmp/tunnels
           /tmp/tunnels
           swiftc -Onone -g IMUNavigator/Engine/TravelClassifier.swift Tests/TravelCheck.swift -o /tmp/travel

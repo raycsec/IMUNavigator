@@ -200,4 +200,32 @@ final class SliderUITests: XCTestCase {
         add(screenshot)
         print("PASS navigation mode buttons · inertial → fusion")
     }
+    @MainActor
+    func testPhonePassengerSpeedStates() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        let locale = ["-AppleLanguages","(en)","-AppleLocale","en_US","-recordGNSS","YES"]
+        // Scope assertions to the actual dashboard control. Values in the diagnostics
+        // view, Apple log output, or an artificial test label cannot satisfy this gate.
+        let cases = [("moving",["14.2","Location"]),("stop",["0.0","Stationary"]),
+                     ("wait",["Awaiting speed"]),("stale",["Awaiting update"])]
+        for (fixture, tokens) in cases {
+            app.launchArguments = ["--preview-phone-speed-"+fixture] + locale
+            app.launch()
+            let header = app.buttons["navigation.readings"]
+            XCTAssertTrue(header.waitForExistence(timeout:20),"Dashboard unavailable: "+app.debugDescription)
+            let matches = NSPredicate { _,_ in
+                let child = app.descendants(matching:.any).matching(identifier:"navigation.currentSpeed").firstMatch
+                let label = header.label+" "+(child.exists ? child.label : "")
+                return tokens.allSatisfy(label.contains)
+            }
+            let presented = XCTNSPredicateExpectation(predicate:matches,object:header)
+            XCTAssertEqual(XCTWaiter.wait(for:[presented],timeout:12),.completed,
+                           "Incorrect speed presentation for "+fixture+": "+header.label)
+            let screen = XCTAttachment(screenshot:app.screenshot())
+            screen.name = "Passenger speed • "+fixture; screen.lifetime = .keepAlways; add(screen)
+            app.terminate()
+        }
+    }
+
 }
