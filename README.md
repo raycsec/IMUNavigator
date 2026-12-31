@@ -10,7 +10,16 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 ## 4.2.5（425）· 系统行程画中画与场景显示
 
-**源码候选，尚未发布 425 IPA。** 同一候选的两次 [Apple CI 执行](https://github.com/raycsec/IMUNavigator/actions/runs/53007097240) 均因托管 runner 失联中断，未生成可验证的发行包。当前下载请用下方 424 预发布。 **Source candidate only; 425 has not been packaged or released.**
+[**4.2.5（425）Beta 1 预发布**](https://github.com/raycsec/IMUNavigator/releases/tag/v4.2.5-b425-beta.1) · [发行包对应的完整源码](https://github.com/raycsec/IMUNavigator/tree/ff1216f558ef024d90f18c965161d6ce26b07acf) · [开发分支](https://github.com/raycsec/IMUNavigator/tree/work/consumer-phone-425)
+
+| 未签名 IPA / Unsigned IPA | 大小（字节） | 选择建议 |
+| --- | ---: | --- |
+| [普通压缩版](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/IMUNavigator_Unsigned.ipa) | 25,502,284 | 默认下载，文件较小 |
+| [Feather STORE 版](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/IMUNavigator_Feather_STORE.ipa) | 37,262,377 | 给需要未压缩 ZIP 条目的导入器 |
+
+两个包的 47 个条目内容、顺序与权限相同。安装前需自行合法签名；[SHA-256 校验文件](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/SHA256SUMS.txt)可用于核对下载。[CircleCI 第三次正式验收](https://app.circleci.com/pipelines/circleci/LxowmHyvxiZso9zzH6uLiE/c459ed6f-f12f-4178-b8f8-2c7d6f20b04c/3/details?workflowId=e57a2a7c-3aab-4451-b8e2-d827a9abc0cc&job=eca410d7-b257-452c-a72d-1fac55be9f49)通过全部 9 项检查，iPhone 17 Pro 模拟器（iOS 26.4.1）12 项界面测试全部通过，无失败、无跳过，并生成 23 张截图。尚未在实体 iPhone 上验证安装、跨 App 画中画、持续后台采集或 ANE 性能。
+
+**Beta 1 is available.** Choose the compressed unsigned IPA for the smaller download or the STORE IPA for importers that require uncompressed entries. Both require signing for device installation. The 12 UI tests ran on a simulator, not a physical iPhone.
 
 [本轮使用说明与系统边界 / System PiP guide](docs/ConsumerPhone-425.zh-CN.md) · [全部预发布 / Versioned pre-releases](https://github.com/raycsec/IMUNavigator/releases)
 

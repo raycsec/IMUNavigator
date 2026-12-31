@@ -40,4 +40,15 @@ The full window and the on-trip compact display history share one view. The rend
 
 - [前一候选 43dfc42](https://github.com/raycsec/IMUNavigator/actions/runs/52998078035)：Apple iPhoneOS Release、真实 CoreMedia 帧像素测试、统一 3D 场景呈现、途中样本编号/归档、模型与系统模拟器门通过。iPhone 17 Pro / iOS 26.2 (x86_64) 的 12 项界面测试中 11 通过；唯一失败为旧的滑块压力交互。新 PiP 界面实际渲染了路线并诚实报告该模拟器不支持系统 PiP，不能证明物理 iPhone 跨 App 启动。
 - 同一 Intel 宿主：24 对 × 13 窗口的实际模型输出最大差 0。这不是 A19/ANE 或实机精度证据。合成 131,072 点场景，近景显示 5,476 点、远景 144 点、离屏 0，近只访问 16,384 个；80 个视口 CPU 准备 70.46 ms，选中位置 87,616 B（源数据 2,097,152 B），非 GPU 帧时间。
-- [当前候选 ff1216f](https://github.com/raycsec/IMUNavigator/commit/ff1216f558ef024d90f18c965161d6ce26b07acf)：用真正的 UIKit 滑块保护触摸期间的草稿并在结束时提交；关闭视频面板时不订阅高频界面更新。相同 12 项门均保留。[正式 CI 两次执行](https://github.com/raycsec/IMUNavigator/actions/runs/53007097240) 均收到 GitHub 的托管 runner 失联注释，未完成本次最终交互及封包验证。无 425 正式产物，不把前一候选的测试转算为本次通过。
+- [发行源码 ff1216f](https://github.com/raycsec/IMUNavigator/commit/ff1216f558ef024d90f18c965161d6ce26b07acf)：用真正的 UIKit 滑块保护触摸期间的草稿并在结束时提交；关闭视频面板时不订阅高频界面更新。相同 12 项门均保留。[正式 CI 两次执行](https://github.com/raycsec/IMUNavigator/actions/runs/53007097240) 均收到 GitHub 的托管 runner 失联注释，未完成本次最终交互及封包验证。这两次 GitHub Actions 没有产物；以下是同一产品提交随后通过的独立验收。
+
+### 425 Beta 1：发行与校验
+
+[GitHub 预发布 v4.2.5-b425-beta.1](https://github.com/raycsec/IMUNavigator/releases/tag/v4.2.5-b425-beta.1) 收录了[同一产品提交](https://github.com/raycsec/IMUNavigator/tree/ff1216f558ef024d90f18c965161d6ce26b07acf)的两个未签名 arm64 IPA。[CircleCI #3](https://app.circleci.com/pipelines/circleci/LxowmHyvxiZso9zzH6uLiE/c459ed6f-f12f-4178-b8f8-2c7d6f20b04c/3/details?workflowId=e57a2a7c-3aab-4451-b8e2-d827a9abc0cc&job=eca410d7-b257-452c-a72d-1fac55be9f49) 使用 Xcode 26.4.1（17E202）和 iPhoneOS SDK 26.4，完成全部 9 项检查，含设备构建、模拟器测试与封包。iPhone 17 Pro 模拟器实际运行 iOS 26.4.1（23E254a）；12 个指定 XCTest 全部通过，0 失败、0 跳过，产出 23 张截图。24 对 Core ML 对照共 312 个窗口，测得输出的最大绝对差为 0；这是 Mac 虚拟机上的一致性检查，不是实机 ANE 性能或定位精度测试。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| [IMUNavigator_Unsigned.ipa](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/IMUNavigator_Unsigned.ipa) | 25,502,284 | `f79be93125843d2f8ab8899a8e4a2c8e05585a634ff4c8cfee375dbc3b70d6c1` |
+| [IMUNavigator_Feather_STORE.ipa](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/IMUNavigator_Feather_STORE.ipa) | 37,262,377 | `fa5ed2880b9e0a2e11cb1cf1b6a061ef18276b30eeac878669123e0a2384f719` |
+
+可在下载目录用 `shasum -a 256 -c SHA256SUMS.txt` 核对[发行校验清单](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.5-b425-beta.1/SHA256SUMS.txt)。两种打包方式逐项核对了全部 47 个条目的内容、顺序与权限，主 App 与 Live Activity 扩展均未签名。真机安装、跨 App 小窗、后台调度、传感器采集与功耗仍需实机验证。
