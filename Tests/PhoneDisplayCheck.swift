@@ -55,8 +55,12 @@ import Foundation
         precondition(limited.count==1 && limited[0].count==200)
         check(limited[0][199].y,101.9999)
 
-        let sparseEnds = (0..<20003).map { i in
-            fix(Double(i),31,100+Double(i)*0.0001,2,i == 1 || i == 20000)
+        var sparseEnds = [PhoneMapFix]()
+        for i in 0..<20003 {
+            let time = Double(i)
+            let longitude = 100.0 + time * 0.0001
+            let gap = (i == 1 || i == 20000)
+            sparseEnds.append(fix(time,31.0,longitude,2.0,gap))
         }
         let broken = PhoneMapFix.runs(sparseEnds)
         precondition(broken.first == [P(31,100)] && broken.last?.last == P(31,102.0002))
