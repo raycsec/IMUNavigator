@@ -31,8 +31,12 @@ enum JourneyBookmarks {
         lock.lock()
         defer { lock.unlock() }
         let file = url(id,in:directory)
-        do { try FileManager.default.removeItem(at:file) }
-        catch let err as CocoaError where err.code == .fileNoSuchFile { }
+        // Cocoa maps missing paths to different error codes on Darwin/Linux.
+        // The operation concerns one known filename, not a directory tree.
+        if unlink(file.path) != 0 {
+            let code = errno
+            if code != ENOENT { throw NSError(domain:NSPOSIXErrorDomain,code:Int(code)) }
+        }
     }
 
     /// Validate and stage before atomic publication. Never replace a good
@@ -59,7 +63,10 @@ enum JourneyBookmarks {
         let keys: Set<URLResourceKey> = [.fileSizeKey,.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey]
         let files = try fm.contentsOfDirectory(at:directory,includingPropertiesForKeys:Array(keys))
         var entries = [(URL,Date,Int)]()
-        for file in files where file != destination && file != staged {
+        // All entries come from this single directory; URL representations can
+        // differ on APFS (/var vs /private/var or an explicitly aliased parent).
+        let keptName = destination.lastPathComponent
+        for file in files where file.lastPathComponent != keptName && file.lastPathComponent != staged.lastPathComponent {
             guard let info = try? file.resourceValues(forKeys:keys), info.isRegularFile == true,
                   info.isSymbolicLink != true else { continue }
             if file.lastPathComponent.hasPrefix(".incoming-") {

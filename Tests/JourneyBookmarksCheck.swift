@@ -59,6 +59,16 @@ import Foundation
         precondition(retained == body)
         try JourneyBookmarks.remove(linkID,in:folder)
         precondition(!JourneyBookmarks.contains(linkID,in:folder))
+        // Alias the parent exactly as /var can resolve to /private/var on Apple.
+        let alias = root.appendingPathComponent("waypoint-alias")
+        try fm.createSymbolicLink(at:alias,withDestinationURL:folder)
+        try body.write(to:active,options:.atomic)
+        let aliasID = UUID()
+        try JourneyBookmarks.retain(active,id:aliasID,in:alias,maxBytes:4096,maxCount:1)
+        let aliasContents = try Data(contentsOf:JourneyBookmarks.url(aliasID,in:folder))
+        precondition(aliasContents == body)
+        try JourneyBookmarks.remove(aliasID,in:alias)
+        try JourneyBookmarks.remove(aliasID,in:alias)
         print("PASS journey archive: hard-link identity, old data after atomic replacement, capacity, rollback, pruning and deletion")
     }
 }

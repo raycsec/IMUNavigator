@@ -31,8 +31,9 @@ struct PhoneSpeedDisplay: Sendable {
     /// Called with the measurement's original timestamp mapped to system uptime,
     /// never with a refreshed age when an IMU callback reuses an old location.
     mutating func observeLocation(speed: Double, accuracy: Double, time: Double, now: Double) {
+        let age = now - time
         guard speed.isFinite, (0..<130).contains(speed), (0..<1.5).contains(accuracy),
-              time.isFinite, now.isFinite, now >= time, now-time < 2,
+              time.isFinite, now.isFinite, (0.0..<2.0).contains(age),
               time > (location?.time ?? -.infinity) else { return }
         let stationary = speed <= 0.25 && accuracy <= 0.65
         // An imprecise near-zero is not evidence that a vehicle stopped.
