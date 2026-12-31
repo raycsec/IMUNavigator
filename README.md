@@ -2,6 +2,14 @@
 
 # IMUNavigator · Raysec 4.2.2
 
+## 当前测试预发布 / Current prerelease
+
+**IMUNavigator 4.2.4（424）Beta 1**：[未签名 IPA 下载与 SHA-256 / Downloads](https://github.com/raycsec/IMUNavigator/releases/tag/v4.2.4-b424-beta.1) · [424 工程源码](https://github.com/raycsec/IMUNavigator/tree/1862d30d0948b63f883b7a60e892bacf37cd3254) · [424 README 与测试范围](https://github.com/raycsec/IMUNavigator/blob/work/consumer-phone-424/README.md)。
+
+普通版与适合 Feather 导入的 STORE 版内容相同，均须自行合法签名。iOS 模拟器 UI 测试通过 11/11，未进行真机安装、后台功耗或定位精度验收。此预发布不替代下方主线版本说明。后续经主线验证门发布的未签名 IPA 默认标为预发布，不更新 Latest。
+
+The two unsigned packages have identical app contents; use STORE for Feather. Build 424 passed 11/11 simulator UI tests, not physical-device validation. The 424 source is on its linked development branch, not merged into the mainline described below.
+
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
