@@ -115,11 +115,20 @@ struct TripSystemPlayerButton: View {
 }
 
 struct TripSystemPlayerHost: View {
+    @State private var open=false
+    var body:some View {
+        ZStack { if open { TripSystemPlayerPanel(open:$open) } }
+            .onReceive(NotificationCenter.default.publisher(for:.openTripSystemPlayer)) { _ in open=true }
+            .onReceive(NotificationCenter.default.publisher(for:.closeTripSystemPlayer)) { _ in open=false }
+    }
+}
+
+private struct TripSystemPlayerPanel: View {
+    @Binding var open:Bool
     @EnvironmentObject private var engine:SensorFusionEngine
     @Environment(\.scenePhase) private var phase
     @StateObject private var player=TripPiPPlayer()
     @StateObject private var feed=TripMediaFeed()
-    @State private var open=false
 
     var body:some View {
         VStack(spacing:4) {
@@ -153,13 +162,7 @@ struct TripSystemPlayerHost: View {
         }
         .padding(open ? 10 : 0).frame(maxWidth:open ? 296 : 0)
         .background(.regularMaterial,in:.rect(cornerRadius:14))
-        .onReceive(NotificationCenter.default.publisher(for:.openTripSystemPlayer)) { _ in
-            guard !open else { return };open=true
-        }
-        .onReceive(NotificationCenter.default.publisher(for:.closeTripSystemPlayer)) { _ in dismiss() }
-        .onChange(of:open) { _,show in
-            if show { feed.open(source:engine,player:player,foreground:phase == .active) }
-        }
+        .onAppear { feed.open(source:engine,player:player,foreground:phase == .active) }
         .onChange(of:phase) { _,p in
             if open {
                 if p == .background && !player.isActive && player.phase != .starting { dismiss() }
@@ -172,7 +175,7 @@ struct TripSystemPlayerHost: View {
         .onChange(of:player.isActive) { was,active in
             if was && !active { dismiss() }
         }
-        .onDisappear { dismiss() }
+        .onDisappear { feed.close();player.reset() }
     }
     private var status:String {
         if !AVPictureInPictureController.isPictureInPictureSupported() { return L("此设备不支持系统画中画") }

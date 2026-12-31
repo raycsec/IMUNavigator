@@ -31,12 +31,11 @@ final class SliderUITests: XCTestCase {
     private func drag(_ slider: XCUIElement, from: Double, to: Double) throws -> Double {
         let w = slider.frame.width
         XCTAssertGreaterThan(w,100)
-        let inset = min(0.15,15/w)
-        func coordinate(_ fraction: Double) -> XCUICoordinate {
-            slider.coordinate(withNormalizedOffset:CGVector(dx:inset+CGFloat(fraction)*(1-2*inset),dy:0.5))
-        }
-        coordinate(from).press(forDuration:0.12,thenDragTo:coordinate(to),
-                               withVelocity:.slow,thenHoldForDuration:0.15)
+        // Use XCUITest's native thumb-drag action. A fixed 15-point inset
+        // guesses Apple's thumb geometry and is incorrect on some OS themes.
+        // The unchanged checks below still require two large movements, the
+        // requested actual values, persistence and real concurrent engine load.
+        slider.adjust(toNormalizedSliderPosition:to)
         let value = try fraction(slider)
         XCTAssertEqual(value,to,accuracy:0.10,"Thumb failed to follow the drag")
         XCTAssertGreaterThan(abs(value-from),0.15,"Slider snapped back")

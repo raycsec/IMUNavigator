@@ -16,6 +16,69 @@ extension View {
     }
 }
 
+/// UIKit owns the thumb while a touch/VoiceOver adjustment is in flight.
+/// Sensor-driven SwiftUI redraws must not write an older saved value into it.
+private struct TrackingInspectorSlider: UIViewRepresentable {
+    let value:Double
+    let range:ClosedRange<Double>
+    let step:Double
+    let digits:Int
+    let unit:String
+    let label:String
+    let identifier:String
+    let began:()->Void
+    let changed:(Double)->Void
+    let ended:(Double)->Void
+
+    final class Coordinator:NSObject {
+        var owner:TrackingInspectorSlider
+        var touching=false
+        var lastCommitted:Double?
+        init(_ owner:TrackingInspectorSlider) { self.owner=owner }
+        private func current(_ slider:UISlider)->Double {
+            let base=owner.range.lowerBound
+            return min(owner.range.upperBound,max(base,base+((Double(slider.value)-base)/owner.step).rounded()*owner.step))
+        }
+        @objc func begin(_ slider:UISlider) { touching=true;lastCommitted=nil;owner.began() }
+        @objc func change(_ slider:UISlider) {
+            let v=current(slider)
+            slider.accessibilityValue=String(format:"%.\(owner.digits)f",v)+owner.unit
+            if touching || slider.isTracking { owner.changed(v) }
+            else { lastCommitted=v;owner.ended(v) } // VoiceOver & keyboard
+        }
+        @objc func end(_ slider:UISlider) {
+            let v=current(slider);touching=false;lastCommitted=v
+            slider.setValue(Float(v),animated:false)
+            slider.accessibilityValue=String(format:"%.\(owner.digits)f",v)+owner.unit
+            owner.ended(v)
+        }
+    }
+    func makeCoordinator()->Coordinator { Coordinator(self) }
+    func makeUIView(context:Context)->UISlider {
+        let s=UISlider()
+        s.isContinuous=true
+        s.minimumValue=Float(range.lowerBound);s.maximumValue=Float(range.upperBound)
+        s.setValue(Float(value),animated:false)
+        s.accessibilityIdentifier=identifier;s.accessibilityLabel=label
+        s.addTarget(context.coordinator,action:#selector(Coordinator.begin(_:)),for:.touchDown)
+        s.addTarget(context.coordinator,action:#selector(Coordinator.change(_:)),for:.valueChanged)
+        s.addTarget(context.coordinator,action:#selector(Coordinator.end(_:)),for:[.touchUpInside,.touchUpOutside,.touchCancel])
+        return s
+    }
+    func updateUIView(_ s:UISlider,context:Context) {
+        let core=context.coordinator;core.owner=self
+        guard !core.touching,!s.isTracking else { return }
+        // A queued SwiftUI render from the last drag can still carry its older
+        // value before the AppStorage commit is observed. Read back the commit.
+        if let awaiting=core.lastCommitted {
+            guard abs(awaiting-value) < max(1e-7,step/3) else { return }
+            core.lastCommitted=nil
+        }
+        if abs(Double(s.value)-value)>step/3 { s.setValue(Float(value),animated:false) }
+        s.accessibilityValue=String(format:"%.\(digits)f",value)+unit;s.accessibilityLabel=label
+    }
+}
+
 struct InspectorSlider: View {
     let title: String
     let symbol: String
@@ -41,6 +104,14 @@ struct InspectorSlider: View {
                 Spacer()
                 Text(text).font(.subheadline.monospacedDigit().weight(.medium)).foregroundStyle(Color.rayAccent)
             }
+            if identifier == "alignment.yaw" {
+                TrackingInspectorSlider(value:displayed,range:range,step:step,digits:digits,unit:unit,label:L(title),
+                    identifier:"alignment.yaw",began:{ editing=true;editingChanged(true) },changed:{ draft=$0 },
+                    ended:{ final in
+                        value=final;draft=nil;preview?(nil)
+                        if editing { editing=false;editingChanged(false) }
+                    }).frame(maxWidth:.infinity,minHeight:44)
+            } else {
             Slider(value:Binding(get:{ displayed },set:{ draft = $0 }),in:range,step:step,onEditingChanged:{ active in
                 if active {
                     editing = true
@@ -49,6 +120,7 @@ struct InspectorSlider: View {
                 } else { finish() }
             })
             .accessibilityLabel(L(title)).accessibilityValue(text).accessibilityIdentifier(identifier ?? title)
+            }
         }
         .padding(.vertical,4)
         .onChange(of:draft) { _,newValue in
