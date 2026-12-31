@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import AVFoundation
@@ -228,6 +229,7 @@ private final class PhonePrivacyStore: NSObject, ObservableObject, CLLocationMan
 }
 
 struct PhonePrivacyView: View {
+    let engine: SensorFusionEngine
     @StateObject private var store = PhonePrivacyStore()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -259,6 +261,9 @@ struct PhonePrivacyView: View {
             Section {
                 capability("实时活动与灵动岛",store.activitiesEnabled ? "系统允许实时活动" : "系统未允许实时活动","rectangle")
                 capability("视频画中画",AVPictureInPictureController.isPictureInPictureSupported() ? "系统支持，播放时仍需可用" : "此设备不支持","pip")
+                TimelineView(.periodic(from:.now,by:1)) { _ in
+                    capability("相机当前状态",engine.cameraFeedPresentation.titleKey,"camera")
+                }
                 capability("深度场景能力",ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) ? "支持场景深度，仍需前台相机" : "此设备不支持","cube")
                 capability("后台记录",!background ? "应用内已关闭" : (store.states[.location]?.locationGranted == true ? "已开启；开始记录后可尝试后台运行" : "等待定位权限"),"clock")
                 capability("蓝牙设备状态",store.radioKey,"antenna.radiowaves.left.and.right")

@@ -18,6 +18,7 @@ struct ActivityPresentation {
     }
     var source: String {
         if stale { return L("等待采样") }
+        if let feed = state.cameraFeed, feed == .interrupted || feed == .paused { return L(feed.titleKey) }
         if state.phase == .searching { return L("环扫原场景") }
         if state.phase == .matching { return L("保持稳定") }
         if state.phase == .coasting || state.phase == .uncertain { return "INS" }

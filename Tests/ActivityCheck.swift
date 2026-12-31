@@ -26,6 +26,16 @@ import Foundation
         approximate.heightUncertain = true
         let afterGap = try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(approximate))
         precondition(afterGap.heightUncertain == true && decoded.heightUncertain == nil)
+        typealias Feed = Snapshot.CameraFeed
+        for now in [10.0,10.4,10.99] {
+            precondition(Feed.state(recording:true,foreground:true,camera:true,interrupted:false,lastFrame:10,now:now) == .receiving)
+            precondition(Feed.state(recording:true,foreground:true,camera:true,interrupted:true,lastFrame:10,now:now) == .interrupted)
+            precondition(Feed.state(recording:true,foreground:false,camera:true,interrupted:false,lastFrame:10,now:now) == .paused)
+        }
+        precondition(Feed.state(recording:false,foreground:true,camera:false,interrupted:false,lastFrame:10,now:10) == .idle)
+        for t in [8.0,11.0,Double.nan,Double.infinity] {
+            precondition(Feed.state(recording:true,foreground:true,camera:true,interrupted:false,lastFrame:10,now:t) == .waiting)
+        }
         let now=Date(timeIntervalSince1970:10_000)
         precondition(Snapshot.staleDate(wall:now,uptime:120,lastSample:115) == now.addingTimeInterval(13))
         precondition(Snapshot.staleDate(wall:now.addingTimeInterval(3),uptime:123,lastSample:115) == now.addingTimeInterval(13))

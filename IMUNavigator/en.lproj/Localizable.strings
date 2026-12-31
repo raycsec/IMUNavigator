@@ -612,3 +612,9 @@
 "检查蓝牙设备状态" = "Check Bluetooth hardware";
 "前台记录附近蓝牙信标" = "Record nearby Bluetooth beacons in foreground";
 "观测时间未知" = "Observation time unavailable";
+"相机未在采集" = "Camera not capturing";
+"相机已暂停，未采集新帧" = "Camera paused; no new frames";
+"相机采集中断，未采集新帧" = "Camera interrupted; no new frames";
+"等待新的相机帧" = "Waiting for a new camera frame";
+"前台已收到相机帧" = "Camera frames received in foreground";
+"相机当前状态" = "Current camera activity";

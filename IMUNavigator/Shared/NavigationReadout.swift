@@ -67,6 +67,30 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     var heightUncertain: Bool? = nil
     var speedAvailable: Bool? = nil // Optional for already-running activities.
     var speedEstimated: Bool? = nil
+    var cameraFeed: CameraFeed? = nil
+
+    enum CameraFeed: String, Codable, Hashable, Sendable {
+        case idle, paused, interrupted, waiting, receiving
+        static func state(recording: Bool, foreground: Bool, camera: Bool, interrupted: Bool,
+                          lastFrame: Double, now: Double) -> Self {
+            guard recording else { return .idle }
+            guard foreground else { return .paused }
+            guard camera else { return .idle }
+            if interrupted { return .interrupted }
+            let age = now-lastFrame
+            return lastFrame.isFinite && lastFrame>0 && (0.0..<1.0).contains(age) ? .receiving : .waiting
+        }
+        var titleKey: String {
+            switch self {
+            case .idle: "相机未在采集"
+            case .paused: "相机已暂停，未采集新帧"
+            case .interrupted: "相机采集中断，未采集新帧"
+            case .waiting: "等待新的相机帧"
+            case .receiving: "前台已收到相机帧"
+            }
+        }
+    }
+
 
     static func normalized(_ angle: Double) -> Double {
         (angle.truncatingRemainder(dividingBy:360)+360).truncatingRemainder(dividingBy:360)
@@ -120,7 +144,7 @@ nonisolated struct ActivityCadence {
         let dt = now-time
         if let last, !force, dt<5 {
             guard dt>=1 else { return false }
-            let mode = next.phase != last.phase || next.background != last.background ||
+            let mode = next.phase != last.phase || next.background != last.background || next.cameraFeed != last.cameraFeed ||
                 next.heightUncertain != last.heightUncertain || next.speedAvailable != last.speedAvailable ||
                 next.speedEstimated != last.speedEstimated ||
                 (next.leg == nil) != (last.leg == nil)

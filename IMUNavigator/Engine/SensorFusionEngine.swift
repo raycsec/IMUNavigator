@@ -199,6 +199,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     var worldYaw: Double { bridge.cameraYaw }
     private let scene = SceneStore()
     var lastPresentationSampleDate: Date? { lastFrameDate }
+    private var cameraFeedUptime = -Double.infinity
+    var cameraFeedPresentation: NavigationReadout.CameraFeed {
+        NavigationReadout.CameraFeed.state(recording:isRecording,foreground:awake && !backgroundMode,
+            camera:cameraActive,interrupted:confidence=="Interrupted",lastFrame:cameraFeedUptime,
+            now:ProcessInfo.processInfo.systemUptime)
+    }
     var sceneSnapshot: CloudSnapshot? { scene.snapshot }
     var hasSceneDepth: Bool {
         cameraActive && ((depthCoverage != nil && ProcessInfo.processInfo.systemUptime-depthTime<0.9) || scene.recentDepth)
@@ -1113,6 +1119,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         localization.cancel()
         if isRecording && cameraActive { drainMotion() }
         cameraActive = false
+        cameraFeedUptime = -.infinity
         arSession.pause()
         confidence = "Paused"
         releaseVisual()
@@ -1182,6 +1189,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard isRecording, !backgroundMode, UIApplication.shared.applicationState == .active else { return }
         releaseVisual()
         cameraActive = true
+        cameraFeedUptime = -.infinity
         cameraStart = ProcessInfo.processInfo.systemUptime
         if reset { scene.reset(); localization.resetScan() }
         bridge.begin(at:cameraStart,reset:reset)
@@ -1220,6 +1228,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard !localization.busy,!localization.searching else { return }
         releaseVisual()
         cameraActive = true
+        cameraFeedUptime = -.infinity
         cameraStart = ProcessInfo.processInfo.systemUptime
         scene.reset()
         localization.resetScan()
@@ -1265,7 +1274,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func sessionWasInterrupted(_ session: ARSession) {
         guard cameraActive else { return }
         releaseVisual()
+        cameraFeedUptime = -.infinity
         confidence = "Interrupted"
+        updateLiveActivity()
     }
 
     func sessionInterruptionEnded(_ session: ARSession) {
@@ -1286,6 +1297,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard closingAt == nil,cameraActive,isRecording,frame.timestamp>=cameraStart,frame.timestamp>nav.visualTime,
               abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.25 else { return }
+        cameraFeedUptime = frame.timestamp
         let settings = AppSettings.shared
         // Local depth display is independent of world tracking. Vehicle/interior
         // observations remain excluded from ground speed, SLAM and route history.
@@ -1827,7 +1839,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if nav.outageSeconds>0 { return .coasting }
         if transit || nav.isRiding { return .riding }
         if confidence=="晃动" { return .shaking }
-        if cameraActive && !bridge.ready { return .matching }
+        if cameraActive && confidence != "Interrupted" && !bridge.ready { return .matching }
         if nav.stopped { return .still }
         return nav.usedVisual ? .fusion : .inertial
     }
@@ -1844,7 +1856,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         return NavigationReadout(phase:phase,started:activityStart,background:backgroundMode,distance:nav.distance,
             speed:ended ? 0 : (reading.speed ?? 0),height:nav.position.z,heading:heading,leg:leg,
             transit:transit || nav.isRiding,source:engine,heightUncertain:heightUncertain,
-            speedAvailable:ended || reading.speed != nil,speedEstimated:!ended && reading.source.estimated)
+            speedAvailable:ended || reading.speed != nil,speedEstimated:!ended && reading.source.estimated,cameraFeed:cameraFeedPresentation)
     }
 
     func setActivityEnabled(_ enabled: Bool) {

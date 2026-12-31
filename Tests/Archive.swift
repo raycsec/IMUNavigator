@@ -78,7 +78,7 @@ import SQLite3
             let p=TrackingPoint(id:n,timestamp:Double(n)/100,source:.pedometerPDR,x:Double(n),y:0,z:0,speed:1,
                 heading:0,stepDisplacement:1,headingChange:0,distanceFromStart:Double(n),bearingFromStart:0,
                 cumulativeError:0,instantaneousError:nil,residual:0,accResidual:nil,isZUPTActive:false,
-                slamConfidence:"-",latitude:nil,longitude:nil,gnssAccuracy:nil,barometerAltitude:nil,
+                slamConfidence:"-",latitude:nil,longitude:nil,gnssAccuracy:nil,gnssAltitude:nil,barometerAltitude:nil,
                 acceleration:nil,rotationRate:nil,bleDevices:nil)
             writer.append(p,distance:Double(n))
         }
