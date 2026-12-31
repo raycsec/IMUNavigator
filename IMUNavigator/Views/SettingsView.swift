@@ -225,6 +225,9 @@ private struct SettingsFormContent: View, Equatable {
                     navigation.listRowInsets(EdgeInsets(top:16,leading:16,bottom:16,trailing:16))
                 }.listRowBackground(Color.rayCard)
                 Section {
+                    NavigationLink { PhonePrivacyView() } label: {
+                        Label("权限与系统能力",systemImage:"hand.raised")
+                    }.accessibilityIdentifier("settings.privacy")
                     NavigationLink { RecordingSettings(engine:engine) } label: {
                         Label("采样与存储",systemImage:"archivebox")
                     }

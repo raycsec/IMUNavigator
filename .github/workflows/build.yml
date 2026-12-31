@@ -38,6 +38,8 @@ jobs:
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/VelocityApplicationCheck.swift -o /tmp/velocity
           /tmp/velocity
           python3 Tools/check_locales.py
+          swiftc -O IMUNavigator/Engine/PhonePrivacyPolicy.swift Tests/PhonePrivacyCheck.swift -o /tmp/phone-privacy
+          /tmp/phone-privacy
           python3 -B Tests/store_ipa_check.py
           python3 -B Tests/phone_diagnostic_summary_check.py
           swiftc -O IMUNavigator/Views/PhoneDisplayGeometry.swift Tests/PhoneDisplayCheck.swift -o /tmp/phone-display

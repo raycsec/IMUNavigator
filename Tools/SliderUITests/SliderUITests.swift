@@ -309,4 +309,45 @@ final class SliderUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRealLocationPrivacyDecisionAndReturn() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        let spring = XCUIApplication(bundleIdentifier:"com.apple.springboard")
+        app.launchArguments = ["--preview-settings","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        defer { app.terminate(); app.resetAuthorizationStatus(for:.location) }
+        func status(_ value:String) -> XCUIElement {
+            app.descendants(matching:.any).matching(NSPredicate(format:"identifier == %@ AND label == %@",
+                "privacy.location.status",value)).firstMatch
+        }
+        for allow in [false,true] {
+            app.terminate(); app.resetAuthorizationStatus(for:.location); app.launch()
+            let link = app.buttons["settings.privacy"]
+            XCTAssertTrue(link.waitForExistence(timeout:15),app.debugDescription); link.tap()
+            let request = app.buttons["privacy.location.request"]
+            XCTAssertTrue(status("Not requested").waitForExistence(timeout:8),app.debugDescription)
+            XCTAssertTrue(request.exists)
+            XCTAssertFalse(spring.alerts.firstMatch.exists,"Opening settings must not prompt")
+            request.tap()
+            let labels = allow ? ["Allow While Using App","While Using the App","使用 App 时允许"] :
+                                 ["Don’t Allow","Don't Allow","不允许"]
+            let button = spring.alerts.buttons.matching(NSPredicate(format:"label IN %@",labels)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:10),spring.debugDescription); button.tap()
+            let decided = allow ? "While using the app" : "Denied"
+            XCTAssertTrue(status(decided).waitForExistence(timeout:10),app.debugDescription)
+            XCTAssertFalse(request.exists,"A determined status must not prompt again")
+            if !allow {
+                let manage = app.buttons["privacy.location.settings"]
+                XCTAssertTrue(manage.isHittable); manage.tap()
+                let settings = XCUIApplication(bundleIdentifier:"com.apple.Preferences")
+                XCTAssertTrue(settings.wait(for:.runningForeground,timeout:10))
+                app.activate()
+                XCTAssertTrue(status(decided).waitForExistence(timeout:8),app.debugDescription)
+                XCTAssertFalse(request.exists)
+            }
+            let shot=XCTAttachment(screenshot:app.screenshot())
+            shot.name = "System location decision: "+decided; shot.lifetime = .keepAlways; add(shot)
+        }
+    }
+
 }
