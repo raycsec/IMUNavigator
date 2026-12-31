@@ -472,7 +472,10 @@ private struct HardwareSettings: View {
                 } label: { Label("Core ML",systemImage:"bolt") }
                 .onChange(of:backend) { _,_ in engine.changeModelBackend() }
             } footer: {
-                Text("Core ML 会按模型算子和设备选择执行单元；选择 ANE 不代表每个算子都在 ANE 上运行。")
+                VStack(alignment:.leading,spacing:4) {
+                    Text("Core ML 会按模型算子和设备选择执行单元；选择 ANE 不代表每个算子都在 ANE 上运行。")
+                    Text("此版本后台仅在系统提供导航执行机会时使用 CPU，未启用后台神经引擎。")
+                }
             }.listRowBackground(Color.rayCard)
             Section {
                 Toggle(isOn:$hud) { Label("Metal Performance HUD",systemImage:"speedometer") }
@@ -750,6 +753,11 @@ private struct ModelInspector: View {
                     .monospacedDigit()
             }.font(.subheadline)
             if engine.isRecording {
+                let receipt = name == "RoNIN" ? engine.debugState.shortEvidence : engine.debugState.sequenceEvidence
+                Text(LF("有效 %lld · 候选 %lld · 已采用 %lld",Int64(receipt.fresh),Int64(receipt.eligible),Int64(receipt.adopted)))
+                    .font(.caption.monospacedDigit()).foregroundStyle(Color.rayMuted)
+                Text(LF("后台输出 %lld · 后台采用 %lld",Int64(receipt.backgroundEmitted),Int64(receipt.backgroundAdopted)))
+                    .font(.caption.monospacedDigit()).foregroundStyle(Color.rayMuted)
                 let duration = name == "RoNIN" ? engine.debugState.shortApplied : engine.debugState.sequenceApplied
                 Text(LF("参与融合 %.1f 秒",duration)).font(.caption.monospacedDigit())
                     .foregroundStyle(duration>0 ? Color.rayAccent : Color.rayMuted)
@@ -772,6 +780,7 @@ private struct ModelInspector: View {
                 let debug = engine.debugState
                 InstrumentCard(title:"模型运行",icon:"chart.bar") {
                     VStack(alignment:.leading,spacing:9) {
+                        LabeledContent("模型调度",value:L(debug.modelContext.rawValue))
                         LabeledContent("IMU 实测频率",value:String(format:"%.1f Hz",debug.imuFPS))
                         LabeledContent("合计推理频率",value:String(format:"%.1f Hz",debug.mlFPS))
                         if engine.isRecording {

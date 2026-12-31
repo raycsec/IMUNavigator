@@ -540,3 +540,11 @@
 "权限与系统能力" = "Permissions and Capabilities";
 "请求系统授权" = "Request system access";
 "在系统设置中管理" = "Manage in System Settings";
+"前台策略" = "Foreground policy";
+"界面未激活，暂停推理" = "Inactive · inference paused";
+"后台有采样时使用 CPU" = "Background · CPU on live samples";
+"后台无授权执行机会，暂停推理" = "Background · no authorized opportunity";
+"有效 %lld · 候选 %lld · 已采用 %lld" = "Fresh %lld · eligible %lld · used %lld";
+"后台输出 %lld · 后台采用 %lld" = "Background outputs %lld · used %lld";
+"模型调度" = "Inference policy";
+"此版本后台仅在系统提供导航执行机会时使用 CPU，未启用后台神经引擎。" = "This build uses CPU only during a system-granted background navigation opportunity. Background Neural Engine is not enabled.";

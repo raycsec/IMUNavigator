@@ -61,6 +61,7 @@ private final class RecoveryBatch {
 
 final class Continuity {
     private var session: CLBackgroundActivitySession?
+    var hasLocationSession: Bool { session != nil } // Held, not a promise of execution.
     private var batch: RecoveryBatch?
     private let backup = DispatchQueue(label:"com.raysec.recorder",qos:.utility)
     private var coveredUntil = Date.distantPast

@@ -41,6 +41,9 @@ struct SystemDebugState {
     var sequenceCount = 0
     var imuFPS: Double = 0.0
     var mlFPS: Double = 0.0
+    var shortEvidence = PhoneModelEvidence()
+    var sequenceEvidence = PhoneModelEvidence()
+    var modelContext = PhoneModelContext.foreground
 }
 
 enum LogLevel: String, CaseIterable, Comparable {
@@ -238,6 +241,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         fpsTime = 0
         debugState.shortApplied = 0
         debugState.sequenceApplied = 0
+        modelFusion.resetEvidence()
         initialShort = modelFusion.shortCount
         initialSequence = modelFusion.sequenceCount
         lastPredictions = initialShort+initialSequence
@@ -247,6 +251,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func updateModelInfo(applied: Bool) {
+        debugState.shortEvidence = modelFusion.shortEvidence
+        debugState.sequenceEvidence = modelFusion.sequenceEvidence
+        debugState.modelContext = modelFusion.context
         debugState.recurrentStatus = modelFusion.sequenceStatus
         debugState.mlStatus = modelFusion.shortStatus
         debugState.shortPrediction = modelFusion.shortPrediction
@@ -664,7 +671,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         config = SamplingPolicy()
         scene.reset()
         scene.configure(.saved())
-        modelFusion.setBackground(false)
+        setModelContext(.foreground)
         modelFusion.reset(calibration:true)
         resetModelCounters()
         visualWalkSince = nil
@@ -865,6 +872,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             fields["selection"] = debugState.selectorStatus
             fields["ronin_count"] = String(debugState.shortCount)
             fields["tartan_count"] = String(debugState.sequenceCount)
+            fields["model_execution_context"] = modelFusion.context.rawValue
+            for (model,receipt) in [("ronin",modelFusion.shortEvidence),("tartan",modelFusion.sequenceEvidence)] {
+                fields[model+"_fresh"] = String(receipt.fresh)
+                fields[model+"_eligible"] = String(receipt.eligible)
+                fields[model+"_adopted"] = String(receipt.adopted)
+                fields[model+"_background_emitted"] = String(receipt.backgroundEmitted)
+                fields[model+"_background_adopted"] = String(receipt.backgroundAdopted)
+            }
             fields["ronin_gate"] = debugState.shortReason
             fields["tartan_gate"] = debugState.sequenceReason
             fields["velocity_applied"] = String(nav.usedLearned)
@@ -973,6 +988,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func changeSensors() {
         guard isRecording else { return }
         updatePolicy(at:ProcessInfo.processInfo.systemUptime)
+        refreshBackgroundModelContext()
     }
 
     private func updatePolicy(at time: Double) {
@@ -1022,7 +1038,31 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard isRecording else { return }
         configureLocation()
         continuity.setBackgroundEnabled(enabled)
+        refreshBackgroundModelContext()
         if !enabled && backgroundMode { stopRecording() }
+    }
+
+    // A navigation/location session and callbacks are the execution opportunity.
+    // Neither ActivityKit nor entitlement metadata is a source of runtime time.
+    private func setModelContext(_ next: PhoneModelContext) {
+        guard modelFusion.context != next else { return }
+        modelFusion.setContext(next)
+        updateModelInfo(applied:false)
+        if isRecording { Diagnostics.shared.event("model.context",["state":next.rawValue]) }
+    }
+
+    private func refreshBackgroundModelContext() {
+        guard backgroundMode else { return }
+        let status = location.authorizationStatus
+        let next = PhoneModelContext.background(recording:isRecording,
+            enabled:AppSettings.shared.enableBackgroundRecording,requestedLocation:AppSettings.shared.recordGNSS,
+            authorized:status == .authorizedAlways || status == .authorizedWhenInUse,
+            hasLocationSession:continuity.hasLocationSession)
+        setModelContext(next)
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        refreshBackgroundModelContext()
     }
 
     private func releaseVisual() {
@@ -1036,7 +1076,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     @objc private func resignActive() {
         awake = false
         configureMotion()
-        modelFusion.setBackground(true)
+        setModelContext(.inactive)
         guard isRecording else { return }
         resumePausedSession = cameraActive && !localization.searching
         suspendCamera()
@@ -1053,12 +1093,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     @objc private func background() {
         guard isRecording, !backgroundMode else { return }
-        modelFusion.setBackground(true)
+        setModelContext(.inactive)
         if cameraActive { suspendCamera() }
         drainMotion()
         if !AppSettings.shared.enableBackgroundRecording { stopRecording(); return }
         let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
         backgroundMode = true
+        refreshBackgroundModelContext()
         continuity.background()
         recordTransition("background")
         statusText = "Background"
@@ -1072,7 +1113,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     @objc private func resume() {
         awake = true
         configureMotion()
-        modelFusion.setBackground(false)
+        setModelContext(.foreground)
         guard isRecording, UIApplication.shared.applicationState == .active else { return }
         sessionClock.refresh(uptime:ProcessInfo.processInfo.systemUptime,wall:Date())
         drainMotion()
@@ -1559,6 +1600,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                                pressureMotion:settings.recordBarometer && pressure.sustained,resolvedVehicle:riding)
         guard elapsed > 0 else { return }
         if nav.usedLearned {
+            modelFusion.recordAdoption()
             let selected = modelFusion.choice
             if selected=="RoNIN" || selected=="融合" { debugState.shortApplied += elapsed }
             if selected=="TartanIMU" || selected=="融合" { debugState.sequenceApplied += elapsed }

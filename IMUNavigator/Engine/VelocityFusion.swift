@@ -1,6 +1,27 @@
 import Foundation
 import simd
 
+// Receipts count completed, fresh, eligible and actually used windows separately.
+// They are not hardware telemetry and can never prove an ANE operator executed.
+nonisolated struct PhoneModelEvidence: Equatable, Sendable {
+    var emitted = 0, fresh = 0, eligible = 0, adopted = 0
+    var backgroundEmitted = 0, backgroundAdopted = 0
+}
+
+nonisolated enum PhoneModelContext: String {
+    case foreground = "前台策略"
+    case inactive = "界面未激活，暂停推理"
+    case backgroundCPU = "后台有采样时使用 CPU"
+    case noBackgroundOpportunity = "后台无授权执行机会，暂停推理"
+
+    var acceptsWork: Bool { self == .foreground || self == .backgroundCPU }
+
+    static func background(recording: Bool, enabled: Bool, requestedLocation: Bool,
+                           authorized: Bool, hasLocationSession: Bool) -> Self {
+        recording && enabled && requestedLocation && authorized && hasLocationSession ? .backgroundCPU : .noBackgroundOpportunity
+    }
+}
+
 @MainActor
 final class VelocityFusion {
     private enum Mode { case idle, diagnostic, navigation }
@@ -18,7 +39,16 @@ final class VelocityFusion {
         var raw: (Double,SIMD2<Double>)?
         var estimate: VelocityCandidate?
         var count = 0
+        var evidence = PhoneModelEvidence()
+        var lastAdoptedTime = -Double.infinity
         var lastFix = -Double.infinity
+
+        mutating func recordAdoption(background: Bool) {
+            guard let stamp = estimate?.time, stamp != lastAdoptedTime else { return }
+            lastAdoptedTime = stamp
+            evidence.adopted += 1
+            if background { evidence.backgroundAdopted += 1 }
+        }
 
         mutating func clear(_ reason: Reason) {
             self.reason = reason
@@ -52,7 +82,22 @@ final class VelocityFusion {
     private var lastTime = -Double.infinity
     private var lastTurn = -Double.infinity
     private var lastShortRequest = -Double.infinity
-    private var background = false
+    private(set) var context: PhoneModelContext = .foreground
+    private var background: Bool { context != .foreground }
+    var shortEvidence: PhoneModelEvidence { short.evidence }
+    var sequenceEvidence: PhoneModelEvidence { sequence.evidence }
+    func resetEvidence() {
+        short.evidence = PhoneModelEvidence()
+        sequence.evidence = PhoneModelEvidence()
+        short.lastAdoptedTime = -.infinity
+        sequence.lastAdoptedTime = -.infinity
+    }
+
+    // Called only after the existing filter actually uses the candidate.
+    func recordAdoption() {
+        if choice == "RoNIN" || choice == "融合" { short.recordAdoption(background:background) }
+        if choice == "TartanIMU" || choice == "融合" { sequence.recordAdoption(background:background) }
+    }
     private var mode = Mode.idle
     private var short = Output()
     private var sequence = Output()
@@ -127,10 +172,25 @@ final class VelocityFusion {
     }
 
     func setBackground(_ value: Bool) {
-        shortModel.switchToBackgroundMode(value)
-        sequenceModel.switchToBackgroundMode(value)
-        if value != background { reset(calibration:false) }
-        background = value
+        setContext(value ? .backgroundCPU : .foreground)
+    }
+
+    func setContext(_ next: PhoneModelContext) {
+        guard context != next else { return }
+        let hadWork = context.acceptsWork
+        context = next
+        shortModel.switchToBackgroundMode(next != .foreground)
+        sequenceModel.switchToBackgroundMode(next != .foreground)
+        // Invalidate an outstanding callback immediately, but don't reset twice
+        // when inactive -> background follows while no work could have occurred.
+        if hadWork { reset(calibration:false) }
+        if next.acceptsWork {
+            short.clear(.collecting)
+            sequence.clear(.collecting)
+        } else {
+            short.status = L(next.rawValue)
+            sequence.status = L(next.rawValue)
+        }
     }
 
     func visual(time: Double, point: Vector?) {
@@ -174,10 +234,13 @@ final class VelocityFusion {
         output.status = info
         guard let value, length(value).isFinite else { return }
         output.count += 1
+        output.evidence.emitted += 1
+        if background { output.evidence.backgroundEmitted += 1 }
         guard stamp.valid(generation:generation,sensor:lastTime,uptime:clock(),ttl:recurrent ? 0.5 : 0.35) else {
             output.reason = .stale
             return
         }
+        output.evidence.fresh += 1
         output.raw = (stamp.time,value)
         guard mode == .navigation && stamp.time-lastDiagnostic>=1 else { output.reason = .diagnostic; return }
         guard stamp.time-lastTurn>=1 else { output.reason = .turning; return }
@@ -189,6 +252,7 @@ final class VelocityFusion {
         output.reason = reference == nil ? .reference : (gate.fitted ? .checking : .calibrating)
         if let estimate = gate.estimate(value,time:stamp.time,vehicle:platform == true) {
             output.estimate = estimate
+            output.evidence.eligible += 1
             output.reason = .ready
         }
     }
@@ -220,7 +284,7 @@ final class VelocityFusion {
               diagnostics: Bool = false) -> Vector? {
         confidence = 0
         choice = "旁路"
-        guard time.isFinite, time>lastTime else { return nil }
+        guard context.acceptsWork, time.isFinite, time>lastTime else { return nil }
         if let previous = platform, previous != riding { reset(calibration:true) }
         if hot {
             if lastTime.isFinite { reset(calibration:false) }

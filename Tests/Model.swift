@@ -12,8 +12,16 @@ private final class PolicyProbe: @unchecked Sendable {
     private let firstLoad: DispatchSemaphore?
     private var loads = [MLComputeUnits]()
     var attempted: [MLComputeUnits] { lock.withLock { loads } }
-    var hot = false
-    var rejectCPU = false
+    private var hotValue = false
+    private var rejectValue = false
+    var hot: Bool {
+        get { lock.withLock { hotValue } }
+        set { lock.withLock { hotValue = newValue } }
+    }
+    var rejectCPU: Bool {
+        get { lock.withLock { rejectValue } }
+        set { lock.withLock { rejectValue = newValue } }
+    }
 
     init(firstLoad: DispatchSemaphore? = nil) { self.firstLoad = firstLoad }
 
@@ -328,6 +336,10 @@ private final class PolicyProbe: @unchecked Sendable {
                          learned:candidate,learnedConfidence:engine.confidence)
             if i<500 || i>=1800 { precondition(candidate==nil && engine.confidence==0 && !nav.usedLearned) }
             if let candidate, nav.usedLearned, engine.choice==target || engine.choice=="融合" {
+                engine.recordAdoption()
+                let a = engine.shortEvidence, b = engine.sequenceEvidence
+                engine.recordAdoption() // same window on another IMU tick must not double count
+                precondition(a == engine.shortEvidence && b == engine.sequenceEvidence)
                 precondition(engine.confidence>0 && engine.confidence<=1)
                 precondition(length(candidate-Vector(-speed,0,0))<0.55)
                 if vision && nav.usedVisual { verified = true }
@@ -339,6 +351,9 @@ private final class PolicyProbe: @unchecked Sendable {
                 precondition(!engine.inFlight)
             }
         }
+        let receipt = recurrent ? engine.sequenceEvidence : engine.shortEvidence
+        precondition(receipt.adopted>0 && receipt.adopted<=receipt.eligible && receipt.eligible<=receipt.fresh &&
+                     receipt.fresh<=receipt.emitted && receipt.backgroundAdopted==0)
         precondition(verified && stepAided && inertial && nav.stopped,"missing calibrated \(target) output")
         print("PASS Core ML -> held-out validation -> applied to VIO, PDR and INS",target)
     }
@@ -413,6 +428,87 @@ private final class PolicyProbe: @unchecked Sendable {
         }
     }
 
+    // Actual Core ML model loads and predictions with an injected lifecycle;
+    // this is not a claim that macOS/Simulator reproduced iPhone lock-screen timing.
+    @MainActor private static func phoneExecutionBoundary(shortURL:URL,sequenceURL:URL) async throws {
+        for flag in 0..<32 {
+            let next = PhoneModelContext.background(recording:flag&1 != 0,enabled:flag&2 != 0,
+                requestedLocation:flag&4 != 0,authorized:flag&8 != 0,hasLocationSession:flag&16 != 0)
+            precondition(next == (flag==31 ? .backgroundCPU : .noBackgroundOpportunity))
+        }
+        let gate = DispatchSemaphore(value:0)
+        let short = PolicyProbe(firstLoad:gate), seq = PolicyProbe(firstLoad:gate)
+        short.requested = .cpuOnly
+        seq.requested = .cpuOnly
+        var t = 0.0
+        let e = VelocityFusion(short:RoNINModelWrapper(url:shortURL,environment:short.environment),
+                               sequence:StreamingVelocity(url:sequenceURL,environment:seq.environment),clock:{ t })
+        let identity=simd_quatd(angle:0,axis:Vector(0,0,1)), g=Vector(0,0,MotionAxes.g)
+        func feed(_ start:Int,_ stop:Int,hot:Bool = false) {
+            for i in start...stop {
+                t = Double(i)/100
+                let fix = GroundObservation(time:t,speed:1,velocity:Vector(1,0,0),sigma:0.2)
+                _ = e.tick(time:t,rotation:identity,force:g,gyro:.zero,specific:g,globalRate:.zero,
+                           walking:true,riding:false,fix:fix,visual:false,hot:hot,yaw:0)
+            }
+        }
+        func settle() async throws {
+            for _ in 0..<500 where e.inFlight { try await Task.sleep(for:.milliseconds(10)) }
+            precondition(!e.inFlight)
+        }
+        e.setContext(.backgroundCPU)
+        feed(0,100)
+        for _ in 0..<500 where short.attempted.isEmpty || seq.attempted.isEmpty {
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        precondition(short.attempted == [.cpuOnly] && seq.attempted == [.cpuOnly])
+        e.setContext(.noBackgroundOpportunity) // revoke before the worker loads return
+        gate.signal(); gate.signal()
+        feed(101,250)
+        precondition(!e.inFlight && e.shortEvidence.emitted == 0 && e.sequenceEvidence.emitted == 0)
+        e.setContext(.inactive)
+        feed(251,355)
+        precondition(short.attempted == [.cpuOnly] && seq.attempted == [.cpuOnly])
+        e.setContext(.backgroundCPU)
+        feed(356,457)
+        try await settle()
+        for receipt in [e.shortEvidence,e.sequenceEvidence] {
+            precondition(receipt.emitted==1 && receipt.fresh==1 && receipt.backgroundEmitted==1)
+            precondition(receipt.eligible==0 && receipt.adopted==0 && receipt.backgroundAdopted==0)
+        }
+        let loads = short.attempted
+        feed(458,578,hot:true)
+        precondition(e.shortReason==L("温控暂停"))
+        e.setContext(.foreground)
+        feed(579,680)
+        try await settle()
+        precondition(short.attempted == loads && seq.attempted == loads)
+        precondition(e.shortEvidence.emitted == 2 && e.sequenceEvidence.emitted == 2)
+        precondition(e.shortEvidence.backgroundEmitted == 1 && e.sequenceEvidence.backgroundEmitted == 1)
+        e.resetEvidence()
+        precondition(e.shortEvidence == PhoneModelEvidence() && e.sequenceEvidence == PhoneModelEvidence())
+
+        // Heat arrives DURING a real model load, after the initial dispatch check.
+        // This is not a compute failure and must not trigger another backend load.
+        let temperature = PolicyProbe()
+        temperature.requested = .cpuOnly
+        let ordinary = temperature.environment
+        let heating = ModelEnvironment(policy:ordinary.policy,hot:ordinary.hot,load:{ url,config in
+            let result = try ordinary.load(url,config)
+            temperature.hot = true
+            return result
+        })
+        let heated = RoNINModelWrapper(url:shortURL,environment:heating)
+        for i in 0...200 { heated.pushData(timestamp:Double(i)/200,acc:g,gyro:.zero) }
+        let withheld = await ronin(heated,at:1)
+        precondition(withheld == nil && temperature.attempted == [.cpuOnly])
+        temperature.hot = false
+        let cooled = await ronin(heated,at:1)
+        precondition(cooled != nil && temperature.attempted == [.cpuOnly])
+        print("PASS heat during real model loading blocks work until cooled without reloading")
+        print("PASS 32 opportunity combinations, late load rejected on revoke, no inactive work, bounded CPU resume, heat, fresh versus used receipts")
+    }
+
     private static func checkTensorTransfer() throws {
         let values = (0..<518).map { Float($0)/16 }
         let dims = [1,518]
@@ -455,7 +551,9 @@ private final class PolicyProbe: @unchecked Sendable {
         precondition(length(stationary)<0.2 && probe.attempted == [.cpuAndNeuralEngine,.cpuOnly])
         wrapper.switchToBackgroundMode(true)
         let background = await ronin(wrapper,at:1)
-        precondition(background != nil && probe.attempted == [.cpuAndNeuralEngine,.cpuOnly,.cpuOnly])
+        precondition(background != nil && length(background!-stationary)<0.001)
+        precondition(probe.attempted == [.cpuAndNeuralEngine,.cpuOnly],
+                     "A strict CPU fallback must be reused in a CPU-only background callback")
         wrapper.pushData(timestamp:1.3,acc:.zero,gyro:.zero)
         let gap = await ronin(wrapper,at:1.3)
         precondition(gap == nil)
@@ -509,6 +607,7 @@ private final class PolicyProbe: @unchecked Sendable {
         policy.rejectCPU = false
         let resumed = await run(stream,window(2),token:token,background:false)
         precondition(resumed != nil && policy.attempted == [.cpuAndNeuralEngine,.cpuOnly,.all,.cpuOnly])
+        try await phoneExecutionBoundary(shortURL:compiled,sequenceURL:streamURL)
         try await benchmarkPhoneModels(shortURL:compiled,sequenceURL:streamURL)
         try await fallbackTeacher(shortURL:compiled,sequenceURL:streamURL)
         try await backendSwitch(shortURL:compiled,sequenceURL:streamURL)

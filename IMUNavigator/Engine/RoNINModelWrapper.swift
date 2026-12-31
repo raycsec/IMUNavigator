@@ -142,6 +142,7 @@ nonisolated enum VelocityTensor {
 
 // Each runner is owned by a single model queue.
 nonisolated final class VelocityRunner {
+    private enum Admission: Error { case thermal }
     private let environment: ModelEnvironment
     private let url: URL?
     private let shape: [Int]
@@ -151,6 +152,7 @@ nonisolated final class VelocityRunner {
     private var provider: MLDictionaryFeatureProvider?
     private var output = ""
     private var policy: MLComputeUnits?
+    private var loadedUnits: MLComputeUnits?
     private var cpuFallback = false
     private var retryAfter = -Double.infinity
     private let control = NSLock()
@@ -175,10 +177,15 @@ nonisolated final class VelocityRunner {
 
     func invalidate() { control.withLock { revision &+= 1 } }
 
-    func reset() {
+    private func releaseModel() {
+        loadedUnits = nil
         model = nil
         tensor = nil
         provider = nil
+    }
+
+    func reset() {
+        releaseModel()
         policy = nil
         cpuFallback = false
         retryAfter = -.infinity
@@ -206,12 +213,16 @@ nonisolated final class VelocityRunner {
             provider = try MLDictionaryFeatureProvider(dictionary:[entry.key:buffer])
             output = result
             model = net
+            loadedUnits = units
         }
         guard let model, let tensor, let provider,
               VelocityTensor.fill(tensor,shape:shape,values:values) else { throw CocoaError(.fileReadCorruptFile) }
         guard control.withLock({ ticket == revision && (!inBackground || units == .cpuOnly) }) else {
             throw CancellationError()
         }
+        // Model compilation/loading can take appreciable time; recheck before
+        // launching work and never misinterpret thermal refusal as an ANE failure.
+        guard !environment.hot() else { throw Admission.thermal }
         let prediction = try model.prediction(from:provider)
         guard ticket == self.ticket else { throw CancellationError() }
         guard let y = prediction.featureValue(for:output)?.multiArrayValue,y.count==outputCount else {
@@ -224,8 +235,16 @@ nonisolated final class VelocityRunner {
         let state = control.withLock { (revision,inBackground) }
         guard ticket == state.0 else { return (nil,L("过期窗口")) }
         let requested: MLComputeUnits = background || state.1 ? .cpuOnly : environment.policy()
-        if requested != policy { reset(); policy = requested }
         guard !environment.hot() else { return (nil,L("温控暂停")) }
+        if requested != policy {
+            // A foreground CPU fallback is already strictly CPU-only. Reuse its
+            // single model/tensor/provider when a legal background callback arrives.
+            // Never reuse a model configured with broader compute units in background.
+            if loadedUnits != requested { releaseModel() }
+            policy = requested
+            cpuFallback = false
+            retryAfter = -.infinity
+        }
         guard started>=retryAfter else { return (nil,L("等待重试")) }
         var units = cpuFallback ? MLComputeUnits.cpuOnly : requested
         while true {
@@ -234,11 +253,11 @@ nonisolated final class VelocityRunner {
                 let ms = (ProcessInfo.processInfo.systemUptime-started)*1000
                 let name = cpuFallback ? L("CPU 回退") : units == .cpuOnly ? "CPU" : units == .all ? L("自动分配") : L("允许 ANE / CPU")
                 return (result,name+String(format:" · %.2f ms",ms))
+            } catch Admission.thermal {
+                return (nil,L("温控暂停"))
             } catch {
                 guard ticket == self.ticket, !(error is CancellationError) else { return (nil,L("过期窗口")) }
-                model = nil
-                tensor = nil
-                provider = nil
+                releaseModel()
                 if units == .cpuOnly {
                     retryAfter = ProcessInfo.processInfo.systemUptime+5
                     return (nil,L("推理失败 · 惯导接管"))
