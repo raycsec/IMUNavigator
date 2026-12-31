@@ -410,7 +410,7 @@ struct SessionDetailView: View {
                 Picker("轨迹视图",selection:$display) {
                     Text("三维").tag(0)
                     Text("平面").tag(1)
-                    if recordGNSS && data.geoReference != nil { Text("地图").tag(2) }
+                    if recordGNSS && (data.geoReference != nil || !observedRoute.isEmpty) { Text("地图").tag(2) }
                 }.pickerStyle(.segmented)
                 if compact && (altitude || errorChart || residual) {
                     Button { showCharts = true } label: {
@@ -419,8 +419,8 @@ struct SessionDetailView: View {
                 }
             }
             Group {
-                if display == 2,recordGNSS,let reference = data.geoReference {
-                    WorldMapView(reference:reference,points:route,measurements:observedRoute,target:nil).equatable()
+                if display == 2,recordGNSS {
+                    WorldMapView(reference:data.geoReference,points:route,measurements:observedRoute,target:nil).equatable()
                 } else if display == 0 {
                     OrbitPanel(path:route,hud:hud,destination:nil)
                 } else {

@@ -7,7 +7,7 @@ struct DashboardView: View {
 
     var body: some View {
         NavigationWorkspace(engine:engine,visible:isVisible,recording:engine.isRecording,
-                            camera:engine.cameraActive,canMap:engine.presentation.hasMap,
+                            camera:engine.cameraActive,canMap:engine.presentation.hasMap || engine.presentation.hasPath,
                             vehicle:engine.transit || engine.presentation.riding,hasPath:engine.presentation.hasPath)
             .equatable()
     }
@@ -387,8 +387,8 @@ private struct NavigationStage: View {
         GeometryReader { geo in
             ZStack(alignment:.bottomTrailing) {
                 Group {
-                    if display == .map, let ref = engine.geoReference {
-                        WorldMapView(reference:ref,points:engine.trace,measurements:WorldMapView.systemTrace(engine.renderPoints),
+                    if display == .map {
+                        WorldMapView(reference:engine.geoReference,points:engine.trace,measurements:WorldMapView.systemTrace(engine.renderPoints),
                                      target:goal,live:engine.isRecording)
                             .equatable()
                     } else if cameraMode && !previewDepth {

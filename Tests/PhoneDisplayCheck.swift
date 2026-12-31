@@ -31,6 +31,12 @@ import Foundation
         func fix(_ t:Double,_ x:Double?,_ y:Double?,_ acc:Double? = 2,_ gap:Bool=false)->PhoneMapFix {
             PhoneMapFix(time:t,lat:x,lon:y,accuracy:acc,gap:gap)
         }
+        for requested in [false,true] {
+            precondition(PhoneMapSource.resolve(hasFixes:false,hasFit:false,preferEstimate:requested) == .waiting)
+            precondition(PhoneMapSource.resolve(hasFixes:true,hasFit:false,preferEstimate:requested) == .measured)
+            precondition(PhoneMapSource.resolve(hasFixes:false,hasFit:true,preferEstimate:requested) == .estimate)
+            precondition(PhoneMapSource.resolve(hasFixes:true,hasFit:true,preferEstimate:requested) == (requested ? .estimate : .measured))
+        }
         let china = P(31.22,121.47),outside = P(-33.86,151.21)
         let groups = PhoneMapFix.runs([fix(1,china.x,china.y),fix(2,china.x,china.y),
             fix(3,nil,nil),fix(5,31.23,121.48),fix(6,31.25,121.49,55),

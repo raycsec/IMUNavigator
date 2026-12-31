@@ -32,6 +32,14 @@ struct PhoneViewport: Sendable {
     }
 }
 
+enum PhoneMapSource: Sendable {
+    case waiting, measured, estimate
+    static func resolve(hasFixes:Bool,hasFit:Bool,preferEstimate:Bool) -> Self {
+        if hasFixes && (!hasFit || !preferEstimate) { return .measured }
+        return hasFit ? .estimate : .waiting
+    }
+}
+
 /// Raw fixes and fitted coordinates have distinct provenance; never rotate or offset
 /// a geographic measurement using a fitted trajectory reference or a guessed tile datum.
 struct PhoneMapFix: Equatable, Sendable {
