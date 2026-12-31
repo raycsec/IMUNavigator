@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +35,7 @@ jobs:
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/VelocityApplicationCheck.swift -o /tmp/velocity
           /tmp/velocity
           python3 Tools/check_locales.py
+          python3 -B Tests/store_ipa_check.py
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/TunnelCheck.swift -o /tmp/tunnels
           /tmp/tunnels
           swiftc -Onone -g IMUNavigator/Engine/TravelClassifier.swift Tests/TravelCheck.swift -o /tmp/travel
@@ -187,16 +188,19 @@ jobs:
           cp -R build/Release-iphoneos/IMUNavigator.app Payload/
           zip -qr IMUNavigator_Unsigned.ipa Payload
           python3 Tools/verify_ipa.py IMUNavigator_Unsigned.ipa
+          python3 Tools/store_ipa.py IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa
+          python3 Tools/verify_ipa.py IMUNavigator_Feather_STORE.ipa
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/IMUNavigator.app/Info.plist)
           [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          shasum -a 256 IMUNavigator_Unsigned.ipa > SHA256SUMS.txt
+          shasum -a 256 IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: raysec-unsigned
           if-no-files-found: error
           path: |
             IMUNavigator_Unsigned.ipa
+            IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -231,8 +235,9 @@ jobs:
             test "$(gh release view "$TAG" --json targetCommitish -q .targetCommitish)" = "$GITHUB_SHA"
             gh release download "$TAG" --dir existing
             cmp existing/IMUNavigator_Unsigned.ipa IMUNavigator_Unsigned.ipa
+            cmp existing/IMUNavigator_Feather_STORE.ipa IMUNavigator_Feather_STORE.ipa
             cmp existing/SHA256SUMS.txt SHA256SUMS.txt
           else
-            gh release create "$TAG" IMUNavigator_Unsigned.ipa SHA256SUMS.txt \
+            gh release create "$TAG" IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa SHA256SUMS.txt \
               --target "$GITHUB_SHA" --title "IMUNavigator $TAG · Unsigned IPA" --notes-file notes.md
           fi
