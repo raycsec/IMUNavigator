@@ -125,9 +125,20 @@ private struct HistoryMoviePlayer: UIViewControllerRepresentable {
     @ObservedObject var session:ReplaySession
     final class Delegate:NSObject,AVPlayerViewControllerDelegate {
         weak var session:ReplaySession?
+        private var restoredReplayView = false
         func playerViewControllerShouldAutomaticallyDismissAtPictureInPictureStart(_ playerViewController:AVPlayerViewController)->Bool { false }
-        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) { session?.inPiP = true }
-        func playerViewControllerDidStopPictureInPicture(_ playerViewController:AVPlayerViewController) { session?.inPiP = false }
+        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            restoredReplayView = false
+            session?.inPiP = true
+        }
+        func playerViewControllerDidStopPictureInPicture(_ playerViewController:AVPlayerViewController) {
+            session?.inPiP = false
+            let keep = TripReplayExit.keepPlayer(restored:restoredReplayView,
+                foreground:UIApplication.shared.applicationState == .active,
+                attached:playerViewController.viewIfLoaded?.window != nil)
+            restoredReplayView = false
+            if !keep { session?.endPlayback() }
+        }
         func playerViewController(_ playerViewController:AVPlayerViewController,failedToStartPictureInPictureWithError error:any Error) {
             session?.inPiP = false
             session?.pipNotice = L("系统未允许画中画，请在应用内播放")
@@ -135,7 +146,8 @@ private struct HistoryMoviePlayer: UIViewControllerRepresentable {
         func playerViewController(_ playerViewController:AVPlayerViewController,
                                   restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler:@escaping (Bool)->Void) {
             // The player remains in the presented replay sheet for the full PiP session.
-            completionHandler(playerViewController.viewIfLoaded?.window != nil && session?.player != nil)
+            restoredReplayView = playerViewController.viewIfLoaded?.window != nil && session?.player != nil
+            completionHandler(restoredReplayView)
         }
     }
     func makeCoordinator()->Delegate { let value = Delegate(); value.session = session; return value }
