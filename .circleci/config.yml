@@ -42,12 +42,13 @@ jobs:
             printf 'config=%s checkout=%s source=%s\n' "$CONFIG_COMMIT" "$CHECKOUT_COMMIT" "$CHECKOUT_BRANCH"
             git init -q .
             git remote add origin https://github.com/raycsec/IMUNavigator.git
-            git -c credential.helper= fetch --no-tags --depth=4 origin "$CHECKOUT_COMMIT"
+            git -c credential.helper= fetch --no-tags --depth=5 origin "$CHECKOUT_COMMIT"
             git checkout --quiet --detach "$CHECKOUT_COMMIT"
-            test "$(git rev-parse HEAD^)" = 4e86850b6f7f394b7351b5070c0caddccf85bb0b
-            test "$(git rev-parse HEAD~2)" = 168d4cc37bd2fabd88aac19ba38cb78d6d75d20c
-            test "$(git rev-parse HEAD~3)" = ff1216f558ef024d90f18c965161d6ce26b07acf
-            test "$(git rev-parse HEAD~3^{tree})" = d9cd7a100e12d73860f6e890099d2e4c14badfa1
+            test "$(git rev-parse HEAD^)" = a1cee3d5407551669288fc9f91ac5048d032af90
+            test "$(git rev-parse HEAD~2)" = 4e86850b6f7f394b7351b5070c0caddccf85bb0b
+            test "$(git rev-parse HEAD~3)" = 168d4cc37bd2fabd88aac19ba38cb78d6d75d20c
+            test "$(git rev-parse HEAD~4)" = ff1216f558ef024d90f18c965161d6ce26b07acf
+            test "$(git rev-parse HEAD~4^{tree})" = d9cd7a100e12d73860f6e890099d2e4c14badfa1
             test "$(git diff --no-renames --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .circleci/accept_425.py .circleci/config.yml)"
             git -c credential.helper= fetch --no-tags --depth=1 origin a5ca706f5daa359063fa73762ea23f4b4097ebca
             git worktree add --quiet --detach /tmp/imu425-ci/product ff1216f558ef024d90f18c965161d6ce26b07acf

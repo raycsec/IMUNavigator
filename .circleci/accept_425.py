@@ -182,17 +182,29 @@ def ui_names(script):
     return set(methods)
 
 
-def check_ui(summary, details, required):
+def check_ui(summary, details, required, simulator_id):
     require(summary.get("result") == "Passed" and summary.get("passedTests") == 12
             and summary.get("totalTestCount") == 12 and summary.get("failedTests") == 0
             and summary.get("skippedTests") == 0 and summary.get("expectedFailures", 0) == 0,
             "XCTest summary not 12 passed/0 failed/0 skipped")
     devices = summary.get("devicesAndConfigurations", [])
     require(len(devices) == 1, "ambiguous XCTest device")
-    device = devices[0]["device"]
-    require(device.get("architecture") == "arm64" and device.get("modelName") == "iPhone 17 Pro"
-            and device.get("platform") == "iOS Simulator" and device.get("osVersion") == "26.4",
-            "xcresult not from expected simulated hardware or OS")
+    # SDK 26.4 is not the simulated device's OS version. This pinned VM ran
+    # iOS 26.4.1 (23E254a), independently recorded in the result's destination.
+    # A changed runtime needs a new review, not a prefix match on the SDK version.
+    require(isinstance(simulator_id, str) and
+            re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", simulator_id),
+            "invalid selected simulator identifier")
+    config = devices[0]
+    device = config["device"]
+    expected = {"architecture": "arm64", "deviceId": simulator_id,
+                "deviceName": "iPhone 17 Pro", "modelName": "iPhone 17 Pro",
+                "platform": "iOS Simulator", "osVersion": "26.4.1", "osBuildNumber": "23E254a"}
+    for field, value in expected.items():
+        require(device.get(field) == value, f"xcresult device mismatch: {field}")
+    require(all(config.get(field) == count for field, count in
+                (("passedTests", 12), ("failedTests", 0), ("skippedTests", 0), ("expectedFailures", 0))),
+            "per-device XCTest counts differ from summary")
     actual = []
     def visit(obj):
         if isinstance(obj, list):
@@ -207,6 +219,7 @@ def check_ui(summary, details, required):
             visit(obj.get("children", []))
     visit(details.get("testNodes", []))
     require(len(actual) == 12 and set(actual) == required, "result method names differ from requested suite")
+    return {field: device[field] for field in expected}
 
 
 def observe_ab(path):
@@ -311,9 +324,11 @@ def main():
                     details = json.loads(short("xcrun","xcresulttool","get","test-results","tests",
                                                "--path", str(xcresult), env=env,seconds=60))
                     summary = json.loads((RUNTIME/"imu-ui-evidence"/"summary.json").read_text())
-                    check_ui(summary, details, ui_names((SRC/"Tools/ui_test.sh").read_text()))
+                    # Archive the original Apple method tree even if identity validation fails.
                     write_json(OUT/"xctest-methods.json", details)
-                    record["ui"] = {"passed":12,"failed":0,"skipped":0}
+                    destination = check_ui(summary, details, ui_names((SRC/"Tools/ui_test.sh").read_text()),
+                                           env["SIMULATOR_ID"])
+                    record["ui"] = {"passed":12,"failed":0,"skipped":0,"device":destination}
                 elif name == "package":
                     record["packages"] = check_pair(SRC)
                 phase["status"] = "passed"
