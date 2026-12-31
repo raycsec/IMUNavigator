@@ -54,6 +54,92 @@ nonisolated struct ModelEnvironment: Sendable {
     }
 }
 
+// Use the actual closure-provided strides rather than assuming a model's row
+// layout. Skipping size-one dimensions is valid regardless of their stride.
+nonisolated enum VelocityTensor {
+    static func dense(_ shape: [Int], _ strides: [Int], count: Int) -> Bool {
+        guard shape.count == strides.count, !shape.isEmpty else { return false }
+        var expected = 1
+        for i in shape.indices.reversed() {
+            guard shape[i] > 0, shape[i] == 1 || strides[i] == expected else { return false }
+            let (next, overflow) = expected.multipliedReportingOverflow(by:shape[i])
+            guard !overflow else { return false }
+            expected = next
+        }
+        return expected == count
+    }
+
+    private static func coordinates(_ index: Int, shape: [Int]) -> [NSNumber] {
+        var offset = index
+        var result = Array(repeating:NSNumber(value:0),count:shape.count)
+        for i in shape.indices.reversed() {
+            result[i] = NSNumber(value:offset % shape[i])
+            offset /= shape[i]
+        }
+        return result
+    }
+
+    // Ordinary FP32 buffers get a single copy. Older double-input models
+    // convert in a contiguous loop rather than allocating one NSNumber per value.
+    static func fill(_ array: MLMultiArray, shape:[Int], values:[Float]) -> Bool {
+        guard array.count == values.count, values.count > 0 else { return false }
+        let filled: Bool = array.withUnsafeMutableBytes { bytes,strides in
+            guard dense(shape,strides,count:values.count) else { return false }
+            if array.dataType == .float32 && bytes.count / MemoryLayout<Float>.stride >= values.count {
+                values.withUnsafeBytes { bytes.copyMemory(from:$0) }
+                return true
+            }
+            if array.dataType == .double && bytes.count / MemoryLayout<Double>.stride >= values.count {
+                let output = bytes.bindMemory(to:Double.self)
+                for i in values.indices { output[i] = Double(values[i]) }
+                return true
+            }
+            return false
+        }
+        if !filled {
+            for i in values.indices { array[coordinates(i,shape:shape)] = NSNumber(value:values[i]) }
+        }
+        return true
+    }
+
+    // y[6...] is a 512-element recurrent state. Check finiteness as before;
+    // the caller invalidates the entire state if one element is invalid.
+    static func recurrentState(_ array: MLMultiArray, into packet: inout [Float]) -> Bool {
+        guard array.count == 518, packet.count == 752 else { return false }
+        let dims = array.shape.map { $0.intValue }
+        if array.dataType == .float32 || array.dataType == .double {
+            let result: Bool? = array.withUnsafeBytes { bytes in
+                guard dense(dims,array.strides.map { $0.intValue },count:518) else { return nil }
+                if array.dataType == .float32 {
+                    let source = bytes.bindMemory(to:Float.self)
+                    guard source.count >= 518 else { return nil }
+                    for j in 0..<512 {
+                        let value = source[j+6]
+                        guard value.isFinite else { return false }
+                        packet[j+240] = value
+                    }
+                } else {
+                    let source = bytes.bindMemory(to:Double.self)
+                    guard source.count >= 518 else { return nil }
+                    for j in 0..<512 {
+                        let value = Float(source[j+6])
+                        guard value.isFinite else { return false }
+                        packet[j+240] = value
+                    }
+                }
+                return true
+            }
+            if let result { return result }
+        }
+        for j in 0..<512 {
+            let value = array[coordinates(j+6,shape:dims)].floatValue
+            guard value.isFinite else { return false }
+            packet[j+240] = value
+        }
+        return true
+    }
+}
+
 // Each runner is owned by a single model queue.
 nonisolated final class VelocityRunner {
     private let environment: ModelEnvironment
@@ -62,7 +148,7 @@ nonisolated final class VelocityRunner {
     private let outputCount: Int
     private var model: MLModel?
     private var tensor: MLMultiArray?
-    private var input = ""
+    private var provider: MLDictionaryFeatureProvider?
     private var output = ""
     private var policy: MLComputeUnits?
     private var cpuFallback = false
@@ -92,6 +178,7 @@ nonisolated final class VelocityRunner {
     func reset() {
         model = nil
         tensor = nil
+        provider = nil
         policy = nil
         cpuFallback = false
         retryAfter = -.infinity
@@ -114,18 +201,14 @@ nonisolated final class VelocityRunner {
                   let result = description.outputDescriptionsByName.keys.first else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            tensor = try MLMultiArray(shape:spec.shape,dataType:spec.dataType)
-            input = entry.key
+            let buffer = try MLMultiArray(shape:spec.shape,dataType:spec.dataType)
+            tensor = buffer
+            provider = try MLDictionaryFeatureProvider(dictionary:[entry.key:buffer])
             output = result
             model = net
         }
-        guard let model, let tensor, tensor.count == values.count else { throw CocoaError(.fileReadCorruptFile) }
-        if tensor.dataType == .float32 && tensor.strides.first?.intValue == values.count && tensor.strides.last?.intValue == 1 {
-            tensor.withUnsafeMutableBytes { bytes,_ in values.withUnsafeBytes { bytes.copyMemory(from:$0) } }
-        } else {
-            for i in values.indices { tensor[i] = NSNumber(value:values[i]) }
-        }
-        let provider = try MLDictionaryFeatureProvider(dictionary:[input:tensor])
+        guard let model, let tensor, let provider,
+              VelocityTensor.fill(tensor,shape:shape,values:values) else { throw CocoaError(.fileReadCorruptFile) }
         guard control.withLock({ ticket == revision && (!inBackground || units == .cpuOnly) }) else {
             throw CancellationError()
         }
@@ -149,12 +232,13 @@ nonisolated final class VelocityRunner {
             do {
                 let result = try predict(values,units:units,ticket:ticket)
                 let ms = (ProcessInfo.processInfo.systemUptime-started)*1000
-                let name = cpuFallback ? L("CPU 回退") : units == .cpuOnly ? "CPU" : units == .all ? "Auto" : "ANE + CPU"
+                let name = cpuFallback ? L("CPU 回退") : units == .cpuOnly ? "CPU" : units == .all ? L("自动分配") : L("允许 ANE / CPU")
                 return (result,name+String(format:" · %.2f ms",ms))
             } catch {
                 guard ticket == self.ticket, !(error is CancellationError) else { return (nil,L("过期窗口")) }
                 model = nil
                 tensor = nil
+                provider = nil
                 if units == .cpuOnly {
                     retryAfter = ProcessInfo.processInfo.systemUptime+5
                     return (nil,L("推理失败 · 惯导接管"))

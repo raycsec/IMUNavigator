@@ -151,7 +151,7 @@ private struct NavigationWorkspace: View, Equatable {
 
     private var readings: some View {
         Button { showDetails = true } label: { Readings(engine:engine) }
-            .buttonStyle(.plain).accessibilityHint("轻点查看完整数据")
+            .buttonStyle(.plain).accessibilityHint("轻点查看完整数据").accessibilityIdentifier("navigation.readings")
     }
 
     private var stage: some View {
@@ -228,11 +228,11 @@ private struct SignalStatus: View {
 
 private struct Readings: View {
     let engine: SensorFusionEngine
-    private func value(_ title: String,_ reading: Double?,_ unit: String, estimated: Bool = false) -> some View {
+    private func value(_ title: String,_ reading: Double?,_ unit: String, estimated: Bool = false, source: String? = nil, empty: String = "—") -> some View {
         VStack(alignment:.leading,spacing:5) {
-            Text(L(title)).foregroundStyle(Color.rayMuted).font(.subheadline)
+            Text(L(title)+(source.map { " · "+L($0) } ?? "")).foregroundStyle(Color.rayMuted).font(.subheadline)
             HStack(alignment:.firstTextBaseline,spacing:4) {
-                Text(reading.map { (estimated ? "≈" : "")+String(format:"%.1f",$0) } ?? "—")
+                Text(reading.map { (estimated ? "≈" : "")+String(format:"%.1f",$0) } ?? L(empty))
                     .font(.title2.weight(.semibold)).monospacedDigit()
                 Text(unit).font(.caption).foregroundStyle(Color.rayMuted)
             }
@@ -245,8 +245,13 @@ private struct Readings: View {
         let d = engine.totalDistance
         HStack(spacing:10) {
             value("累计距离",d<1000 ? d : d/1000,d<1000 ? "m" : "km")
-            if engine.isRecording && engine.positionUnreliable {
-                value("速度",nil,"m/s")
+            if engine.isRecording {
+                // Expire old observations even if motion callbacks themselves stall.
+                TimelineView(.periodic(from:.now,by:1)) { _ in
+                    let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
+                    value("速度",reading.speed,reading.speed == nil ? "" : "m/s",estimated:reading.source.estimated,
+                          source:reading.speed == nil ? nil : reading.source.rawValue,empty:reading.source.rawValue)
+                }.accessibilityIdentifier("navigation.currentSpeed")
             } else {
                 value("速度",engine.currentSpeed,"m/s")
             }

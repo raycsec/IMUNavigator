@@ -463,11 +463,13 @@ private struct HardwareSettings: View {
         Form {
             Section {
                 Picker(selection:$backend) {
-                    Text("NPU + CPU").tag("ane")
+                    Text("允许 ANE / CPU").tag("ane")
                     Text("自动").tag("auto")
                     Text("CPU").tag("cpu")
                 } label: { Label("Core ML",systemImage:"bolt") }
                 .onChange(of:backend) { _,_ in engine.changeModelBackend() }
+            } footer: {
+                Text("Core ML 会按模型算子和设备选择执行单元；选择 ANE 不代表每个算子都在 ANE 上运行。")
             }.listRowBackground(Color.rayCard)
             Section {
                 Toggle(isOn:$hud) { Label("Metal Performance HUD",systemImage:"speedometer") }

@@ -343,7 +343,62 @@ private final class PolicyProbe: @unchecked Sendable {
         print("PASS Core ML -> held-out validation -> applied to VIO, PDR and INS",target)
     }
 
+    @MainActor private static func fallbackTeacher(shortURL:URL,sequenceURL:URL) async throws {
+        let policy = ModelEnvironment(policy:{ .cpuOnly },hot:{ false })
+        var t = 0.0
+        let engine = VelocityFusion(short:RoNINModelWrapper(url:shortURL,environment:policy),
+            sequence:StreamingVelocity(url:sequenceURL,environment:policy),clock:{ t })
+        let q = simd_quatd(angle:0,axis:Vector(0,0,1)), g = Vector(0,0,MotionAxes.g)
+        func feed(_ range:ClosedRange<Int>) {
+            for i in range {
+                t = Double(i)/100
+                let fix = i >= 95 ? GroundObservation(time:42,speed:1.2,velocity:Vector(1.2,0,0),sigma:0.2) : nil
+                let candidate = engine.tick(time:t,rotation:q,force:g,gyro:.zero,specific:g,
+                    globalRate:.zero,walking:true,riding:false,fix:fix,visual:true,hot:false,yaw:0)
+                precondition(candidate == nil)
+            }
+        }
+        func waitForOutput() async throws {
+            for _ in 0..<400 where engine.inFlight { try await Task.sleep(for:.milliseconds(10)) }
+            precondition(!engine.inFlight)
+        }
+        feed(0...100)
+        try await waitForOutput()
+        precondition(engine.shortCount == 1 && engine.sequenceCount == 1)
+        precondition(engine.shortReason == L("校准与验证中") && engine.sequenceReason == L("校准与验证中"))
+        feed(101...122)
+        try await waitForOutput()
+        precondition(engine.shortCount == 2 && engine.shortReason == L("等待可靠参考速度"))
+        print("PASS missing visual teacher uses one fresh independent ground observation, never counts the same one twice")
+    }
+
+    private static func checkTensorTransfer() throws {
+        let values = (0..<518).map { Float($0)/16 }
+        let dims = [1,518]
+        precondition(VelocityTensor.dense([1,6,200],[0,200,1],count:1200))
+        precondition(!VelocityTensor.dense([1,6,200],[1300,201,1],count:1200))
+        for type: MLMultiArrayDataType in [.float32,.double] {
+            let tensor = try MLMultiArray(shape:[1,518],dataType:type)
+            precondition(VelocityTensor.fill(tensor,shape:dims,values:values))
+            var packet = Array(repeating:Float(-1),count:752)
+            precondition(VelocityTensor.recurrentState(tensor,into:&packet))
+            precondition(Array(packet.suffix(512)) == Array(values.suffix(512)) && packet[239] == -1)
+            tensor[517] = NSNumber(value:Float.nan)
+            precondition(!VelocityTensor.recurrentState(tensor,into:&packet))
+        }
+        // Deliberately non-contiguous rows exercise coordinate-based fallback.
+        if #available(macOS 15.0, iOS 18.0, *) {
+            let strided = MLMultiArray(shape:[2,259],dataType:.float32,strides:[261,1])
+            precondition(VelocityTensor.fill(strided,shape:[2,259],values:values))
+            var packet = Array(repeating:Float(-1),count:752)
+            precondition(VelocityTensor.recurrentState(strided,into:&packet))
+            precondition(Array(packet.suffix(512)) == Array(values.suffix(512)))
+        }
+        print("PASS dense float/double, strided coordinate copy and recurrent finite checks")
+    }
+
     static func main() async throws {
+        try checkTensorTransfer()
         verifyCalibration()
         checkResampling()
         let path = URL(fileURLWithPath:"IMUNavigator/RoNIN_Navigation.mlmodel")
@@ -413,6 +468,7 @@ private final class PolicyProbe: @unchecked Sendable {
         policy.rejectCPU = false
         let resumed = await run(stream,window(2),token:token,background:false)
         precondition(resumed != nil && policy.attempted == [.cpuAndNeuralEngine,.cpuOnly,.all,.cpuOnly])
+        try await fallbackTeacher(shortURL:compiled,sequenceURL:streamURL)
         try await backendSwitch(shortURL:compiled,sequenceURL:streamURL)
         try await integration(shortURL:compiled,sequenceURL:streamURL)
         try await motionModes(shortURL:compiled,sequenceURL:streamURL)

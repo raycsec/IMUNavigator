@@ -102,6 +102,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     
     var currentPoint: TrackingPoint?
     var totalDistance: Double = 0.0; var currentSpeed: Double = 0.0
+    private var phoneSpeed = PhoneSpeedDisplay()
+    func displayedSpeed(at uptime: Double) -> PhoneSpeedDisplay.Reading {
+        phoneSpeed.reading(at:uptime)
+    }
     var cumulativeError: Double = 0.0; var currentResidual: Double = 0.0
     var currentAccResidual: Double = 0.0
     
@@ -143,6 +147,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func changedTravel(_ riding: Bool) {
+        phoneSpeed.forgetLocal()
         scene.reset()
         localization.resetScan()
         if riding && localization.searching {
@@ -498,6 +503,25 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--verify-handoff") { startLifecycleProbe() }
+        if let mode = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--preview-phone-speed-") }) {
+            isRecording = true
+            acceptLocationFrom = .distantPast
+            // Drive actual Core Location delegate, selection policy and dashboard.
+            // Deliberately poor position accuracy with good scalar speed.
+            Task { @MainActor [weak self] in
+                for i in 0..<45 {
+                    guard let self, self.isRecording else { break }
+                    if mode.hasSuffix("moving") || mode.hasSuffix("stop") || (i == 0 && mode.hasSuffix("stale")) {
+                        let speed = mode.hasSuffix("stop") ? 0.12 : 14.2
+                        let fix = CLLocation(coordinate:.init(latitude:0,longitude:0),altitude:0,
+                            horizontalAccuracy:100,verticalAccuracy:-1,course:-1,courseAccuracy:-1,
+                            speed:speed,speedAccuracy:0.2,timestamp:Date())
+                        self.locationManager(self.location,didUpdateLocations:[fix])
+                    }
+                    try? await Task.sleep(for:.seconds(1))
+                }
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--stress-ui") {
             Task { @MainActor [weak self] in
                 for tick in 1...9000 {
@@ -633,6 +657,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         visualWalkSince = nil
         lastGround = nil
         ground = nil
+        phoneSpeed = PhoneSpeedDisplay()
         depthTime = -.infinity
         depthCoverage = nil
         shakeUntil = -.infinity
@@ -811,6 +836,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             fields["travel_detected"] = String(describing:detectedTravel)
             fields["coast_seconds"] = f(nav.outageSeconds)
             fields["vehicle_sigma_m"] = f(nav.vehicleUncertainty)
+            let displayed = displayedSpeed(at:t)
+            fields["display_speed"] = displayed.speed.map(f) ?? "-"
+            fields["display_speed_source"] = displayed.source.rawValue
             fields["coast_exhausted"] = String(nav.coastExhausted)
             fields["gnss_recheck"] = String(nav.reacquiring)
             fields["gnss_sigma"] = currentGNSS.map { f($0.horizontalAccuracy) } ?? "-"
@@ -940,6 +968,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             configurePressure(next.recordBarometer)
         }
         if old.recordGNSS != next.recordGNSS {
+            phoneSpeed.forgetLocation()
             classifier.forgetLocation()
             acceptLocationFrom = Date()
             currentGNSS = nil
@@ -1274,15 +1303,25 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard isRecording, AppSettings.shared.recordGNSS, let fix = locations.last,
-              fix.timestamp >= acceptLocationFrom, fix.horizontalAccuracy >= 0,
-              fix.horizontalAccuracy < 50, abs(fix.timestamp.timeIntervalSinceNow)<2,
+              fix.timestamp >= acceptLocationFrom else { return }
+        let age = -fix.timestamp.timeIntervalSinceNow
+        guard (0..<2).contains(age) else { return }
+        let stamp = fix.timestamp.timeIntervalSince1970
+        // Core Location reports separate position and speed uncertainty. A usable
+        // speed remains useful in a car when the map position is temporarily poor.
+        if let sample = GroundObservation.accept(time:stamp,speed:fix.speed,sigma:fix.speedAccuracy,
+                course:fix.course,accuracy:fix.courseAccuracy,previous:lastGround) {
+            let now = ProcessInfo.processInfo.systemUptime
+            let before = phoneSpeed.reading(at:now)
+            phoneSpeed.observeLocation(speed:sample.speed,accuracy:fix.speedAccuracy,time:now-age,now:now)
+            lastGround = sample
+            ground = sample
+            if before != phoneSpeed.reading(at:now) { publish(.readings) }
+        }
+        guard fix.horizontalAccuracy >= 0, fix.horizontalAccuracy < 50,
               fix.timestamp > (currentGNSS?.timestamp ?? .distantPast) else { return }
-        satellite = SatelliteFix(time:fix.timestamp.timeIntervalSince1970,latitude:fix.coordinate.latitude,
+        satellite = SatelliteFix(time:stamp,latitude:fix.coordinate.latitude,
                                  longitude:fix.coordinate.longitude,accuracy:fix.horizontalAccuracy)
-        let observation = GroundObservation.accept(time:fix.timestamp.timeIntervalSince1970,speed:fix.speed,
-            sigma:fix.speedAccuracy,course:fix.course,accuracy:fix.courseAccuracy,previous:lastGround)
-        ground = observation
-        if let observation { lastGround = observation }
         currentGNSS = fix
     }
 
@@ -1382,6 +1421,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         lastFrameDate = wall
         if dt > 0.2 {
+            phoneSpeed.forgetLocal()
             if dt.isFinite { gap = dt; lastGap = time; lastSave = -.infinity }
             closeStepInterval()
             blindV = .zero
@@ -1395,7 +1435,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if let fix = currentGNSS,wall.timeIntervalSince(fix.timestamp)>2 {
             currentGNSS = nil
             satellite = nil
-            ground = nil
         }
         let sessionYaw = geoReference?.sessionYaw ?? 0
         let fix = ground.flatMap { measurement -> GroundObservation? in
@@ -1587,6 +1626,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         totalDistance = nav.distance
         currentSpeed = speedMag
+        phoneSpeed.observeLocal(speed:hypot(nav.velocity.x,nav.velocity.y),time:time,riding:riding,
+            anchoredCoast:nav.hasGroundSpeedAnchor && !nav.reacquiring && !nav.coastExhausted,
+            stopped:nav.stopped,visual:nav.usedVisual,steps:step != nil,model:nav.usedLearned)
         currentPoint = point
         currentResidual = residual1s
         currentAccResidual = nav.accelerationResidual
@@ -1663,9 +1705,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let delta = ready && !nav.isRiding && !transit ? localization.target.map { $0-nav.position } : nil
         let leg = NavigationReadout.Leg(delta:delta,localHeading:local)
         let engine = activeEngine == "Pure_IMU" ? "INS" : activeEngine
+        let reading = displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
         return NavigationReadout(phase:phase,started:activityStart,background:backgroundMode,distance:nav.distance,
-            speed:ended ? 0 : nav.reportedSpeed,height:nav.position.z,heading:heading,leg:leg,
-            transit:transit || nav.isRiding,source:engine,heightUncertain:heightUncertain)
+            speed:ended ? 0 : (reading.speed ?? 0),height:nav.position.z,heading:heading,leg:leg,
+            transit:transit || nav.isRiding,source:engine,heightUncertain:heightUncertain,
+            speedAvailable:ended || reading.speed != nil,speedEstimated:!ended && reading.source.estimated)
     }
 
     func setActivityEnabled(_ enabled: Bool) {

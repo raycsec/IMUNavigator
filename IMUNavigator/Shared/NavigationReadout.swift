@@ -65,6 +65,8 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     let transit: Bool
     let source: String
     var heightUncertain: Bool? = nil
+    var speedAvailable: Bool? = nil // Optional for already-running activities.
+    var speedEstimated: Bool? = nil
 
     static func normalized(_ angle: Double) -> Double {
         (angle.truncatingRemainder(dividingBy:360)+360).truncatingRemainder(dividingBy:360)
@@ -98,7 +100,8 @@ nonisolated struct ActivityCadence {
         if let last, !force, dt<5 {
             guard dt>=1 else { return false }
             let mode = next.phase != last.phase || next.background != last.background ||
-                next.heightUncertain != last.heightUncertain ||
+                next.heightUncertain != last.heightUncertain || next.speedAvailable != last.speedAvailable ||
+                next.speedEstimated != last.speedEstimated ||
                 (next.leg == nil) != (last.leg == nil)
             let current: Double = next.leg?.turn ?? next.heading ?? 0.0
             let previous: Double = last.leg?.turn ?? last.heading ?? 0.0

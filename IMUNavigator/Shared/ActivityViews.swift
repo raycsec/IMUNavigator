@@ -29,8 +29,9 @@ struct ActivityPresentation {
     }
     var range: String { NavigationReadout.range(state.distance) }
     var speed: String {
-        guard !unavailable else { return "—" }
-        return state.transit ? String(format:"%.1f km/h",state.speed*3.6) : String(format:"%.1f m/s",state.speed)
+        guard !stale, state.speedAvailable ?? !unavailable else { return L("待测速") }
+        let value = state.transit ? String(format:"%.1f km/h",state.speed*3.6) : String(format:"%.1f m/s",state.speed)
+        return (state.speedEstimated == true ? "≈" : "") + value
     }
     var height: String {
         unavailable ? "—" : (state.heightUncertain == true ? "≈" : "")+String(format:"%+.1f m",leg?.climb ?? state.height)

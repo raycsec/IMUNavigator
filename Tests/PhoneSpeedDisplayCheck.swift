@@ -1,0 +1,40 @@
+import Foundation
+
+@main struct PhoneSpeedDisplayCheck {
+    static func main() {
+        var display = PhoneSpeedDisplay()
+        // Starting a phone recording midway through a car journey has no zero-speed prior.
+        display.observeLocal(speed:0,time:10,riding:true,anchoredCoast:false,stopped:true,visual:true,steps:false,model:false)
+        precondition(display.reading(at:10) == .waiting)
+        // Valid ground speed is independent of map localization and visual heading.
+        display.observeLocation(speed:14.2,accuracy:0.2,time:10.1,now:10.2)
+        precondition(display.reading(at:10.2) == .init(speed:14.2,source:.location))
+        display.observeLocation(speed:0,accuracy:-1,time:10.4,now:10.4)
+        display.observeLocation(speed:0,accuracy:0.8,time:10.5,now:10.5)
+        display.observeLocation(speed:95,accuracy:0.2,time:10.0,now:10.5)
+        display.observeLocation(speed:15,accuracy:0.1,time:12,now:10.5)
+        precondition(display.reading(at:10.5).speed == 14.2)
+        display.observeLocal(speed:14,time:12.05,riding:true,anchoredCoast:true,stopped:false,visual:false,steps:false,model:false)
+        precondition(display.reading(at:12.05).source == .location)
+        precondition(display.reading(at:12.15) == .init(speed:14,source:.coast))
+        precondition(display.reading(at:13.06) == .stale)
+        // Stop is immediate with reliable evidence, never a zero inferred from an old sample.
+        display.observeLocation(speed:0.18,accuracy:0.2,time:13.1,now:13.3)
+        precondition(display.reading(at:13.3) == .init(speed:0,source:.stationary))
+        display.observeLocation(speed:0.18,accuracy:0.2,time:13.1,now:15.2)
+        precondition(display.reading(at:15.3) == .stale)
+        display.forgetLocation()
+        for (kind,source) in [(0,PhoneSpeedDisplay.Source.visual),(1,.steps),(2,.model),(3,.stationary)] {
+            let t = Double(kind)+20
+            display.observeLocal(speed:1.2,time:t,riding:false,anchoredCoast:false,stopped:kind==3,
+                                 visual:kind==0,steps:kind==1,model:kind==2)
+            precondition(display.reading(at:t).source == source)
+            precondition(display.reading(at:t).speed == (kind==3 ? 0 : 1.2))
+        }
+        display.forgetLocal()
+        precondition(display.reading(at:24) == .waiting)
+        display.observeLocal(speed:.nan,time:25,riding:false,anchoredCoast:false,stopped:false,visual:true,steps:false,model:false)
+        precondition(display.reading(at:25) == .waiting)
+        print("PASS phone speed: moving start, honest unknown, independent ground speed, no stale stop, bounded coasting, pedestrian sources")
+    }
+}

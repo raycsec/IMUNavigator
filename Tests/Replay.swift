@@ -2,8 +2,25 @@ import Foundation
 import simd
 
 @main struct Replay {
+    static func verifyMovingPhoneStart() {
+        func run(_ course: Vector?) -> Navigation {
+            var nav = Navigation()
+            for i in 0...1 {
+                _ = nav.tick(time:Double(i)*0.01,acceleration:.zero,gravity:.zero,quiet:false,
+                    vehicle:false,walking:true,gnss:course,steps:nil,altitude:nil,learn:false,zupt:true,
+                    damping:Vector(repeating:1),fixTime:100,fixSigma:0.25,groundSpeed:1.7,footActivity:true)
+            }
+            return nav
+        }
+        let moving = run(Vector(1.7,0,0))
+        precondition(!moving.isRiding && abs(moving.velocity.x-1.7)<1e-8)
+        let scalar = run(nil)
+        precondition(scalar.velocity == .zero && abs(scalar.reportedSpeed-1.7)<1e-8)
+        print("PASS in-motion pedestrian start uses reliable speed/course; scalar alone does not invent a bearing")
+    }
     static func main() {
         verifyTransitions()
+        verifyMovingPhoneStart()
         verifyVisualRecovery()
         verifyPressure()
         for hz in [40,60,100,200] {

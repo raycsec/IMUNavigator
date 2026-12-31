@@ -193,18 +193,25 @@ final class VelocityFusion {
         }
     }
 
-    private func teacher(time: Double, visual: Bool, fix: GroundObservation?, prior: Double) -> SIMD2<Double>? {
+    private struct Reference {
+        let velocity: SIMD2<Double>
+        let groundTime: Double?
+    }
+
+    private func teacher(time: Double, visual: Bool, fix: GroundObservation?, prior: Double) -> Reference? {
         guard mode == .navigation, time-lastDiagnostic>=1, time-lastTurn>=1 else { return nil }
-        if visual && !background {
-            guard time-inertialMotion<0.6, let v = history.velocity(ending:time) else { return nil }
+        if visual && !background, time-inertialMotion<0.6,
+           let v = history.velocity(ending:time), let current = visualReference, time-visualMotion<0.45 {
             let xy = SIMD2(v.x,v.y)
-            guard let current = visualReference, time-visualMotion<0.45, length(xy)>0.4, length(xy)<3.5,
-                  hypot(current.x-xy.x,current.y-xy.y)<0.8 else { return nil }
-            return xy
+            if length(xy)>0.4, length(xy)<3.5, hypot(current.x-xy.x,current.y-xy.y)<0.8 {
+                return Reference(velocity:xy,groundTime:nil)
+            }
         }
+        // Merely having the camera open must not starve calibration. Fall back
+        // only to a fresh, independent speed+course sample; consume it once per model.
         guard let fix, fix.time>prior, time-groundArrival<=1, fix.sigma<=0.6,
               fix.speed>0.45, fix.speed<3.5, let velocity = fix.velocity else { return nil }
-        return SIMD2(velocity.x,velocity.y)
+        return Reference(velocity:SIMD2(velocity.x,velocity.y),groundTime:fix.time)
     }
 
     func tick(time: Double, rotation: simd_quatd, force: Vector, gyro: Vector,
@@ -285,13 +292,13 @@ final class VelocityFusion {
                let first = shortWindow.first, time-first.timestamp>=0.995 {
                 lastShortRequest = time
                 let ref = teacher(time:time,visual:useVisual,fix:fix,prior:short.lastFix)
-                if ref != nil, !useVisual, let fix { short.lastFix = fix.time }
+                if let time = ref?.groundTime { short.lastFix = time }
                 short.busy = true
                 if short.raw == nil { short.reason = .pending }
                 shortModel.predictVelocity(currentTime:time,samples:shortWindow) { [weak self] value,info in
                     DispatchQueue.main.async {
                         let world = value.map { turn.act(Vector($0.x,$0.y,0)) }
-                        self?.complete(world.map { SIMD2($0.x,$0.y) },sequence:false,info:info,stamp:stamp,reference:ref)
+                        self?.complete(world.map { SIMD2($0.x,$0.y) },sequence:false,info:info,stamp:stamp,reference:ref?.velocity)
                     }
                 }
             }
@@ -313,7 +320,7 @@ final class VelocityFusion {
                 let supervised = groundTeacher && groundStamp>sequence.lastFix && time-groundArrival<=1 && time-lastTurn>=1
                 if mode != .idle && fresh && !sequence.busy && (!background || supervised || sequenceGate.valid(at:time,vehicle:riding)) {
                     let ref = teacher(time:time,visual:useVisual,fix:fix,prior:sequence.lastFix)
-                    if ref != nil, !useVisual, let fix { sequence.lastFix = fix.time }
+                    if let time = ref?.groundTime { sequence.lastFix = time }
                     sequence.busy = true
                     if sequence.raw == nil { sequence.reason = .pending }
                     let token = diagnosticWindow ? diagnosticGeneration : generation
@@ -321,7 +328,7 @@ final class VelocityFusion {
                         DispatchQueue.main.async {
                             let world = vector.map { turn.act(MotionAxes.enu($0,attitude:attitude)) }
                             let label = (riding ? L("车载 ") : L("行人 "))+info
-                            self?.complete(world.map { SIMD2($0.x,$0.y) },sequence:true,info:label,stamp:stamp,reference:ref)
+                            self?.complete(world.map { SIMD2($0.x,$0.y) },sequence:true,info:label,stamp:stamp,reference:ref?.velocity)
                         }
                     }
                 }

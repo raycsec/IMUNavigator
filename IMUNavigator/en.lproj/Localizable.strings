@@ -457,3 +457,12 @@
 "参与融合 %.1f 秒" = "Used in fusion for %.1f s";
 "速度不一致" = "Velocity mismatch";
 "等待独立验证" = "Awaiting independent validation";
+"定位测速" = "Location";
+"视觉测速" = "Visual";
+"步行估算" = "Steps";
+"模型估算" = "Model";
+"待测速" = "Awaiting speed";
+"等待更新" = "Awaiting update";
+"允许 ANE / CPU" = "ANE / CPU allowed";
+"自动分配" = "Automatic routing";
+"Core ML 会按模型算子和设备选择执行单元；选择 ANE 不代表每个算子都在 ANE 上运行。" = "Core ML assigns operations to available hardware. Allowing the Neural Engine does not mean every operation runs on it.";

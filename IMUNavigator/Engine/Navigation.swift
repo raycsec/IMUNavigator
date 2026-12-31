@@ -41,6 +41,7 @@ private struct VehicleTrack {
     private var direction: Vector?
     private(set) var age = 0.0
     private(set) var uncertainty = 0.0
+    private(set) var hasGroundSpeedAnchor = false
     private(set) var exhausted = false
     private(set) var scalar: Double?
     var reacquiring: Bool { pending != nil }
@@ -67,6 +68,7 @@ private struct VehicleTrack {
 
     mutating func accepted(time: Double, scalar: Double?) {
         anchor = time
+        hasGroundSpeedAnchor = true
         self.scalar = scalar
         pending = nil
         exhausted = false
@@ -75,6 +77,7 @@ private struct VehicleTrack {
     }
 
     mutating func gap() {
+        hasGroundSpeedAnchor = false
         exhausted = true
         scalar = nil
         pending = nil
@@ -145,6 +148,7 @@ struct Navigation {
     private var track = VehicleTrack()
     var outageSeconds: Double { track.age>=2 ? track.age : 0 }
     var coastExhausted: Bool { track.exhausted }
+    var hasGroundSpeedAnchor: Bool { track.hasGroundSpeedAnchor && track.scalar == nil }
     var vehicleUncertainty: Double { track.uncertainty }
     var reacquiring: Bool { track.reacquiring }
     private(set) var isRiding = false
@@ -317,6 +321,7 @@ struct Navigation {
             }
         }
         let newFix = speed != nil && fixTime>appliedFix
+        let firstGroundFix = newFix && !appliedFix.isFinite
         let lowSpeed = (speed ?? .infinity)<=0.25 && fixSigma<=0.7
         if returning && newFix { track.accepted(time:time,scalar:nil) }
         let riding = resolvedVehicle ?? self.riding(at:time,vehicle:vehicle,manualVehicle:manualVehicle,
@@ -423,7 +428,11 @@ struct Navigation {
                 }
                 if let observation {
                     let noise = max(0.04,fixSigma*fixSigma)
-                    if riding && (entering || returning || lowSpeed || horizontal<0.6) {
+                    // Starting a phone recording mid-walk need not ramp from zero.
+                    // Seed only from the first precise, directional ground observation;
+                    // unsigned speed on its own must not create a made-up heading.
+                    let pedestrianStart = !riding && firstGroundFix && course != nil && speed>0.25 && fixSigma<=0.65
+                    if pedestrianStart || (riding && (entering || returning || lowSpeed || horizontal<0.6)) {
                         velocity = observation
                         variance = noise
                         covariance = 0

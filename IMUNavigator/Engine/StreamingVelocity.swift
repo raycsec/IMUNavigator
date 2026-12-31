@@ -49,10 +49,10 @@ nonisolated final class StreamingVelocity: @unchecked Sendable {
             let k = vehicle ? 3 : 0
             let v = Vector(y[k].doubleValue,y[k+1].doubleValue,y[k+2].doubleValue)
             guard length(v)<10 else { self.generation = nil; completion(nil,L("观测异常")); return }
-            for i in 0..<512 {
-                let value = y[i+6].floatValue
-                guard value.isFinite else { self.generation = nil; completion(nil,L("循环状态异常")); return }
-                self.packet[240+i] = value
+            guard VelocityTensor.recurrentState(y,into:&self.packet) else {
+                self.generation = nil
+                completion(nil,L("循环状态异常"))
+                return
             }
             self.last = tail.timestamp
             self.generation = token
