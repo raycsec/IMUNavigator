@@ -372,6 +372,47 @@ private final class PolicyProbe: @unchecked Sendable {
         print("PASS missing visual teacher uses one fresh independent ground observation, never counts the same one twice")
     }
 
+    // Same seeded inputs, real bundled models, actual host. A macOS result is
+    // not an iPhone measurement. The compute-unit field is policy, not execution proof.
+    private static func benchmarkPhoneModels(shortURL:URL, sequenceURL:URL) async throws {
+        let windows = (0..<9).map { n in (0...200).map { i -> MLBufferData in
+            let t = Double(n) + Double(i)/200, a = t*6.28
+            return MLBufferData(timestamp:t,acc:Vector(sin(a),cos(a),9.8),gyro:Vector(0,0,0.1))
+        } }
+        func line(_ model:String,_ policy:String,_ times:[Double],_ actual:String) {
+            let ordered = times.dropFirst().sorted()
+            print("MODEL_HOST_MS",model,policy,"cold",times[0],"warm_p50",(ordered[3]+ordered[4])/2,
+                  "warm_max",ordered[7],"n",ordered.count,"last_policy_and_ms",actual)
+        }
+        for units in [MLComputeUnits.cpuOnly,.cpuAndNeuralEngine] {
+            let tag = units == .cpuOnly ? "CPU" : "CPU_ANE_ALLOWED"
+            let e = ModelEnvironment(policy:{ units },hot:{ false })
+            let short = RoNINModelWrapper(url:shortURL,environment:e)
+            let seq = StreamingVelocity(url:sequenceURL,environment:e)
+            let token = UUID()
+            var a=[Double](), b=[Double](), shortStatus="", seqStatus=""
+            for n in windows.indices {
+                let samples=windows[n]
+                var start = ProcessInfo.processInfo.systemUptime
+                let (v,status): (SIMD2<Double>?,String) = await withCheckedContinuation { c in
+                    short.predictVelocity(currentTime:Double(n+1),samples:samples) { c.resume(returning:($0,$1)) }
+                }
+                a.append((ProcessInfo.processInfo.systemUptime-start)*1000)
+                shortStatus=status
+                precondition(v != nil && length(v!).isFinite)
+                start = ProcessInfo.processInfo.systemUptime
+                let (w,info): (Vector?,String) = await withCheckedContinuation { c in
+                    seq.infer(samples,vehicle:false,token:token,background:false) { c.resume(returning:($0,$1)) }
+                }
+                b.append((ProcessInfo.processInfo.systemUptime-start)*1000)
+                seqStatus=info
+                precondition(w != nil && length(w!).isFinite)
+            }
+            line("RoNIN",tag,a,shortStatus)
+            line("Tartan",tag,b,seqStatus)
+        }
+    }
+
     private static func checkTensorTransfer() throws {
         let values = (0..<518).map { Float($0)/16 }
         let dims = [1,518]
@@ -468,6 +509,7 @@ private final class PolicyProbe: @unchecked Sendable {
         policy.rejectCPU = false
         let resumed = await run(stream,window(2),token:token,background:false)
         precondition(resumed != nil && policy.attempted == [.cpuAndNeuralEngine,.cpuOnly,.all,.cpuOnly])
+        try await benchmarkPhoneModels(shortURL:compiled,sequenceURL:streamURL)
         try await fallbackTeacher(shortURL:compiled,sequenceURL:streamURL)
         try await backendSwitch(shortURL:compiled,sequenceURL:streamURL)
         try await integration(shortURL:compiled,sequenceURL:streamURL)
