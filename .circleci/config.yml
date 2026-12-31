@@ -1,0 +1,72 @@
+# Temporary, opt-in acceptance of the unchanged ff1216f consumer build.
+# No release, paid resource class, machine key, context, or automatic retry.
+version: 2.1
+parameters:
+  imu425_once:
+    type: boolean
+    default: false
+  expected_config_commit:
+    type: string
+    default: ""
+jobs:
+  consumer-acceptance:
+    macos:
+      xcode: "26.4.1"
+    resource_class: m4pro.medium
+    parallelism: 1
+    working_directory: ~/imu425-ci
+    environment:
+      CONFIG_COMMIT: << pipeline.config.sha >>
+      CHECKOUT_COMMIT: << pipeline.git.revision >>
+      CHECKOUT_BRANCH: << pipeline.git.branch >>
+      EXPECTED_COMMIT: << pipeline.parameters.expected_config_commit >>
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_CONFIG_NOSYSTEM: "1"
+      GIT_TERMINAL_PROMPT: "0"
+      GIT_ASKPASS: /usr/bin/false
+    steps:
+      - run:
+          name: Verify exact public repository and immutable candidate
+          no_output_timeout: 3m
+          command: |
+            set -euo pipefail
+            umask 077
+            mkdir /tmp/imu425-ci
+            mkdir /tmp/imu425-ci/evidence
+            date +%s > /tmp/imu425-ci/start
+            exec > >(tee /tmp/imu425-ci/evidence/bootstrap.log) 2>&1
+            [[ "$CONFIG_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+            test "$CONFIG_COMMIT" = "$CHECKOUT_COMMIT"
+            test "$CONFIG_COMMIT" = "$EXPECTED_COMMIT"
+            test "$CHECKOUT_BRANCH" = ci/imu425-circleci-once
+            printf 'config=%s checkout=%s source=%s\n' "$CONFIG_COMMIT" "$CHECKOUT_COMMIT" "$CHECKOUT_BRANCH"
+            git init -q .
+            git remote add origin https://github.com/raycsec/IMUNavigator.git
+            git -c credential.helper= fetch --no-tags --depth=3 origin "$CHECKOUT_COMMIT"
+            git checkout --quiet --detach "$CHECKOUT_COMMIT"
+            test "$(git rev-parse HEAD^)" = 168d4cc37bd2fabd88aac19ba38cb78d6d75d20c
+            test "$(git rev-parse HEAD^^)" = ff1216f558ef024d90f18c965161d6ce26b07acf
+            test "$(git rev-parse HEAD^^^{tree})" = d9cd7a100e12d73860f6e890099d2e4c14badfa1
+            test "$(git diff --no-renames --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .circleci/accept_425.py .circleci/config.yml)"
+            git -c credential.helper= fetch --no-tags --depth=1 origin a5ca706f5daa359063fa73762ea23f4b4097ebca
+            git worktree add --quiet --detach /tmp/imu425-ci/product ff1216f558ef024d90f18c965161d6ce26b07acf
+      - run:
+          name: Original Apple gates, host A/B, 12 native UI methods, both unsigned packages
+          no_output_timeout: 5m
+          command: python3 -u .circleci/accept_425.py
+      - store_artifacts:
+          path: /tmp/imu425-ci/evidence
+          destination: imu425
+workflows:
+  verify-425-once:
+    when:
+      and:
+        - << pipeline.parameters.imu425_once >>
+        - equal: [raycsec, << pipeline.git.repo_owner >>]
+        - equal: [IMUNavigator, << pipeline.git.repo_name >>]
+        - equal: [ci/imu425-circleci-once, << pipeline.git.branch >>]
+        - equal: [refs/heads/ci/imu425-circleci-once, << pipeline.config.ref >>]
+        - equal: [<< pipeline.config.sha >>, << pipeline.git.revision >>]
+        - equal: [<< pipeline.parameters.expected_config_commit >>, << pipeline.git.revision >>]
+    jobs:
+      - consumer-acceptance
