@@ -42,6 +42,7 @@ jobs:
           /tmp/phone-privacy
           python3 -B Tests/store_ipa_check.py
           python3 -B Tests/phone_diagnostic_summary_check.py
+          python3 -B Tools/audit_phone_inference_signing.py --self-test
           swiftc -O IMUNavigator/Views/PhoneDisplayGeometry.swift Tests/PhoneDisplayCheck.swift -o /tmp/phone-display
           /tmp/phone-display
           swiftc -O IMUNavigator/Engine/PhoneSpeedDisplay.swift Tests/PhoneSpeedDisplayCheck.swift -o /tmp/phone-speed
@@ -100,13 +101,13 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -quiet -project IMUNavigator.xcodeproj -alltargets -configuration Release -sdk iphoneos SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
-      - name: Paired Core ML wrappers against released b129
+      - name: Paired Core ML wrappers against previous phone build 423
         id: paired
         if: ${{ !cancelled() && steps.model.outcome == 'success' && steps.device.outcome == 'success' }}
         timeout-minutes: 9
         run: |
           set -euo pipefail
-          base=ac8b4283d856a8799c6ba27a4dfcc84d13b67082
+          base=a5ca706f5daa359063fa73762ea23f4b4097ebca
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$base"
           fi
@@ -231,6 +232,7 @@ jobs:
         run: |
           mkdir Payload
           cp -R build/Release-iphoneos/IMUNavigator.app Payload/
+          python3 -B Tools/audit_phone_inference_signing.py Payload/IMUNavigator.app --expect-default
           zip -qr IMUNavigator_Unsigned.ipa Payload
           python3 Tools/verify_ipa.py IMUNavigator_Unsigned.ipa
           python3 Tools/store_ipa.py IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa

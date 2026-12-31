@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Real macOS b129/P-current Core ML wrapper acceptance: python3 Tools/phone_model_ab.py --report /tmp/phone-model-ab.json
-Offline: needs b129 commit object (use fetch-depth: 0 in checkout), current checked-out candidate, Xcode.
+"""Real macOS b423/P-current Core ML wrapper acceptance: python3 Tools/phone_model_ab.py --report /tmp/phone-model-ab.json
+Offline: needs b423 commit object (use fetch-depth: 0 in checkout), current checked-out candidate, Xcode.
 --self-test on any platform tests comparison bookkeeping ONLY, not Core ML or Apple hardware.
 """
 import argparse
@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-BASE = "ac8b4283d856a8799c6ba27a4dfcc84d13b67082"
+BASE = "a5ca706f5daa359063fa73762ea23f4b4097ebca"
 WRAPPERS = ["IMUNavigator/Engine/RoNINModelWrapper.swift", "IMUNavigator/Engine/StreamingVelocity.swift",
             "IMUNavigator/Shared/Localization.swift"]
 WEIGHTS = {"ronin":"RoNIN_Navigation","tartan-walk":"TartanVelocity","tartan-ride":"TartanVelocity"}
