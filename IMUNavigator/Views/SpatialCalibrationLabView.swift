@@ -70,6 +70,12 @@ private struct SpatialLabContent: View, Equatable {
     var value: Double?
 }
 
+private enum ComparisonMode: String, CaseIterable {
+    case separate, shared
+    var title: String { L(self == .separate ? "分图看形状" : "同尺度叠加") }
+    var caption: String { L(self == .separate ? "各图独立缩放" : "同原点、同尺度") }
+}
+
 private struct SpatialPreview: View {
     let engine: SensorFusionEngine
     let yaw: Double
@@ -77,7 +83,7 @@ private struct SpatialPreview: View {
     let mirrorX: Bool
     let mirrorY: Bool
 
-    @State private var separate = true
+    @State private var mode: ComparisonMode = .separate
     @State private var pan = CGSize.zero
     @State private var zoom: CGFloat = 1
     @GestureState private var drag = CGSize.zero
@@ -96,50 +102,72 @@ private struct SpatialPreview: View {
                     Image(systemName:"viewfinder").frame(width:26,height:26)
                 }.buttonStyle(.glass).accessibilityLabel("显示完整轨迹")
             }.font(.caption.weight(.medium))
-            Picker("比较方式",selection:$separate) {
-                Text("分图看形状").tag(true)
-                Text("同尺度叠加").tag(false)
-            }.pickerStyle(.segmented)
-            TimelineView(.periodic(from:.now,by:0.2)) { _ in
-                let visual = engine.windowAR, inertial = engine.windowBlind
-                let rotation = ((draft.value ?? yaw)+engine.autoAlignValueDisplay) * .pi/180
-                if let comparison = PhoneAlignmentComparison(visual,inertial,yaw:rotation,mirrorX:mirrorX,mirrorY:mirrorY) {
-                    let offset = CGSize(width:pan.width+drag.width,height:pan.height+drag.height)
-                    VStack(spacing:4) {
-                        if separate {
-                            HStack(spacing:8) {
-                                chart(comparison.visual,meters:comparison.visualTravel,visual:true,offset:offset)
-                                Divider()
-                                chart(comparison.inertial,meters:comparison.inertialTravel,visual:false,offset:offset)
-                            }
-                        } else {
-                            ComparisonChart(lines:[(comparison.visual,Color.rayAccent),(comparison.inertial,Color.rayWarm)],
-                                            pan:offset,zoom:clamp(zoom*pinch))
-                        }
-                        Text(verbatim:LF("共同时间 %.1f 秒",comparison.duration)+" · "+L(separate ? "各图独立缩放" : "同原点、同尺度"))
-                            .font(.caption2).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("alignment.comparison.interval")
-                    }.padding(8)
-                } else {
-                    ContentUnavailableView {
-                        Label("等待可比较的轨迹",systemImage:"waveform.path")
-                    } description: {
-                        Text(L(visual.isEmpty ? "相机轨迹暂不可用" : inertial.isEmpty ? "惯性预览暂不可用" : "两路没有连续的共同时间段"))
+            // Keep controls and mode identity outside the sensor-driven timeline.
+            HStack(spacing:8) {
+                ForEach(ComparisonMode.allCases,id:\.self) { choice in
+                    Button {
+                        mode = choice
+                    } label: {
+                        Text(verbatim:choice.title).frame(maxWidth:.infinity,minHeight:32)
                     }
+                    .buttonStyle(.bordered)
+                    .tint(mode == choice ? Color.rayAccent : Color.secondary)
+                    .accessibilityIdentifier("alignment.mode."+choice.rawValue)
+                    .accessibilityAddTraits(mode == choice ? .isSelected : [])
                 }
             }
-            .frame(height:180).frame(maxWidth:.infinity)
-            .background(Color.rayInset,in:.rect(cornerRadius:18))
-            .clipShape(.rect(cornerRadius:18)).contentShape(Rectangle())
-            .gesture(manipulation)
+            Text(verbatim:mode.caption)
+                .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityIdentifier("alignment.comparison.modeCaption")
+            chartPanel(mode:mode).id(mode)
+                .frame(height:168).frame(maxWidth:.infinity)
+                .background(Color.rayInset,in:.rect(cornerRadius:18))
+                .clipShape(.rect(cornerRadius:18)).contentShape(Rectangle())
+                .gesture(manipulation)
         }.padding(14).rayPanel(24)
+    }
+
+    // Capture a value, not a Binding inside TimelineView. Replacing the plot when
+    // mode changes also invalidates any cached Canvas/AX from the previous layout.
+    private func chartPanel(mode selected:ComparisonMode) -> some View {
+        TimelineView(.periodic(from:.now,by:0.2)) { _ in
+            let visual = engine.windowAR, inertial = engine.windowBlind
+            let rotation = ((draft.value ?? yaw)+engine.autoAlignValueDisplay) * .pi/180
+            if let comparison = PhoneAlignmentComparison(visual,inertial,yaw:rotation,mirrorX:mirrorX,mirrorY:mirrorY) {
+                let offset = CGSize(width:pan.width+drag.width,height:pan.height+drag.height)
+                VStack(spacing:4) {
+                    if selected == .separate {
+                        HStack(spacing:8) {
+                            chart(comparison.visual,meters:comparison.visualTravel,visual:true,offset:offset)
+                            Divider()
+                            chart(comparison.inertial,meters:comparison.inertialTravel,visual:false,offset:offset)
+                        }
+                    } else {
+                        ComparisonChart(lines:[(comparison.visual,Color.rayAccent),(comparison.inertial,Color.rayWarm)],
+                                        pan:offset,zoom:clamp(zoom*pinch),axID:"alignment.plot.shared",
+                                        axLabel:L("视觉轨迹")+" + "+L("惯性预览"))
+                    }
+                    Text(verbatim:LF("共同时间 %.1f 秒",comparison.duration))
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("alignment.comparison.interval")
+                }.padding(8)
+            } else {
+                ContentUnavailableView {
+                    Label("等待可比较的轨迹",systemImage:"waveform.path")
+                } description: {
+                    Text(L(visual.isEmpty ? "相机轨迹暂不可用" : inertial.isEmpty ? "惯性预览暂不可用" : "两路没有连续的共同时间段"))
+                }
+            }
+        }
     }
 
     private func chart(_ points:[SIMD2<Double>],meters:Double,visual:Bool,offset:CGSize) -> some View {
         VStack(spacing:2) {
             Text(verbatim:L(visual ? "视觉轨迹" : "惯性预览")+" · "+String(format:"%.2f m",meters))
                 .font(.caption2.monospacedDigit())
-            ComparisonChart(lines:[(points,visual ? Color.rayAccent : Color.rayWarm)],pan:offset,zoom:clamp(zoom*pinch))
+            ComparisonChart(lines:[(points,visual ? Color.rayAccent : Color.rayWarm)],pan:offset,zoom:clamp(zoom*pinch),
+                            axID:visual ? "alignment.plot.visual" : "alignment.plot.inertial",
+                            axLabel:L(visual ? "视觉轨迹" : "惯性预览"))
         }
     }
 
@@ -163,6 +191,8 @@ private struct ComparisonChart: View {
     let lines: [([SIMD2<Double>],Color)]
     let pan: CGSize
     let zoom: CGFloat
+    let axID: String
+    let axLabel: String
 
     var body: some View {
         Canvas { context,size in
@@ -191,6 +221,10 @@ private struct ComparisonChart: View {
                 context.stroke(Path(ellipseIn:CGRect(x:a.x-4,y:a.y-4,width:8,height:8)),with:.color(color),lineWidth:1.5)
                 context.fill(Path(ellipseIn:CGRect(x:b.x-3,y:b.y-3,width:6,height:6)),with:.color(color))
             }
-        }.accessibilityHidden(true)
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(Text(verbatim:axLabel))
+        .accessibilityAddTraits(.isImage)
+        .accessibilityIdentifier(axID)
     }
 }

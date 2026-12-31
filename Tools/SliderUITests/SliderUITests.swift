@@ -83,18 +83,52 @@ final class SliderUITests: XCTestCase {
         let open = app.buttons.matching(NSPredicate(format:"identifier == %@", "settings.alignment")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout:12),app.debugDescription)
         open.tap()
-        let toggle = app.segmentedControls.buttons["Same scale"]
-        XCTAssertTrue(toggle.waitForExistence(timeout:12),app.debugDescription)
-        let caption = app.staticTexts["alignment.comparison.interval"]
-        XCTAssertTrue(caption.waitForExistence(timeout:8),app.debugDescription)
-        XCTAssertTrue(caption.label.contains("Independent scales"),caption.label)
-        toggle.tap()
-        let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@", "Shared origin and scale"),
-                                                object:caption)
-        XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:5),.completed)
-        let screenshot = XCTAttachment(screenshot:app.screenshot())
-        screenshot.name = "Paired sensor tracks in one scale"; screenshot.lifetime = .keepAlways
-        add(screenshot)
+        // Capture the real graph nodes and visible mode explanation, not just the control's value.
+        // An accessibility handle retained across a sensor tick is not proof of what is on screen.
+        func plot(_ id:String) -> XCUIElement {
+            app.descendants(matching:.any).matching(identifier:"alignment.plot."+id).firstMatch
+        }
+        func caption(_ expected:String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format:"identifier == %@ AND label == %@",
+                "alignment.comparison.modeCaption",expected)).firstMatch
+        }
+        func evidence(_ name:String) {
+            let shot = XCTAttachment(screenshot:app.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+            let tree = XCTAttachment(string:app.debugDescription)
+            tree.name = name+" · accessibility tree"; tree.lifetime = .keepAlways; add(tree)
+        }
+        func require(_ condition:Bool,_ message:String,file:StaticString = #filePath,line:UInt = #line) {
+            if !condition { evidence("Failure: "+message) }
+            XCTAssertTrue(condition,message,file:file,line:line)
+        }
+        func checkSeparate() -> CGFloat {
+            require(caption("Independent scales").waitForExistence(timeout:5),"Independent scale caption")
+            let visual = plot("visual"), inertial = plot("inertial")
+            require(visual.waitForExistence(timeout:5) && inertial.waitForExistence(timeout:5),"Two populated plots")
+            require(!plot("shared").exists,"Shared plot remained in separate mode")
+            let l = visual.frame, r = inertial.frame
+            require(l.width>20 && r.width>20 && l.height>20 && r.height>20 && l.maxX<=r.minX+2,
+                    "Separate plots must occupy distinct columns")
+            return max(l.width,r.width)
+        }
+        let width = checkSeparate()
+        for cycle in 1...2 {
+            let shared = app.buttons["alignment.mode.shared"]
+            require(shared.isHittable,"Same scale is hittable")
+            shared.tap()
+            require(caption("Shared origin and scale").waitForExistence(timeout:5),"Shared scale caption")
+            let combined = plot("shared")
+            require(combined.waitForExistence(timeout:5),"One populated overlay plot")
+            require(!plot("visual").exists && !plot("inertial").exists,"Separate plots remained in overlay")
+            require(combined.frame.width > width*1.6 && combined.frame.height>20,"Overlay fills both columns")
+            if cycle == 1 { evidence("Two traces on one shared scale") }
+            let separate = app.buttons["alignment.mode.separate"]
+            require(separate.isHittable,"Separate views is hittable")
+            separate.tap()
+            _ = checkSeparate()
+        }
+        evidence("Two independent scales after both round trips")
     }
 
     @MainActor
