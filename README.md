@@ -8,6 +8,22 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
 
+## 4.2.4（424）测试预发布 · Beta download
+
+[GitHub 预发布 / Pre-release](https://github.com/raycsec/IMUNavigator/releases/tag/v4.2.4-b424-beta.1) · [本次验收构建 / Verified build](https://github.com/raycsec/IMUNavigator/actions/runs/52981856417) · [对应源码树 / Source tree](https://github.com/raycsec/IMUNavigator/tree/1862d30d0948b63f883b7a60e892bacf37cd3254)
+
+| 资产 / Asset | 使用建议 / When to choose |
+| --- | --- |
+| [普通未签名 IPA · 25.40 MB](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.4-b424-beta.1/IMUNavigator_Unsigned.ipa) | 默认下载，ZIP 压缩 / Smaller download |
+| [Feather STORE 未签名 IPA · 36.88 MB](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.4-b424-beta.1/IMUNavigator_Feather_STORE.ipa) | 适合 Feather 导入，不压缩 / Uncompressed ZIP for Feather |
+| [SHA256SUMS.txt](https://github.com/raycsec/IMUNavigator/releases/download/v4.2.4-b424-beta.1/SHA256SUMS.txt) | 下载到同一目录，用 `shasum -a 256 -c SHA256SUMS.txt` 核对两个包 / Verify both downloads |
+
+两个包的应用文件完全相同，都需要用自己的合法开发签名安装。该预发布绑定上述源码提交，不替代已有正式版。应用、实时活动扩展、Xcode 工程、测试、工具、模型与验收文档均随该源码树提供。
+
+11 项 iOS 26.2 模拟器 UI 测试通过（0 失败、0 跳过），覆盖系统定位权限切换及返回刷新、历史选点、小窗开关与有限历史视频回放。跨 App 画中画仅播放历史视频，不会保持后台相机或 LiDAR 采集。未在真机验收安装、实际 ANE 使用、定位精度、后台持续记录或功耗。
+
+Both files are unsigned and require an authorized development signature for device testing. The iOS simulator suite passed 11/11; physical-device installation, Neural Engine use, real-world accuracy and background power use are not validated. The picture-in-picture player displays previously recorded route video, not live background camera or LiDAR input.
+
 ## 记录与回溯
 
 1. 在起点开始记录。需要跨次回溯时，使用视觉融合。地下停车场可从车位开始，步行到电梯口。
