@@ -149,7 +149,7 @@ final class SliderUITests: XCTestCase {
         let control=app.buttons["camera.focusControl"]
         XCTAssertTrue(app.buttons["navigation.readings"].waitForExistence(timeout:15),
                       "Seeded trip did not enter the navigation dashboard: "+app.debugDescription)
-        let camera=app.segmentedControls.buttons["Camera Fusion"]
+        let camera=app.buttons["Camera Fusion"]
         XCTAssertTrue(camera.waitForExistence(timeout:5) && camera.isSelected,"Camera mode is not selected")
         guard control.waitForExistence(timeout:15) else {
             let shot=XCTAttachment(screenshot:app.screenshot());shot.name="Camera surface without focus control"
@@ -949,10 +949,51 @@ extension SliderUITests {
     @MainActor func testOrbitHeaderLargerText() { verifyOrbit(language:"en",large:true,compact:false) }
     @MainActor func testOrbitCompactHeightAndAccessibilityText() { verifyOrbit(language:"en",large:true,compact:true) }
 
+    /// Differentiate a too-small target from an XCTest screen-coordinate mismatch.
+    /// A 431 failure exposed the *same* 3D segment as 21×10.7 and 63×32.
+    /// Read the foreground button's own UIKit hit test in screen points before
+    /// asking XCTest to deliver a tap. No launch into 3D, point guess or tap retry.
+    @MainActor private func verifyDisplayHitTarget(_ track: XCUIElement, app: XCUIApplication) {
+        requireInteractiveForeground(app)
+        func nativeRect() -> CGRect? {
+            let numbers = (track.value as? String ?? "").components(separatedBy:";").compactMap(Double.init)
+            guard numbers.count == 4, numbers.allSatisfy({ $0.isFinite }) else { return nil }
+            return CGRect(x:numbers[0],y:numbers[1],width:numbers[2],height:numbers[3])
+        }
+        func agrees() -> Bool {
+            guard let r = nativeRect(), r.width >= 44, r.height >= 44 else { return false }
+            let ax = track.frame
+            return abs(ax.minX-r.minX) < 1 && abs(ax.minY-r.minY) < 1 &&
+                   abs(ax.width-r.width) < 1 && abs(ax.height-r.height) < 1 && track.isHittable
+        }
+        let key = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in nativeRect() != nil },object:track)
+        XCTAssertEqual(XCTWaiter.wait(for:[key],timeout:8),.completed,"3D target did not own a foreground hit")
+        guard let r = nativeRect() else { XCTFail("Missing native 3D button geometry"); return }
+        XCTAssertGreaterThanOrEqual(r.width,44); XCTAssertGreaterThanOrEqual(r.height,44)
+        let ax = track.frame
+        if abs(ax.width-r.width) >= 1 || abs(ax.height-r.height) >= 1 {
+            // Reacquire the actual foreground once, only on measured geometry
+            // disagreement, before touching any app control. Don't multiply an
+            // AX frame by an assumed scale or treat activation as a mode switch.
+            let receipt = XCTAttachment(string:"UIKit: "+NSStringFromCGRect(r)+"; XCTest: "+NSStringFromCGRect(ax))
+            receipt.name="Display button coordinate disagreement"; receipt.lifetime = .keepAlways; add(receipt)
+            XCUIDevice.shared.press(.home)
+            let background = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            },object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[background],timeout:8),.completed)
+            app.activate()
+            requireInteractiveForeground(app)
+        }
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in agrees() },object:track)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:8),.completed,
+                       "3D target is not interactive in the same screen coordinates: "+track.debugDescription)
+    }
+
     @MainActor private func verifyOrbit(language:String, large:Bool, compact:Bool) {
         continueAfterFailure = false
         let device = XCUIDevice.shared, old = device.orientation
-        if compact { device.orientation = .landscapeLeft }
+        device.orientation = compact ? .landscapeLeft : .portrait
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         let zh = language == "zh"
         app.launchArguments = ["--preview-route","--preview-return","--preview-orbit-cloud","-sceneHUD","NO",
@@ -961,11 +1002,21 @@ extension SliderUITests {
             app.launchArguments += ["--audit-orbit-text","-UIPreferredContentSizeCategoryName",
                 compact ? "UICTContentSizeCategoryAccessibilityM" : "UICTContentSizeCategoryXXXL"]
         }
+        if large && !compact { app.launchArguments += ["--audit-display-hit-target"] }
         app.launch()
-        defer { app.terminate(); if compact { device.orientation = old == .unknown ? .portrait : old } }
-        let track = app.segmentedControls.buttons[zh ? "三维轨迹" : "3D Track"]
+        defer { app.terminate(); device.orientation = old == .unknown ? .portrait : old }
+        let track = app.buttons[zh ? "三维轨迹" : "3D Track"]
+        let plane = app.buttons[zh ? "平面轨迹" : "2D Track"]
         XCTAssertTrue(track.waitForExistence(timeout:15),app.debugDescription)
+        if large && !compact { verifyDisplayHitTarget(track,app:app) }
+        XCTAssertTrue(plane.isSelected && !track.isSelected,"Expected the measured 2D starting mode")
+        XCTAssertTrue(track.isHittable,track.debugDescription)
         track.tap() // normal in-app control; the fixture supplies observations only.
+        let selected = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+            track.isSelected && !plane.isSelected
+        },object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[selected],timeout:8),.completed,
+                       "Tapping the 3D mode button did not select 3D and deselect 2D: "+app.debugDescription)
         let bar = app.buttons["orbit.statistics"]
         XCTAssertTrue(bar.waitForExistence(timeout:15),app.debugDescription)
         let sample = bar.value as? String ?? ""

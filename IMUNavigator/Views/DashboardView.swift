@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import simd
 
 struct DashboardView: View {
@@ -15,6 +16,14 @@ struct DashboardView: View {
 
 private enum Display: Int, Hashable {
     case camera, orbit, plane, map
+    var title: String {
+        switch self { case .camera: L("相机融合"); case .orbit: L("三维轨迹")
+                      case .plane: L("平面轨迹"); case .map: L("地理轨迹") }
+    }
+    var symbol: String {
+        switch self { case .camera: "camera"; case .orbit: "cube"
+                      case .plane: "square.grid.2x2"; case .map: "map" }
+    }
     static var initial: Self {
         #if DEBUG && targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments
@@ -216,21 +225,88 @@ private struct NavigationWorkspace: View, Equatable {
     }
 
     private var actions: some View {
-        HStack(spacing:12) {
-            Picker("视图",selection:$display) {
-                Image(systemName:"camera").tag(Display.camera).accessibilityLabel("相机融合")
-                Image(systemName:"cube").tag(Display.orbit).accessibilityLabel("三维轨迹")
-                Image(systemName:"square.grid.2x2").tag(Display.plane).accessibilityLabel("平面轨迹")
-                if showMap { Image(systemName:"map").tag(Display.map).accessibilityLabel("地理轨迹") }
-            }.pickerStyle(.segmented).padding(.vertical,6)
-            Button {
-                if recording { engine.finishTrip() } else { begin() }
-            } label: {
-                Label(L(recording ? "停止" : "开始"),systemImage:recording ? "stop.fill" : "location.fill")
-                    .font(.headline).lineLimit(1).minimumScaleFactor(0.8).frame(minWidth:78,minHeight:36)
-                    .foregroundStyle(recording ? Color.rayStop : Color.rayInk)
-            }.buttonStyle(.glassProminent).tint(recording ? Color.rayInset : Color.rayAction)
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:12) { displayModes; recordButton.fixedSize() }
+            VStack(spacing:6) { displayModes; recordButton }
         }
+    }
+
+    // Padding a 32pt segmented picker does not enlarge the individual targets.
+    // Give each display mode its own button. If the enlarged Start/Stop label
+    // no longer fits beside them, wrap that action rather than squeeze the modes.
+    private var displayModes: some View {
+        HStack(spacing:0) {
+            ForEach(showMap ? [Display.camera,.orbit,.plane,.map] : [.camera,.orbit,.plane],id:\.self) { option in
+                DisplayModeButton(option:option,selected:display == option) { display = option }
+                    .frame(minWidth:44,idealWidth:44,maxWidth:.infinity)
+                    .frame(height:44)
+            }
+        }.background(Color.rayInset,in:Capsule())
+    }
+
+    private var recordButton: some View {
+        Button {
+            if recording { engine.finishTrip() } else { begin() }
+        } label: {
+            Label(L(recording ? "停止" : "开始"),systemImage:recording ? "stop.fill" : "location.fill")
+                .font(.headline).lineLimit(1).minimumScaleFactor(0.8).frame(minWidth:78,minHeight:36)
+                .foregroundStyle(recording ? Color.rayStop : Color.rayInk)
+        }.buttonStyle(.glassProminent).tint(recording ? Color.rayInset : Color.rayAction)
+    }
+}
+
+private struct DisplayModeButton: UIViewRepresentable {
+    let option: Display
+    let selected: Bool
+    let select: () -> Void
+
+    final class ModeButton: UIButton {
+        var select: (() -> Void)?
+        @objc func choose() { select?() }
+
+        #if DEBUG && targetEnvironment(simulator)
+        // Read only from this *visible control* when XCTest asks. This does not
+        // change accessibility frames, invoke the action or generate events.
+        override var accessibilityValue: String? {
+            get {
+                guard ProcessInfo.processInfo.arguments.contains("--audit-display-hit-target") else {
+                    return super.accessibilityValue
+                }
+                guard let window, window.isKeyWindow, let scene = window.windowScene,
+                      scene.activationState == .foregroundActive else { return nil }
+                let rect = convert(bounds,to:window)
+                guard let hit = window.hitTest(CGPoint(x:rect.midX,y:rect.midY),with:nil),
+                      hit === self || hit.isDescendant(of:self) else { return nil }
+                let r = window.convert(rect,to:scene.screen.coordinateSpace)
+                return [r.minX,r.minY,r.width,r.height].map { String(Double($0)) }.joined(separator:";")
+            }
+            set { super.accessibilityValue = newValue }
+        }
+        #endif
+    }
+
+    func makeUIView(context: Context) -> ModeButton {
+        let button = ModeButton(frame:.zero)
+        button.addTarget(button,action:#selector(ModeButton.choose),for:.primaryActionTriggered)
+        return button
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ModeButton, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 44
+        return CGSize(width:max(44,width),height:44)
+    }
+
+    func updateUIView(_ button: ModeButton, context: Context) {
+        button.select = select
+        button.isSelected = selected
+        button.accessibilityLabel = option.title
+        button.accessibilityTraits = selected ? [.button,.selected] : .button
+        var style = UIButton.Configuration.plain()
+        style.cornerStyle = .capsule
+        style.background.backgroundColor = selected ? UIColor(Color.raySelection) : .clear
+        style.baseForegroundColor = selected ? .white : UIColor(Color.rayMuted)
+        style.image = UIImage(systemName:option.symbol)
+        button.configuration = style
     }
 }
 
