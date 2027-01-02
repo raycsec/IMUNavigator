@@ -1,6 +1,9 @@
 // Debug-only geometry of a visible native control; no action is invoked here.
 #if DEBUG
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 nonisolated struct NativeHitTarget {
     let window: CGRect
