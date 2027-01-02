@@ -264,9 +264,12 @@ struct PhonePrivacyView: View {
                 TimelineView(.periodic(from:.now,by:1)) { _ in
                     VStack(alignment:.leading,spacing:6) {
                         capability("相机当前状态",engine.cameraFeedPresentation.titleKey,"camera")
-                        Label { Text(verbatim:engine.captureSummary) } icon: { Image(systemName:"cube") }
-                            .font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("privacy.camera.rgbd")
+                        HStack(alignment:.firstTextBaseline,spacing:6) {
+                            Image(systemName:"cube").accessibilityHidden(true)
+                            Text(verbatim:engine.captureSummary)
+                                .accessibilityIdentifier("privacy.camera.rgbd")
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 capability("深度场景能力",ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) ? "支持场景深度，仍需前台相机" : "此设备不支持","cube")

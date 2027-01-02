@@ -518,18 +518,6 @@ struct SpatialScene: UIViewRepresentable {
             SCNTransaction.disableActions=true
             camera.simdTransform=simd_float4x4(columns:(SIMD4(b.right,0),SIMD4(b.up,0),SIMD4(b.back,0),SIMD4(eye,1)))
             SCNTransaction.commit()
-            #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("--audit-orbit-camera") {
-                // Observe the actual renderer's point-of-view matrix, not an
-                // action count or a copy of the requested pose.
-                if let m=((viewport as? RouteSceneView)?.renderedPointOfView ?? viewport?.pointOfView)?.simdWorldTransform {
-                    let values = [m.columns.3.x,m.columns.3.y,m.columns.3.z,
-                                  m.columns.2.x,m.columns.2.y,m.columns.2.z,
-                                  m.columns.0.x,m.columns.0.y,m.columns.0.z]
-                    viewport?.accessibilityValue=values.map { String($0) }.joined(separator:";")
-                }
-            }
-            #endif
         }
         func controls(_ binding:Binding<Bool>?, fitToken:UInt64) {
             follows=binding
@@ -836,6 +824,30 @@ struct SpatialScene: UIViewRepresentable {
             if let video,video.presenting { return video.rendererPointOfView }
             return pointOfView
         }
+        #if DEBUG && targetEnvironment(simulator)
+        private static let auditsOrbitCamera = ProcessInfo.processInfo.arguments.contains("--audit-orbit-camera")
+
+        // Resolve the active renderer on each query. During mount the graph
+        // configures its camera before SCNView receives the returned node.
+        // Likewise the PiP bridge can change which renderer owns the scene
+        // without a new gesture or pose change. Never emit a cached or
+        // requested pose when there is no installed point of view.
+        override var accessibilityValue: String? {
+            get {
+                guard Self.auditsOrbitCamera, accessibilityIdentifier == "orbit.viewport" else {
+                    return super.accessibilityValue
+                }
+                guard let pov = renderedPointOfView, pov.camera != nil else { return nil }
+                let m = pov.simdWorldTransform
+                let components = [m.columns.3.x, m.columns.3.y, m.columns.3.z,
+                                  m.columns.2.x, m.columns.2.y, m.columns.2.z,
+                                  m.columns.0.x, m.columns.0.y, m.columns.0.z]
+                guard components.allSatisfy({ $0.isFinite }) else { return nil }
+                return components.map { String($0) }.joined(separator: ";")
+            }
+            set { super.accessibilityValue = newValue }
+        }
+        #endif
         override func setNeedsDisplay() {
             video?.draw()
             if !consumesPrimaryFrames {super.setNeedsDisplay()}

@@ -119,10 +119,13 @@ extension SliderUITests {
     }
 
     @MainActor private func camera(_ scene:XCUIElement) throws -> [Double] {
-        let raw=try XCTUnwrap(scene.value as? String)
-        let v=raw.split(separator:";").compactMap { Double($0) }
-        guard v.count==9 && v.allSatisfy({$0.isFinite}) else {
-            throw NSError(domain:"Orbit camera evidence",code:1,userInfo:[NSLocalizedDescriptionKey:raw])
+        let raw=try XCTUnwrap(scene.value as? String,
+                              "No point of view is installed on the active renderer: "+scene.debugDescription)
+        let fields=raw.components(separatedBy:";")
+        let v=fields.compactMap { Double($0) }
+        guard fields.count==9, v.count==9, v.allSatisfy({ $0.isFinite }) else {
+            throw NSError(domain:"Orbit camera evidence",code:1,userInfo:[
+                NSLocalizedDescriptionKey:"Invalid renderer transform \(raw.debugDescription); "+scene.debugDescription])
         }
         return v
     }

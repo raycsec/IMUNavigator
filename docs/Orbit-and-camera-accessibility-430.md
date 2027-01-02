@@ -1,0 +1,8 @@
+# Camera status and orbit-camera readback
+
+Build 429's simulator run [53261322868](https://github.com/raycsec/IMUNavigator/actions/runs/53261322868) completed 21/25 UI tests with no skips. Two of the four failing cases concerned the camera-status accessibility tree and the orbit-camera audit. This change does not address the two automatic-PiP tests.
+
+- In Settings > Privacy, the no-trip row visually showed **Not recording**, but its SF Symbol and its text shared one accessibility identifier. The first query returned an image labelled **Depth Effect**. The icon is now decorative; only the live status text has the identifier. The test requires exactly one matching element and the exact no-trip text. The source still depends on the real recording/capture state.
+- In the 3D test the heading and layout checks had passed, but the initial camera receipt was empty **before any gesture**. During graph mounting, the pose is installed on the node before the graph returns and assigns that node as the view's point of view. The debug audit had cached its value too early. It now reads the current direct renderer or the active inline video renderer on demand. No installed camera or a nonfinite matrix yields no evidence, not a default transform. No release or on-device audit getter is added. Pan, zoom, twist, orbit, follow, reset and pixel checks are unchanged.
+
+Local checks: Swift camera geometry, shared inset mesh, RGB-D handoff and pair policy, permission policy; synthetic receipt validator; dual-target syntax checks; 28 original native tests registered. These are not Apple UI results for the candidate. A fresh run must verify the actual VoiceOver hierarchy and SceneKit transform under interaction. Physical PiP and RGB-D capture remain separate device tests.

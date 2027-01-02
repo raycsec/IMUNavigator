@@ -282,10 +282,13 @@ final class SliderUITests: XCTestCase {
         app.launch();defer{app.terminate()}
         let privacy=app.buttons["settings.privacy"]
         XCTAssertTrue(privacy.waitForExistence(timeout:12),app.debugDescription);privacy.tap()
-        let receipt=app.descendants(matching:.any).matching(identifier:"privacy.camera.rgbd").firstMatch
+        let id="privacy.camera.rgbd"
+        let receipt=app.staticTexts.matching(identifier:id).firstMatch
         for _ in 0..<6 where !receipt.exists {app.swipeUp()}
         XCTAssertTrue(receipt.waitForExistence(timeout:5),app.debugDescription)
-        XCTAssertTrue(receipt.label.contains("Not recording"),receipt.debugDescription)
+        XCTAssertEqual(app.descendants(matching:.any).matching(identifier:id).count,1,
+                       "A decorative icon must not be another capture receipt")
+        XCTAssertEqual(receipt.label,"Not recording",receipt.debugDescription)
         XCTAssertFalse(app.buttons["trip.overview.close"].exists)
     }
 
