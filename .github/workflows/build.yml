@@ -62,6 +62,7 @@ jobs:
           /tmp/phone-live-media
           swiftc -O IMUNavigator/Engine/TripAutomaticReturn.swift Tests/TripAutoDisplayCheck.swift -o /tmp/trip-auto-display
           /tmp/trip-auto-display
+          python3 -B Tests/preview_receipt_check.py
           python3 -B Tests/store_ipa_check.py
           python3 -B Tests/phone_diagnostic_summary_check.py
           python3 -B Tools/audit_phone_inference_signing.py --self-test
@@ -189,6 +190,14 @@ jobs:
           done
           /tmp/verify-scene startup.png
           dir=$(dirname "$report")
+          preview_evidence() {
+            # Preserve the failing screen and only this test's bounded markers.
+            mkdir -p simulator-diagnostics
+            xcrun simctl io "$id" screenshot "simulator-diagnostics/${scene}-failure.png" || true
+            for f in preview-audit.log depth.ready depth.memory depth.error; do
+              if test -f "$dir/$f"; then head -c 8192 "$dir/$f" > "simulator-diagnostics/$f"; fi
+            done
+          }
           for scene in hud hud-en memory memory-en ready 2d settings history activity depth return controls ready-en settings-en history-en return-en controls-en activity-en archive models archive-en models-en; do
             kind=${scene%-en}
             args=("--preview-$kind")
@@ -203,8 +212,11 @@ jobs:
               export SIMCTL_CHILD_RAYSEC_LANGUAGE=zh
             fi
             rm -f "$dir/depth.memory" "$dir/models.ready" "$dir/depth.ready" "$dir/depth.error"
+            export SIMCTL_CHILD_RAYSEC_PREVIEW_NONCE="$(uuidgen)"
+            export SIMCTL_CHILD_RAYSEC_PREVIEW_SCENE="$kind"
             pid=$(xcrun simctl launch --terminate-running-process "$id" com.raysec.IMUNavigator "${args[@]}" | awk '{print $NF}')
-            sleep 5
+            # A simctl pid/screenshot can still be SpringBoard or the launch screen.
+            python3 -B Tools/wait_preview_receipt.py "$dir" "$SIMCTL_CHILD_RAYSEC_PREVIEW_NONCE" "$pid" "$kind" window || { preview_evidence; exit 1; }
             if [[ "$kind" == models ]]; then
               for n in {1..24}; do
                 if test -s "$dir/models.ready"; then break; fi
@@ -216,19 +228,13 @@ jobs:
               sleep 2
             fi
             if [[ "$scene" == depth ]]; then
-              for n in {1..30}; do
-                if test -f "$dir/depth.ready" && test -s "$dir/depth.memory"; then break; fi
-                sleep 1
-              done
-              if test -f "$dir/depth.error"; then cat "$dir/depth.error"; exit 1; fi
-              test "$(cat "$dir/depth.ready")" = ready
-              test "$(cat "$dir/depth.memory")" -gt 0
+              python3 -B Tools/wait_preview_receipt.py "$dir" "$SIMCTL_CHILD_RAYSEC_PREVIEW_NONCE" "$pid" depth depth --timeout 30 || { preview_evidence; exit 1; }
               echo "PASS Metal depth preview rendered, $(cat "$dir/depth.memory") historical points"
             fi
             kill -0 "$pid"
             xcrun simctl io "$id" screenshot "$scene.png"
           done
-          unset SIMCTL_CHILD_RAYSEC_LANGUAGE
+          unset SIMCTL_CHILD_RAYSEC_LANGUAGE SIMCTL_CHILD_RAYSEC_PREVIEW_NONCE SIMCTL_CHILD_RAYSEC_PREVIEW_SCENE
           echo "PASS Chinese and English app launches"
           bash Tools/simulator_handoff.sh "$id"
       - uses: actions/upload-artifact@v4
@@ -237,6 +243,7 @@ jobs:
           name: simulator
           path: |
             startup.png
+            simulator-diagnostics/
             hud.png
             hud-en.png
             memory.png

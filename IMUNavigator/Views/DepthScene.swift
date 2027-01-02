@@ -78,6 +78,9 @@ private final class DepthSurface: UIView, MTKViewDelegate {
     private var previousWasLocal = false
     private var worldYaw = 0.0
     private var missingDepthSince: Double?
+    #if DEBUG && targetEnvironment(simulator)
+    private var previewAdmission: Task<Void,Never>?
+    #endif
     private var testedHistory = false
     private var sharingGPU = false
     private var running = false
@@ -189,6 +192,9 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         guard replaced || self.active != active || self.sharingGPU != sharingGPU else { return }
         if replaced { invalidate(discardMemory:true) }
         self.session = session
+        #if DEBUG && targetEnvironment(simulator)
+        if preview { SimulatorPreviewAudit.note(active ? "surface-active" : "surface-inactive") }
+        #endif
         self.active = active
         self.preview = preview
         self.sharingGPU = sharingGPU
@@ -234,8 +240,35 @@ private final class DepthSurface: UIView, MTKViewDelegate {
             show("等待深度")
             if preview { metal.setNeedsDisplay() }
         }
+        let becameReady = start && !running
         running = start
+        #if DEBUG && targetEnvironment(simulator)
+        if preview {
+            if hot {SimulatorPreviewAudit.note("thermal-pause")}
+            if pipelineUnavailable {SimulatorPreviewAudit.note("pipeline-unavailable")}
+            if becameReady { startPreviewAdmission() }
+            else if !start { previewAdmission?.cancel();previewAdmission=nil }
+        }
+        #endif
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    /// Paused MTKView can consume its first invalidation while the layer has
+    /// no drawable. No live sensor continuous-loop change or background draws.
+    private func startPreviewAdmission() {
+        previewAdmission?.cancel()
+        SimulatorPreviewAudit.note("renderer-ready")
+        previewAdmission = Task { @MainActor [weak self] in
+            for attempt in 0..<24 {
+                do { try await Task.sleep(for:.milliseconds(min(750,100 + attempt * 75))) }
+                catch { return }
+                guard let self,self.running,self.preview,self.window != nil else {return}
+                if self.stamp.isFinite && (self.memory?.points.isEmpty != false || self.testedHistory) {return}
+                if !self.inFlight {self.metal.setNeedsDisplay()}
+            }
+        }
+    }
+    #endif
 
     private func invalidate(discardMemory: Bool = false) {
         epoch &+= 1
@@ -389,7 +422,9 @@ private final class DepthSurface: UIView, MTKViewDelegate {
                      back:SIMD4(direction,0),projection:projection)
     }
 
-    func mtkView(_ view: MTKView,drawableSizeWillChange size: CGSize) {}
+    func mtkView(_ view: MTKView,drawableSizeWillChange size: CGSize) {
+        if preview && running && size.width>0 && size.height>0 { view.setNeedsDisplay() }
+    }
 
     func draw(in view: MTKView) {
         guard running,view.window != nil,!isHidden,view.bounds.width>0,view.bounds.height>0,
@@ -397,9 +432,17 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         // Live draws sample the newest AR frame. A paused preview only needs one redraw token.
         guard !inFlight else { pendingPreview = preview; return }
         let memory = history()
-        guard let (camera,source,time,local,physicalPose) = snapshot(hasHistory:memory != nil),
-              let zBuffer = view.currentRenderPassDescriptor?.depthAttachment.texture,
-              let drawable = view.currentDrawable else { return }
+        guard let (camera,source,time,local,physicalPose) = snapshot(hasHistory:memory != nil) else {return}
+        guard let zBuffer = view.currentRenderPassDescriptor?.depthAttachment.texture,
+              let drawable = view.currentDrawable else {
+            #if DEBUG && targetEnvironment(simulator)
+            if preview {SimulatorPreviewAudit.note("drawable-unavailable")}
+            #endif
+            return
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if preview {SimulatorPreviewAudit.note("drawable-ready")}
+        #endif
 
         let generation = epoch
         let nextCount = (preview || local) ? 1 : source == nil ? 0 : min(slices,count+1)
@@ -416,6 +459,9 @@ private final class DepthSurface: UIView, MTKViewDelegate {
             }
             guard self.running, self.epoch==generation else { return }
             if let failure {
+                #if DEBUG && targetEnvironment(simulator)
+                if self.preview {SimulatorPreviewAudit.note("render-failure")}
+                #endif
                 self.clearCloud()
                 self.show(failure)
                 return
