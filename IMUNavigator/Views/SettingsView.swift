@@ -448,8 +448,8 @@ struct DisplaySettings: View {
 
     var body: some View {
         Form {
+            TripAutoPiPSetting().listRowBackground(Color.rayCard)
             Section {
-                TripAutoPiPSetting()
                 Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"rectangle") }
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
                 Toggle(isOn:$depth) { Label("LiDAR 深度小窗",systemImage:"cube") }

@@ -57,6 +57,8 @@ jobs:
           /tmp/phone-trip-movie
           swiftc -O IMUNavigator/Views/TripPiPLifecycle.swift Tests/TripAutoPiPLifecycleCheck.swift -o /tmp/phone-pip-lifecycle
           /tmp/phone-pip-lifecycle
+          swiftc -O -parse-as-library Tests/PiPSettingsDomainCheck.swift -o /tmp/phone-pip-preferences
+          /tmp/phone-pip-preferences
           swiftc -O IMUNavigator/Views/{OrbitUserCamera,RouteMesh,TripPiPFrame,TripInsetPacket}.swift Tests/TripInsetGeometryCheck.swift -o /tmp/phone-original-inset
           /tmp/phone-original-inset
           swiftc -O IMUNavigator/Views/{OrbitUserCamera,RouteMesh,TripPiPFrame,TripInsetPacket,TripPiPRenderer}.swift Tests/TripPiPAppleCheck.swift -o /tmp/phone-live-media

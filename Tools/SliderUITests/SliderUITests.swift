@@ -291,27 +291,48 @@ final class SliderUITests: XCTestCase {
 
     @MainActor
     func testSingleAutomaticPiPSettingAndNoForegroundMini() {
+        continueAfterFailure=false
         let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
-        app.launchArguments=["--preview-settings","--preview-route","--audit-system-pip",
-                             "-tripAutoSystemPiP","YES","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        // A -tripAutoSystemPiP override would reside in NSArgumentDomain
+        // ahead of the app's writable defaults for this entire process.
+        app.launchArguments=["--preview-settings","--audit-system-pip",
+                             "-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch();defer{app.terminate()}
-        let display=app.buttons["Display & Live Activities"]
-        XCTAssertTrue(display.waitForExistence(timeout:15));display.tap()
-        let control=app.switches["settings.tripAutoPiP"].firstMatch
+        func openDisplay() {
+            let display=app.buttons["Display & Live Activities"]
+            XCTAssertTrue(display.waitForExistence(timeout:15),app.debugDescription);display.tap()
+        }
+        openDisplay()
+        let switches=app.switches.matching(identifier:"settings.tripAutoPiP")
+        let control=switches.firstMatch, note=app.staticTexts["settings.tripAutoPiP.note"]
+        func waitForValue(_ desired:String) {
+            let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",desired),object:control)
+            XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:6),.completed,app.debugDescription)
+        }
+        // Establish the starting position through the same public control,
+        // not a launch argument, a debug reset, or a write to simulator files.
         XCTAssertTrue(control.waitForExistence(timeout:8),app.debugDescription)
-        XCTAssertEqual(control.value as? String,"1")
-        control.coordinate(withNormalizedOffset:.init(dx:0.9,dy:0.5)).tap()
-        XCTAssertEqual(control.value as? String,"0")
-        XCTAssertTrue(app.staticTexts["settings.tripAutoPiP.note"].label.contains("off"))
+        XCTAssertEqual(switches.count,1);XCTAssertTrue(control.isHittable)
+        let old=control.value as? String;XCTAssertTrue(old=="0" || old=="1")
+        if old=="0" {control.tap()}
+        waitForValue("1")
+        control.tap();waitForValue("0")
+        XCTAssertTrue(note.label.contains("off"),note.label)
         XCTAssertFalse(app.buttons["trip.pip.open"].exists)
         XCTAssertFalse(app.buttons["trip.overview.close"].exists)
         XCTAssertFalse(app.switches["settings.tripOverview"].exists)
-        control.coordinate(withNormalizedOffset:.init(dx:0.9,dy:0.5)).tap()
-        XCTAssertEqual(control.value as? String,"1")
+        // A separate real process must still show the setting (and copy) off.
+        app.terminate();XCTAssertEqual(app.state,.notRunning);app.launch();openDisplay()
+        XCTAssertTrue(control.waitForExistence(timeout:8));waitForValue("0")
+        XCTAssertTrue(note.label.contains("off"),note.label)
+        control.tap();waitForValue("1")
+        XCTAssertFalse(note.label.contains("off"),note.label)
+        if old=="0" {control.tap();waitForValue("0")}
     }
 
     @MainActor
     func testAutomaticPiPHomeAndRestoreNoForegroundMini() {
+        continueAfterFailure=false
         let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         app.launchArguments=["--preview-route","--preview-resume-cloud","--audit-system-pip",
                              "-tripAutoSystemPiP","YES","-enableBackgroundRecording","YES",
@@ -321,15 +342,38 @@ final class SliderUITests: XCTestCase {
         XCTAssertFalse(app.buttons["trip.overview.close"].exists);XCTAssertFalse(app.buttons["trip.pip.close"].exists)
         let nav=app.buttons["navigation.controls"]
         XCTAssertTrue(nav.waitForExistence(timeout:8))
+        let spring=XCUIApplication(bundleIdentifier:"com.apple.springboard")
+        // A system privacy prompt can own the foreground while the route
+        // underneath is already in the AX tree. A Home press there doesn't
+        // establish an app background transition. Touch only this known
+        // Motion & Fitness prompt when present; fail on other interruptions.
+        let alert=spring.alerts.firstMatch
+        if alert.waitForExistence(timeout:3) {
+            let motion=spring.alerts.matching(NSPredicate(format:
+                "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "IMUNavigator","Motion & Fitness")).firstMatch
+            XCTAssertTrue(motion.exists,spring.debugDescription)
+            let allow=motion.buttons["Allow"]
+            XCTAssertTrue(allow.exists && allow.isHittable,motion.debugDescription);allow.tap()
+            let gone=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:alert)
+            XCTAssertEqual(XCTWaiter.wait(for:[gone],timeout:8),.completed,spring.debugDescription)
+        }
+        XCTAssertEqual(app.state,.runningForeground)
+        XCTAssertFalse(alert.exists,spring.debugDescription)
         let first=nav.value as? String ?? ""
-        XCTAssertTrue(first.contains("supported="),first)
+        let before=Self.piPReceipt(first)
+        XCTAssertEqual(before["backgrounds"],"0",first)
+        XCTAssertTrue(before["supported"]=="true" || before["supported"]=="false",first)
+        guard let scene=before["scene"],UUID(uuidString:scene) != nil else {
+            XCTFail("No observed scene identity: "+first);return
+        }
         if first.contains("supported=true") {
             let ready=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS %@", "originalInset=true"),object:nav)
             XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:18),.completed,
                 "A real frame must be rendered by the original inset graph before leaving: "+(nav.value as? String ?? ""))
         }
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for:.runningBackground,timeout:8) || app.state == .runningBackgroundSuspended)
+        XCTAssertTrue(app.wait(for:.runningBackground,timeout:10) || app.state == .runningBackgroundSuspended,
+                      "Home did not background the application: "+spring.debugDescription)
         app.activate()
         XCTAssertTrue(app.buttons["orbit.statistics"].waitForExistence(timeout:15))
         XCTAssertFalse(app.buttons["trip.overview.close"].exists);XCTAssertFalse(app.buttons["trip.pip.close"].exists)
@@ -337,13 +381,27 @@ final class SliderUITests: XCTestCase {
         let display=app.buttons["Display & Live Activities"];XCTAssertTrue(display.waitForExistence(timeout:10));display.tap()
         let note=app.staticTexts["settings.tripAutoPiP.note"];XCTAssertTrue(note.waitForExistence(timeout:8))
         let receipt=note.value as? String ?? ""
-        XCTAssertTrue(receipt.contains("backgrounds=1"),receipt)
-        if receipt.contains("supported=false") {
-            XCTAssertTrue(receipt.contains("nativeStarts=0"),receipt)
+        let after=Self.piPReceipt(receipt)
+        XCTAssertEqual(after["scene"],scene,receipt) // A cold relaunch cannot pass.
+        XCTAssertEqual(after["supported"],before["supported"],receipt)
+        XCTAssertEqual(after["backgrounds"],"1",receipt)
+        if after["supported"]=="false" {
+            XCTAssertEqual(after["nativeStarts"],"0",receipt)
         } else {
-            XCTAssertTrue(receipt.contains("primary=true"),"Expected real full-size video on supported device: "+receipt)
+            XCTAssertEqual(after["primary"],"true","Expected real full-size video on supported device: "+receipt)
         }
         let a=XCTAttachment(string:receipt);a.name="System PiP actual device/foreground/home receipt";a.lifetime = .keepAlways;add(a)
+    }
+
+    /// Parse complete fields: e.g. backgrounds=10 is not backgrounds=1.
+    private static func piPReceipt(_ text:String)->[String:String] {
+        var result=[String:String]()
+        for field in text.components(separatedBy:"; ") {
+            let pair=field.split(separator:"=",maxSplits:1,omittingEmptySubsequences:false)
+            guard pair.count==2, result[String(pair[0])]==nil else {return [:]}
+            result[String(pair[0])]=String(pair[1])
+        }
+        return result
     }
 
     @MainActor

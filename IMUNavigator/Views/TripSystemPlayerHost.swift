@@ -151,7 +151,7 @@ struct TripSystemPlayerHost: ViewModifier {
     private var receipt:String {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--audit-system-pip") {
-            return "supported=\(TripPiPPlayer.supported); primary=\(player.everPlayedPrimary); backgrounds=\(player.actualBackgrounds); nativeStarts=\(player.actualStarts); originalInset=\(player.stagedOriginalInset)"
+            return "scene=\(player.auditSceneID.uuidString); supported=\(TripPiPPlayer.supported); primary=\(player.everPlayedPrimary); backgrounds=\(player.actualBackgrounds); nativeStarts=\(player.actualStarts); originalInset=\(player.stagedOriginalInset)"
         }
         #endif
         return ""
@@ -179,10 +179,11 @@ struct TripAutoPiPSetting: View {
     @Environment(\.tripPiPStatusKey) private var presentation
     @Environment(\.tripPiPReceipt) private var receipt
     var body:some View {
-        VStack(alignment:.leading,spacing:4) {
+        Section {
             Toggle(isOn:$enabled) {Label("后台自动画中画",systemImage:"pip")}
                 .accessibilityIdentifier("settings.tripAutoPiP")
-            Text(verbatim:note).font(.caption).foregroundStyle(.secondary)
+        } footer: {
+            Text(verbatim:note)
                 .accessibilityIdentifier("settings.tripAutoPiP.note").accessibilityValue(Text(verbatim:receipt))
         }
     }

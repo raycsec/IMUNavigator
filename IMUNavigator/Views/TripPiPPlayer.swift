@@ -57,8 +57,13 @@ extension EnvironmentValues {
     private var priorAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     private var audioFailed = false
     #if DEBUG
-    private(set) var actualStarts=0, actualBackgrounds=0
-    private(set) var everPlayedPrimary=false
+    // Scene-lifetime diagnostics are updated only from real callbacks. Publish
+    // rare transitions (not every frame) so an unchanged status cannot leave
+    // the accessibility receipt reporting an earlier scene phase.
+    let auditSceneID=UUID()
+    @Published private(set) var actualStarts=0
+    @Published private(set) var actualBackgrounds=0
+    @Published private(set) var everPlayedPrimary=false
     @Published private(set) var stagedOriginalInset=false
     #endif
     static var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
@@ -130,7 +135,7 @@ extension EnvironmentValues {
         guard layer.sampleBufferRenderer.isReadyForMoreMediaData else {return hasPrimary}
         layer.sampleBufferRenderer.enqueue(sample)
         #if DEBUG
-        everPlayedPrimary=true
+        if !everPlayedPrimary {everPlayedPrimary=true}
         #endif
         let first = !hasPrimary || CACurrentMediaTime()-lastFresh>=8;hasPrimary=true;lastFresh=CACurrentMediaTime()
         if first {pip.invalidatePlaybackState();requestOverview?()}
