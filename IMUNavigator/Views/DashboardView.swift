@@ -20,9 +20,13 @@ private enum Display: Int, Hashable {
         switch self { case .camera: L("相机融合"); case .orbit: L("三维轨迹")
                       case .plane: L("平面轨迹"); case .map: L("地理轨迹") }
     }
-    var symbol: String {
-        switch self { case .camera: "camera"; case .orbit: "cube"
-                      case .plane: "square.grid.2x2"; case .map: "map" }
+    var image: UIImage? {
+        switch self {
+        case .camera: UIImage(systemName:"camera")
+        case .orbit: UIImage(systemName:"cube")
+        case .plane: UIImage(systemName:"square.grid.2x2")
+        case .map: UIImage(systemName:"map")
+        }
     }
     static var initial: Self {
         #if DEBUG && targetEnvironment(simulator)
@@ -261,8 +265,8 @@ private struct DisplayModeButton: UIViewRepresentable {
     let select: () -> Void
 
     final class ModeButton: UIButton {
-        var select: (() -> Void)?
-        @objc func choose() { select?() }
+        var onChoose: (() -> Void)?
+        @objc func choose() { onChoose?() }
 
         #if DEBUG && targetEnvironment(simulator)
         // Read only from this *visible control* when XCTest asks. This does not
@@ -297,7 +301,7 @@ private struct DisplayModeButton: UIViewRepresentable {
     }
 
     func updateUIView(_ button: ModeButton, context: Context) {
-        button.select = select
+        button.onChoose = select
         button.isSelected = selected
         button.accessibilityLabel = option.title
         button.accessibilityTraits = selected ? [.button,.selected] : .button
@@ -305,7 +309,7 @@ private struct DisplayModeButton: UIViewRepresentable {
         style.cornerStyle = .capsule
         style.background.backgroundColor = selected ? UIColor(Color.raySelection) : .clear
         style.baseForegroundColor = selected ? .white : UIColor(Color.rayMuted)
-        style.image = UIImage(systemName:option.symbol)
+        style.image = option.image
         button.configuration = style
     }
 }
