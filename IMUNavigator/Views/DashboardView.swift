@@ -144,6 +144,7 @@ private struct NavigationWorkspace: View, Equatable {
             Button { showControls = true } label: {
                 SignalStatus(engine:engine)
             }.buttonStyle(.plain).accessibilityLabel("导航设置").accessibilityIdentifier("navigation.controls")
+                .modifier(TripInsetDiagnosticReceipt())
             Spacer(minLength:0)
             if recording && hasPath && !vehicle {
                 ReturnControl(engine:engine,map:engine.localization)

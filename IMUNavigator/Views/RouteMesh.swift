@@ -1,5 +1,19 @@
 import Foundation
+#if canImport(simd)
 import simd
+#else
+// The same display geometry can be exercised on a Swift-only CI host.
+private nonisolated func dot<T:SIMDScalar & BinaryFloatingPoint>(_ a:SIMD3<T>,_ b:SIMD3<T>)->T {(a*b).sum()}
+private nonisolated func length_squared<T:SIMDScalar & BinaryFloatingPoint>(_ p:SIMD3<T>)->T { dot(p,p) }
+private nonisolated func length_squared(_ p:SIMD2<Float>)->Float { (p*p).sum() }
+private nonisolated func length<T:SIMDScalar & BinaryFloatingPoint>(_ p:SIMD3<T>)->T { length_squared(p).squareRoot() }
+private nonisolated func normalize(_ p:SIMD3<Float>)->SIMD3<Float> { p/length(p) }
+private nonisolated func cross(_ a:SIMD3<Float>,_ b:SIMD3<Float>)->SIMD3<Float> {
+    SIMD3(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)
+}
+private nonisolated func simd_min(_ a:SIMD3<Double>,_ b:SIMD3<Double>)->SIMD3<Double> {a.replacing(with:b,where:b .< a)}
+private nonisolated func simd_max(_ a:SIMD3<Double>,_ b:SIMD3<Double>)->SIMD3<Double> {a.replacing(with:b,where:b .> a)}
+#endif
 
 /// Frozen display camera. All quantities are in the normalized orbit scene,
 /// not in navigation coordinates. Limit clipping to pixels the panel can show.
@@ -87,16 +101,20 @@ nonisolated struct RouteMesh: Sendable {
         return result
     }
 
-    static func build(_ samples: [Sample], inset: Bool, viewport:OrbitViewport? = nil) -> RouteMesh {
+    static func build(_ samples: [Sample], inset: Bool, viewport:OrbitViewport? = nil,
+                      boundedBreaks:Set<Int> = [], emptySceneExtent:[Sample] = []) -> RouteMesh {
         let valid = samples.filter { length_squared($0)<1e20 }
-        var low = valid.first ?? .zero
+        // A cloud-only inset may frame known points but must never turn
+        // those points into a route, an endpoint or a direction of travel.
+        let extent = valid.isEmpty ? emptySceneExtent.filter { length_squared($0)<1e20 } : valid
+        var low = extent.first ?? .zero
         var high = low
-        for p in valid {
+        for p in extent {
             low = simd_min(low,p)
             high = simd_max(high,p)
         }
         let center = (low+high)*0.5
-        let radius = valid.reduce(1.2) { max($0,length($1-center)) }
+        let radius = extent.reduce(1.2) { max($0,length($1-center)) }
         let scale = (inset ? 0.82 : 0.85)/radius
         func scene(_ p:Sample) -> Position {
             let v=(p-center)*scale
@@ -105,7 +123,7 @@ nonisolated struct RouteMesh: Sendable {
         var points = [Position](), breaks=Set<Int>()
         let cap=inset ? 768 : 2304
         let routeFirst=valid.first.map(scene) ?? .zero, routeLast=valid.last.map(scene) ?? .zero
-        if let view=viewport, valid.count>1 {
+        if let view=viewport, valid.count>1,boundedBreaks.isEmpty {
             var pieces=[[Position]](), run=[Position]()
             var prior=scene(valid[0]), lastPixel=SIMD2<Float>(repeating:.infinity)
             func finish() {
@@ -138,9 +156,15 @@ nonisolated struct RouteMesh: Sendable {
                 rest-=n
             }
         } else {
-            for p in reduce(valid,limit:cap) {
-                let v=scene(p)
-                if let previous=points.last,length_squared(previous-v)<1e-10 { continue }
+            // PiP supplies a validated, pre-bounded route and exact breaks.
+            // Keep a duplicate endpoint on opposite sides of a real break.
+            // Unknown gap indexes in a reordered/oversize external sequence
+            // must not crash the app or create a false connecting mesh.
+            let safe=boundedBreaks.isEmpty || (valid.count==samples.count && valid.count<=cap)
+            for (i,p) in (safe ? reduce(valid,limit:cap) : []).enumerated() {
+                let v=scene(p), gap=i>0 && boundedBreaks.contains(i)
+                if !gap,let previous=points.last,length_squared(previous-v)<1e-10 { continue }
+                if gap { breaks.insert(points.count) }
                 points.append(v)
             }
         }

@@ -59,10 +59,15 @@ extension EnvironmentValues {
     #if DEBUG
     private(set) var actualStarts=0, actualBackgrounds=0
     private(set) var everPlayedPrimary=false
+    @Published private(set) var stagedOriginalInset=false
     #endif
     static var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
 
     var wantsSource: Bool { Self.supported && lifecycle.wantsInline(enabled:enabled,navigation:navigation) }
+    var mayRenderNativeOverview:Bool {
+        wantsSource && hasPrimary && !background && !starting && !isShowing && !manualPause && !isSuspended &&
+            view?.window?.windowScene?.activationState == .foregroundActive
+    }
     var mayPrepareOverview:Bool {wantsSource && !manualPause && !isSuspended && (acceptsOverview || (!background && hasPrimary && view?.window?.windowScene?.activationState == .foregroundActive))}
     var isShowing: Bool { pip?.isPictureInPictureActive == true }
     var isSuspended: Bool { pip?.isPictureInPictureSuspended == true }
@@ -236,7 +241,10 @@ extension EnvironmentValues {
     /// transition, never shown as a second view and never used as a hidden
     /// inline source. In camera mode this lets the handoff immediately replace
     /// the foreground camera video with the actual stored trip, not raw capture.
-    func stageOverview(_ sample:CMSampleBuffer) {
+    func stageOverview(_ sample:CMSampleBuffer,nativeInset:Bool) {
+        #if DEBUG
+        if nativeInset && !stagedOriginalInset { stagedOriginalInset=true }
+        #endif
         latestOverview=sample;summaryEpoch &+= 1
         if acceptsOverview {presentStagedOverview()} else {updateAutoArming()}
     }

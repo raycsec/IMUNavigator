@@ -339,16 +339,20 @@ private nonisolated struct OrbitCloud: Sendable {
     let count: Int
 
     init(_ cloud: CloudSnapshot, selected:[Int]) {
+        self.init(count:selected.count) { i in cloud.points[selected[i]] }
+    }
+    init(_ points:[SIMD4<Float>]) { self.init(count:points.count) { points[$0] } }
+    private init(count:Int,point:(Int)->SIMD4<Float>) {
         var pairs = [SIMD4<Float>]()
-        pairs.reserveCapacity(selected.count*2)
-        for idx in selected {
-            let p=cloud.points[idx]
+        pairs.reserveCapacity(count*2)
+        for i in 0..<count {
+            let p=point(i)
             let weight = min(1,max(0.15,p.w))
             pairs.append(SIMD4(p.x,p.z,-p.y,0))
             pairs.append(SIMD4<Float>(0.32,0.45,0.54,0.18)+SIMD4<Float>(0.16,0.16,0.17,0.37)*weight)
         }
         let total = pairs.count/2
-        count = total
+        self.count = total
         attributes = pairs.withUnsafeBytes { Data($0) }
         indices = Array(0..<UInt16(total)).withUnsafeBytes { Data($0) }
     }
@@ -442,11 +446,10 @@ struct SpatialScene: UIViewRepresentable {
             return node
         }
 
-        func mount(_ view: SCNView, inset: Bool) {
-            attached = true
-            viewport = view
-            let scene = SCNScene()
-            view.scene = scene
+        /// The native scene used by both SCNView and AVKit's actual trip
+        /// video rendition. No window, UIKit host screenshot or camera session
+        /// is created to produce media for the system player.
+        func makeDisplayGraph(_ scene:SCNScene, inset:Bool) -> SCNNode {
             let size: CGFloat = inset ? 1.9 : 1
             cloud.renderingOrder = -1
             cloudMaterial.blendMode = .alpha
@@ -468,10 +471,22 @@ struct SpatialScene: UIViewRepresentable {
             camera.camera?.fieldOfView = 42
             camera.camera?.automaticallyAdjustsZRange = false
             camera.camera?.zNear=Double(OrbitViewport.near); camera.camera?.zFar=Double(OrbitViewport.far)
-            view.pointOfView = camera
             insetView=inset
-            view.allowsCameraControl=false
             setCamera()
+            return camera
+        }
+        func installInsetPacket(_ packet:TripInsetPacket) {
+            install(packet.mesh,indices:packet.guideIndices)
+            installCloud(OrbitCloud(packet.points),inset:true)
+            for marker in [finish,halo,foot] { marker.isHidden=packet.path.isEmpty }
+        }
+        func mount(_ view: SCNView, inset: Bool) {
+            attached = true
+            viewport = view
+            let scene = SCNScene()
+            view.scene = scene
+            view.pointOfView=makeDisplayGraph(scene,inset:inset)
+            view.allowsCameraControl=false
             // Insets are passive; the full scene alone owns direct manipulation.
             guard !inset else { return }
             // One recognizer owns both pan modes. A second finger arriving

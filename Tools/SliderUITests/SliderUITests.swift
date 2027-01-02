@@ -319,6 +319,15 @@ final class SliderUITests: XCTestCase {
         app.launch();defer{app.terminate()}
         XCTAssertTrue(app.buttons["orbit.statistics"].waitForExistence(timeout:20),app.debugDescription)
         XCTAssertFalse(app.buttons["trip.overview.close"].exists);XCTAssertFalse(app.buttons["trip.pip.close"].exists)
+        let nav=app.buttons["navigation.controls"]
+        XCTAssertTrue(nav.waitForExistence(timeout:8))
+        let first=nav.value as? String ?? ""
+        XCTAssertTrue(first.contains("supported="),first)
+        if first.contains("supported=true") {
+            let ready=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS %@", "originalInset=true"),object:nav)
+            XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:18),.completed,
+                "A real frame must be rendered by the original inset graph before leaving: "+(nav.value as? String ?? ""))
+        }
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for:.runningBackground,timeout:8) || app.state == .runningBackgroundSuspended)
         app.activate()

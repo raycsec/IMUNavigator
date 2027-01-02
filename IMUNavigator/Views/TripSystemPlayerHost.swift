@@ -13,6 +13,11 @@ import SwiftUI
     private var queued:TripPiPFrame?
     private var worker:Task<Void,Never>?
     private var generation:UInt64=0
+    private var nativeInset:TripInsetNative?
+    private var cachedGeometry:TripPiPFrame?
+    private var cachedPacket:TripInsetPacket?
+    private var cachedPlate:TripScenePlate?
+    private var lastRenderMethod:String?
     func open(source:SensorFusionEngine,player:TripPiPPlayer) {
         close();self.source=source;self.player=player
         source.tripMediaDidChange = { [weak self] in self?.refresh(force:false) }
@@ -23,8 +28,12 @@ import SwiftUI
     func close() {
         source?.tripMediaDidChange=nil;source?.tripCaptureStatusDidChange=nil;player?.requestOverview=nil;player?.clearOverview()
         source=nil;player=nil;previous=nil;queued=nil
+        nativeInset=nil;cachedGeometry=nil;cachedPacket=nil;cachedPlate=nil;lastRenderMethod=nil
         generation &+= 1;worker?.cancel();worker=nil;nextOpportunity = -.infinity
     }
+    /// The last immutable plate remains available to AVKit; never retain a
+    /// spare renderer and depth target for future GPU work in background.
+    func releaseNativeRenderer() {nativeInset=nil}
     private func refresh(force:Bool) {
         guard let source,let player,player.mayPrepareOverview else {return}
         let now=ProcessInfo.processInfo.systemUptime
@@ -34,11 +43,11 @@ import SwiftUI
         let cloudOn=(UserDefaults.standard.object(forKey:"tripOverviewCloud") as? Bool) ?? true
         let snap = riding || !cloudOn ? nil : source.sceneDisplaySnapshot
         let width=player.renderWidth, budget=width*width*1200/(640*640)
-        var points=[SIMD3<Double>]()
+        var points=[SIMD3<Double>](),weights=[Float]()
         if let snap {
-            points=TripPiPFrame.sampledIndices(snap.points.count,limit:budget).compactMap { i in
+            for i in TripPiPFrame.sampledIndices(snap.points.count,limit:budget) {
                 let a=snap.points[snap.points.startIndex+i],p=SIMD3(Double(a.x),Double(a.y),Double(a.z))
-                return TripPiPFrame.finite(p) ? p : nil
+                if TripPiPFrame.finite(p) { points.append(p);weights.append(a.w) }
             }
         }
         let prefix=source.priorTrace,samples=source.renderPoints,count=prefix.count+samples.count
@@ -61,9 +70,9 @@ import SwiftUI
         let camera=source.cameraFeedPresentation
         let cameraNote = (camera == .interrupted || camera == .paused || camera == .idle) ? L(camera.titleKey) : L("后台路线 · 点云已暂停")
         let frame=TripPiPFrame(path:path,cloud:points,caption:L("最近快照")+" · "+countText,clock:stamp,
-                               canvasWidth:width,fusionReadout:source.capturePiPNote ?? cameraNote)
+                               cloudWeights:weights,canvasWidth:width,fusionReadout:source.capturePiPNote ?? cameraNote)
         guard frame.hasContent else {
-            generation &+= 1;worker?.cancel();worker=nil;previous=nil;queued=nil;player.clearOverview();return
+            generation &+= 1;worker?.cancel();worker=nil;previous=nil;queued=nil;cachedGeometry=nil;cachedPacket=nil;cachedPlate=nil;player.clearOverview();return
         }
         guard previous != frame else {return}
         previous=frame;queued=frame;drain()
@@ -72,13 +81,41 @@ import SwiftUI
         guard worker==nil,let frame=queued else {return}
         queued=nil;let current=generation
         worker=Task { @MainActor [weak self] in
+            guard let self else {return}
+            let unchanged=self.cachedGeometry.map { $0.canvasWidth==frame.canvasWidth && $0.path==frame.path &&
+                $0.cloud==frame.cloud && $0.cloudWeights==frame.cloudWeights } ?? false
+            let packet:TripInsetPacket
+            if unchanged,let cached=self.cachedPacket {packet=cached}
+            else {
+                let work=Task.detached(priority:.utility) { TripInsetPacket(frame) }
+                packet=await withTaskCancellationHandler {await work.value} onCancel:{work.cancel()}
+                guard self.generation==current,!Task.isCancelled else {return}
+                self.cachedGeometry=frame;self.cachedPacket=packet;self.cachedPlate=nil
+            }
+            if self.cachedPlate==nil,self.player?.mayRenderNativeOverview==true {
+                if self.nativeInset==nil {self.nativeInset=TripInsetNative()}
+                let result=await self.nativeInset?.render(packet) { [weak self] in
+                    self?.generation==current && self?.player?.mayRenderNativeOverview==true
+                }
+                guard self.generation==current,!Task.isCancelled else {return}
+                self.cachedPlate=result
+            }
+            let plate=self.cachedPlate
             let render=Task.detached(priority:.utility) {
-                try? TripImmutableSample(TripPiPRenderer.makeSample(frame,presentation:CMClockGetTime(CMClockGetHostTimeClock())))
+                try? TripImmutableSample(TripPiPRenderer.makeSample(frame,presentation:CMClockGetTime(CMClockGetHostTimeClock()),packet:packet,plate:plate))
             }
             let result=await withTaskCancellationHandler {await render.value} onCancel:{render.cancel()}
-            guard let self,self.generation==current,!Task.isCancelled else {return}
+            guard self.generation==current,!Task.isCancelled else {return}
             self.worker=nil
-            if let result {self.player?.stageOverview(result.value)}
+            if self.queued == nil,let result {
+                let method=plate != nil ? "originalSceneKitPlate" : "cpuSharedInsetProjection"
+                if method != self.lastRenderMethod {
+                    self.lastRenderMethod=method
+                    Diagnostics.shared.event("pip.overview.rendition",["method":method,"width":String(packet.width),
+                        "pathSamples":String(packet.path.count),"displayPoints":String(packet.points.count)])
+                }
+                self.player?.stageOverview(result.value,nativeInset:plate != nil)
+            }
             self.drain()
         }
     }
@@ -106,7 +143,7 @@ struct TripSystemPlayerHost: ViewModifier {
             .onChange(of:enabled){_,_ in configure(recording)}
             .onChange(of:selection){_,_ in configure(recording)}
             .onChange(of:phase){_,next in
-                if next == .background {player.reachedBackground()}
+                if next == .background {feed.releaseNativeRenderer();player.reachedBackground()}
                 if next == .active {player.reachedForeground()}
             }
             .onDisappear {feed.close();player.tearDown()}
@@ -114,7 +151,7 @@ struct TripSystemPlayerHost: ViewModifier {
     private var receipt:String {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--audit-system-pip") {
-            return "supported=\(TripPiPPlayer.supported); primary=\(player.everPlayedPrimary); backgrounds=\(player.actualBackgrounds); nativeStarts=\(player.actualStarts)"
+            return "supported=\(TripPiPPlayer.supported); primary=\(player.everPlayedPrimary); backgrounds=\(player.actualBackgrounds); nativeStarts=\(player.actualStarts); originalInset=\(player.stagedOriginalInset)"
         }
         #endif
         return ""
@@ -165,5 +202,18 @@ extension EnvironmentValues {
     var tripPiPStatusKey:String? {
         get {self[TripPiPStatusKey.self]}
         set {self[TripPiPStatusKey.self]=newValue}
+    }
+}
+
+/// Adds no foreground UI. Production controls retain their normal VoiceOver
+/// semantics; only the opt-in UI harness can read observed rendering receipts.
+struct TripInsetDiagnosticReceipt:ViewModifier {
+    @Environment(\.tripPiPReceipt) private var receipt
+    @ViewBuilder func body(content:Content)->some View {
+        #if DEBUG
+        if !receipt.isEmpty {content.accessibilityValue(Text(verbatim:receipt))} else {content}
+        #else
+        content
+        #endif
     }
 }
