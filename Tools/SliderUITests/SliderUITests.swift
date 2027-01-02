@@ -393,14 +393,18 @@ final class SliderUITests: XCTestCase {
         openDisplay()
         let switches=app.switches.matching(identifier:"settings.tripAutoPiP")
         let control=switches.firstMatch, note=app.staticTexts["settings.tripAutoPiP.note"]
-        func waitForValue(_ desired:String) {
+        func waitForValue(_ desired:String,file:StaticString = #filePath,line:UInt = #line) {
             let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",desired),object:control)
-            XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:6),.completed,app.debugDescription)
+            XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:6),.completed,
+                           "Expected native switch value "+desired+": "+app.debugDescription,file:file,line:line)
         }
         // Establish the starting position through the same public control,
         // not a launch argument, a debug reset, or a write to simulator files.
         XCTAssertTrue(control.waitForExistence(timeout:8),app.debugDescription)
         XCTAssertEqual(switches.count,1);XCTAssertTrue(control.isHittable)
+        XCTAssertEqual(control.label,"Automatic PiP in Background")
+        XCTAssertEqual(control.descendants(matching:.switch).count,0,
+                       "The identified target must be the switch itself, not a row around another switch")
         let old=control.value as? String;XCTAssertTrue(old=="0" || old=="1")
         if old=="0" {control.tap()}
         waitForValue("1")
@@ -413,6 +417,9 @@ final class SliderUITests: XCTestCase {
         app.terminate();XCTAssertEqual(app.state,.notRunning);app.launch();openDisplay()
         XCTAssertTrue(control.waitForExistence(timeout:8));waitForValue("0")
         XCTAssertTrue(note.label.contains("off"),note.label)
+        let restored=XCTAttachment(screenshot:app.screenshot())
+        restored.name="Native PiP switch and off explanation after relaunch"
+        restored.lifetime = .keepAlways;add(restored)
         control.tap();waitForValue("1")
         XCTAssertFalse(note.label.contains("off"),note.label)
         if old=="0" {control.tap();waitForValue("0")}

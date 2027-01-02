@@ -180,8 +180,7 @@ struct TripAutoPiPSetting: View {
     @Environment(\.tripPiPReceipt) private var receipt
     var body:some View {
         Section {
-            Toggle(isOn:$enabled) {Label("后台自动画中画",systemImage:"pip")}
-                .accessibilityIdentifier("settings.tripAutoPiP")
+            NativeSettingToggle("后台自动画中画", systemImage: "pip", isOn: $enabled, identifier: "settings.tripAutoPiP")
         } footer: {
             Text(verbatim:note)
                 .accessibilityIdentifier("settings.tripAutoPiP.note").accessibilityValue(Text(verbatim:receipt))
