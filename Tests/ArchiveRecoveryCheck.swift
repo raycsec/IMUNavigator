@@ -35,13 +35,19 @@ import Glibc
         }
         if args.count==3 && args[1]=="--crash" {
             let dir=URL(fileURLWithPath:args[2],isDirectory:true)
-            let w=SessionWriter(metadata,format:.json,id:id,directory:dir)
+            // The writer and enumerating history may see different spellings of one physical
+            // parent (e.g. /var vs /private/var). Reproduce that even on non-Darwin hosts.
+            let viaAlias=dir.appendingPathComponent("writer-directory-alias",isDirectory:true)
+            try fm.createSymbolicLink(atPath:viaAlias.path,withDestinationPath:dir.path)
+            let w=SessionWriter(metadata,format:.json,id:id,directory:viaAlias)
             w.onError={fatalError($0)}
             w.prefixPath=[SIMD3(5,0,0)];w.rebase=RouteRebase(lastID:2,shift:SIMD3(2,3,0))
             for i in 1...6 { w.append(point(i),distance:Double(i)) }
             await flush(w,6)
             for _ in 0..<5 {
-                try check(try TripArchiveJournal.recover(in:dir)==0 && !fm.fileExists(atPath:w.url.path),"active trip exposed after repeated refresh")
+                for readRoot in [dir,viaAlias] {
+                    try check(try SessionWriter.recoverArchives(in:readRoot)==0 && !fm.fileExists(atPath:w.url.path),"active trip exposed after repeated refresh")
+                }
             }
             w.append(point(7),distance:7) // deliberately uncommitted
             _exit(86) // no Swift teardown, stop notification, footer or finish callback
@@ -59,39 +65,81 @@ import Glibc
         // A torn temp is NOT a committed record; a damaged committed chunk is an explicit error.
         try Data([0x7B,0x00]).write(to:journal.appendingPathComponent("writing.tmp"),options:.atomic)
         try saved.prefix(33).write(to:last)
-        try check(try TripArchiveJournal.recover(in:dir)==1,"truncated committed batch accepted")
+        try check(try SessionWriter.recoverArchives(in:dir)==1,"truncated committed batch accepted")
         try check(!fm.fileExists(atPath:final.path) && (try Data(contentsOf:last)).count==33,"damaged input destroyed/published")
         var altered=try sessionData(saved);altered.totalDistance=16
         try JSONEncoder().encode(altered).write(to:last)
-        try check(try TripArchiveJournal.recover(in:dir)==1 && !fm.fileExists(atPath:final.path),"valid-JSON bit damage passed checksum")
+        try check(try SessionWriter.recoverArchives(in:dir)==1 && !fm.fileExists(atPath:final.path),"valid-JSON bit damage passed checksum")
         try saved.write(to:last)
         let miss=journal.appendingPathComponent("2."+last.lastPathComponent.dropFirst(2))
         try fm.moveItem(at:last,to:miss)
-        try check(try TripArchiveJournal.recover(in:dir)==1 && !fm.fileExists(atPath:final.path),"hole silently skipped")
+        try check(try SessionWriter.recoverArchives(in:dir)==1 && !fm.fileExists(atPath:final.path),"hole silently skipped")
         try fm.moveItem(at:miss,to:last)
         let sentinel=Data("existing trip".utf8)
         try sentinel.write(to:final)
-        try check(try TripArchiveJournal.recover(in:dir)==1 && Data(contentsOf:final)==sentinel && fm.fileExists(atPath:last.path),"clobbered an existing trip")
+        try check(try SessionWriter.recoverArchives(in:dir)==1 && Data(contentsOf:final)==sentinel && fm.fileExists(atPath:last.path),"clobbered an existing trip")
         try fm.removeItem(at:final)
-        async let first=Task.detached { try TripArchiveJournal.recover(in:dir) }.value
-        async let second=Task.detached { try TripArchiveJournal.recover(in:dir) }.value
+        async let first=Task.detached { try SessionWriter.recoverArchives(in:dir) }.value
+        async let second=Task.detached { try SessionWriter.recoverArchives(in:dir) }.value
         let counts=try await [first,second]
         try check(counts==[0,0],"racing recovery failed")
+        let finalInfo=try final.resourceValues(forKeys:[.isRegularFileKey,.isDirectoryKey])
+        try check(finalInfo.isRegularFile==true && finalInfo.isDirectory != true,"reconciled journal did not publish a regular JSON file")
         let s=try session(final)
         try check(s.id==id && s.endTime==nil && s.points.map(\.id)==Array(1...6) && s.totalDistance==6,"wrong recovered cutoff")
         try check(s.points[3].gapSeconds==5 && s.prefixPath==[SIMD3(5,0,0)] && s.preview(s.points[0]).x==3,"lost discontinuity or frame metadata")
         try check(s.geoReference==nil && s.points.allSatisfy { $0.latitude==nil && $0.acceleration==nil && $0.bleDevices==nil },"privacy fields invented")
         let good=try Data(contentsOf:final)
-        try check(try TripArchiveJournal.recover(in:dir)==0 && Data(contentsOf:final)==good && !fm.fileExists(atPath:journal.path),"not idempotent")
+        try check(try SessionWriter.recoverArchives(in:dir)==0 && Data(contentsOf:final)==good && !fm.fileExists(atPath:journal.path),"not idempotent")
         print("PASS separate process exited without finish: recovery found exactly 6 committed points; retained gap, metadata and nil end, excluded RAM-only point; concurrent recovery and repeat safe")
         print("PASS truncated, missing chunk and destination collision refuse publication; evidence preserved; retry recovered the original trip")
         // Crash after publishing the complete inode but before retiring the journal.
         try fm.createDirectory(at:journal,withIntermediateDirectories:false)
         try fm.linkItem(at:final,to:journal.appendingPathComponent("assembling.tmp"))
-        try check(try TripArchiveJournal.recover(in:dir)==0 && Data(contentsOf:final)==good && !fm.fileExists(atPath:journal.path),"published link was duplicated or lost")
+        try check(try SessionWriter.recoverArchives(in:dir)==0 && Data(contentsOf:final)==good && !fm.fileExists(atPath:journal.path),"published link was duplicated or lost")
         print("PASS crash between publication and cleanup reconciled using the published inode")
+        // Retired journals are directory URLs too. Only remove the proven published inode's
+        // companion directory; its original non-directory destination must still be intact.
+        let retired=dir.appendingPathComponent(journal.lastPathComponent+".retired",isDirectory:true)
+        try fm.createDirectory(at:retired,withIntermediateDirectories:false)
+        try fm.linkItem(at:final,to:retired.appendingPathComponent("assembling.tmp"))
+        let alias=dir.appendingPathComponent("writer-directory-alias",isDirectory:true)
+        try check(try SessionWriter.recoverArchives(in:alias)==0 && !fm.fileExists(atPath:retired.path) && Data(contentsOf:final)==good,"retired cleanup through alias damaged or skipped published file")
+        try await switchWriters(in:dir,alias:alias)
         try await retries(in:dir)
         try await sparse(in:dir)
+    }
+
+    static func switchWriters(in dir:URL,alias:URL) async throws {
+        // During stop, one writer can still be finalizing while the next writer already
+        // has committed batches. A history refresh cannot publish either behind its owner.
+        func previousInterruptedTrip() async -> URL {
+            let w=SessionWriter(metadata,format:.json,directory:dir)
+            w.onError={fatalError($0)}; w.append(point(8),distance:8)
+            await flush(w,8)
+            return w.url // No finish; the writer (and therefore only this UUID's lease) expires.
+        }
+        let interrupted=await previousInterruptedTrip()
+        let old=SessionWriter(metadata,format:.json,directory:alias)
+        let next=SessionWriter(metadata,format:.json,directory:dir)
+        old.onError={fatalError($0)};next.onError={fatalError($0)}
+        old.append(point(1),distance:1);next.append(point(10),distance:10)
+        await flush(old,1); await flush(next,10)
+        async let x=Task.detached { try SessionWriter.recoverArchives(in:dir) }.value
+        async let y=Task.detached { try SessionWriter.recoverArchives(in:alias) }.value
+        let counts=try await [x,y]
+        try check(counts==[0,0] && !fm.fileExists(atPath:old.url.path) && !fm.fileExists(atPath:next.url.path),"live trip published while switching writers")
+        let restored=try session(interrupted)
+        try check(restored.endTime==nil && restored.points.map(\.id)==[8] && restored.totalDistance==8,"another UUID could not recover while two writers were active")
+        old.append(point(2),distance:2);await flush(old,2,true)
+        for url in [dir,alias] {
+            try check(try SessionWriter.recoverArchives(in:url)==0 && !fm.fileExists(atPath:next.url.path),"finishing old trip exposed next trip")
+        }
+        let a=try session(old.url)
+        next.append(point(11),distance:11);await flush(next,11,true)
+        let b=try session(next.url)
+        try check(a.id != b.id && a.endTime != nil && b.endTime != nil && a.points.map(\.id)==[1,2] && b.points.map(\.id)==[10,11] && a.totalDistance==2 && b.totalDistance==11,"trip identities crossed or tails lost")
+        print("PASS history caller via directory aliases: two active trips hidden while unrelated trip recovered, earlier close independent, both complete tails retained; retired directory resolves to regular published JSON")
     }
 
     static func sessionData(_ bytes:Data) throws->TrackingSession { try JSONDecoder().decode(TrackingSession.self,from:bytes) }

@@ -1,21 +1,23 @@
 import Foundation
 
-/// The app's archive writer and history reconciliation run in the same process. Serialize ownership
-/// per URL, not disk I/O across independent trips. The system discards leases on process exit.
+/// One owner (writer or recovery pass) for a logical trip UUID in this app process.
+/// The final file does not exist when recording starts. Its URL spelling is not an
+/// identity: Foundation can enumerate directory-typed journal URLs via another
+/// parent alias, such as /private/var vs /var. A copied trip with the same UUID is
+/// conservatively deferred until its live owner is done. Independent trips never block.
 nonisolated final class TripArchiveLease: @unchecked Sendable {
     private static let lock = NSLock()
-    private nonisolated(unsafe) static var busy = Set<String>()
-    private let key: String
-    private var acquired=false
-    init?(_ url: URL) {
-        key = url.standardizedFileURL.path
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        guard Self.busy.insert(key).inserted else { return nil }
-        acquired=true
+    private nonisolated(unsafe) static var busy = Set<UUID>()
+    private let id:UUID
+    private init(_ id:UUID) { self.id=id }
+
+    static func acquire(_ id:UUID)->TripArchiveLease? {
+        lock.lock(); defer { lock.unlock() }
+        guard busy.insert(id).inserted else { return nil }
+        return TripArchiveLease(id) // Only successful reservations create release tokens.
     }
     deinit {
-        guard acquired else { return } // Failable class initialization also runs deinit.
-        Self.lock.lock(); Self.busy.remove(key); Self.lock.unlock()
+        Self.lock.lock(); Self.busy.remove(id); Self.lock.unlock()
     }
 }
 
@@ -156,13 +158,17 @@ nonisolated final class TripArchiveJournal {
         var failures=0
         let items=try fm.contentsOfDirectory(at:directory,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey],options:.skipsHiddenFiles)
         for entry in items {
-            let retired=entry.pathExtension=="retired"
-            let journal=retired ? entry.deletingPathExtension() : entry
-            guard journal.pathExtension=="tripjournal" else { continue }
-            let final=journal.deletingPathExtension()
-            let fields=final.deletingPathExtension().lastPathComponent.split(separator:"_")
-            guard final.pathExtension=="json", fields.count==3, fields[0]=="INS", Int(fields[1]) != nil,
-                  let id=UUID(uuidString:String(fields[2])), let lease=TripArchiveLease(final) else { continue }
+            // Strip suffixes from the *name*, not from a directory-typed URL:
+            // deletingPathExtension can leave a trailing slash on the not-yet-created .json.
+            let name=entry.lastPathComponent
+            let retired=name.hasSuffix(".json.tripjournal.retired")
+            let suffix=retired ? ".tripjournal.retired" : ".tripjournal"
+            guard retired || name.hasSuffix(".json.tripjournal") else { continue }
+            let finalName=String(name.dropLast(suffix.count))
+            let final=directory.appendingPathComponent(finalName,isDirectory:false)
+            let fields=finalName.dropLast(".json".count).split(separator:"_")
+            guard fields.count==3, fields[0]=="INS", Int(fields[1]) != nil,
+                  let id=UUID(uuidString:String(fields[2])), let lease=TripArchiveLease.acquire(id) else { continue }
             defer { withExtendedLifetime(lease) {} }
             do {
                 let info=try entry.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])

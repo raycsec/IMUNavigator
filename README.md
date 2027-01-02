@@ -17,6 +17,8 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 - [记录与恢复](docs/Archive-Recovery-427.md)：JSON 原子分块检查点；重新打开时恢复已持久提交的数据、不编造结束时刻；SQLite 恢复既有热日志。区分静默漏写、明确失败和从未落盘；无法保证系统未送达的传感器样本或断电前仅在内存里的样本。
 - [车载相机取景](docs/camera-framing-validation.md)：预览、深度选区和局部点云统一方向，iPhone 支持左右横装。授权且设备允许时，停车用户可点选已有相机画面的自动对焦兴趣区；请求成功不代表镜头已合焦。地图跟随是另一项功能。
 
+针对 [427 首轮 Apple 测试](https://github.com/raycsec/IMUNavigator/actions/runs/53239028271) 的两个失败，验收额外检查：从不同目录写法刷新「历史」时不能提前发布正在记录的行程；车载相机四向的真实 Metal 像素必须与点选的传感器区域一致，而不只核对坐标公式。
+
 [总验收边界](docs/Phone-427-acceptance.zh-CN.md)。未签名预发布必须等待本候选的 Apple 编译与自动验收，不沿用 426 的结果。实体设备上的道路停车精度、设备镜头响应和强退行为须另外核验。
 
 **English:** The map overlays original location fixes and fused estimates, with independent freshness and follow controls. Ground speed uses timestamped evidence; camera-relative stillness inside a moving vehicle is not a ground stop. Durable checkpoints recover committed trip samples without pretending unsaved data survived. Camera view alignment and optional focus requests do not guarantee optical sharpness.

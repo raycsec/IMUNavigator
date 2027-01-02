@@ -49,7 +49,7 @@ nonisolated final class SessionWriter: @unchecked Sendable {
         let name = "INS_\(Int(metadata.startTime.timeIntervalSince1970))_\(id.uuidString)"
         url = directory.appendingPathComponent(name).appendingPathExtension(json ? "json" : "sqlite")
         journal = TripArchiveJournal(url)
-        lease = TripArchiveLease(url)
+        lease = TripArchiveLease.acquire(id)
     }
 
     func append(_ point: TrackingPoint, distance: Double) {
@@ -126,17 +126,21 @@ nonisolated final class SessionWriter: @unchecked Sendable {
     /// Read-only history must not be the first connection to a hot rollback journal.
     /// Let SQLite itself recover a killed transaction on its original database; never open
     /// with CREATE, delete a journal by hand, or write new records here.
-    static func recoverArchives(in directory:URL) throws -> Int {
+    static func recoverArchives(in root:URL) throws -> Int {
+        // Resolve the caller's directory, not its entries: Foundation may return an empty
+        // enumeration when the final directory component itself is a symlink. Per-entry
+        // symlinks are still rejected, and ownership uses the UUID, not this path spelling.
+        let directory=root.resolvingSymlinksInPath()
         var failures=try TripArchiveJournal.recover(in:directory)
         #if canImport(SQLite3)
         let fm=FileManager.default
         let files=try fm.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)
         for journal in files where journal.lastPathComponent.hasSuffix(".sqlite-journal") {
             let name=String(journal.lastPathComponent.dropLast("-journal".count))
-            let url=directory.appendingPathComponent(name)
+            let url=directory.appendingPathComponent(name,isDirectory:false)
             let fields=url.deletingPathExtension().lastPathComponent.split(separator:"_")
-            guard fields.count==3,fields[0]=="INS",Int(fields[1]) != nil,UUID(uuidString:String(fields[2])) != nil,
-                  let lease=TripArchiveLease(url) else { continue }
+            guard fields.count==3,fields[0]=="INS",Int(fields[1]) != nil,let id=UUID(uuidString:String(fields[2])),
+                  let lease=TripArchiveLease.acquire(id) else { continue }
             defer { withExtendedLifetime(lease) {} }
             do {
                 // A concurrent refresh may have already performed the rollback.
