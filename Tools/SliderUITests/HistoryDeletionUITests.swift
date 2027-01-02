@@ -8,7 +8,7 @@ extension SliderUITests {
 
     @MainActor private func deleteTestApp(_ language: String) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
-        app.launchArguments = ["--preview-history", "-AppleLanguages", "("+language+")",
+        app.launchArguments = ["--preview-history", "--audit-archive-hit-target", "-AppleLanguages", "("+language+")",
                                "-AppleLocale", language == "en" ? "en_US" : "zh_CN"]
         app.launch()
         return app
@@ -25,15 +25,46 @@ extension SliderUITests {
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:pred,object:badge)],timeout:12),.completed)
     }
 
-    // Start from the exposed part of the row, not from the trailing trash button.
-    // Anchor coordinates to the app so the previous gesture's offset cannot move the target.
-    @MainActor private func swipeArchive(_ app:XCUIApplication, y:CGFloat, second:Bool=false) {
-        let screen=app.frame
-        XCTAssertTrue(screen.contains(CGPoint(x:screen.midX,y:y)), app.debugDescription)
-        let norm=(y-screen.minY)/screen.height
-        let from=app.coordinate(withNormalizedOffset:.init(dx:second ? 0.55 : 0.87,dy:norm))
-        let to=app.coordinate(withNormalizedOffset:.init(dx:0.045,dy:norm))
-        from.press(forDuration:0.08,thenDragTo:to)
+    // Use the live, URL-identified body button, including after the tray
+    // changes its width. A row AX midpoint and an application frame taken
+    // in another space yielded a drag on the count badge in b432. Never
+    // apply a guessed scale, retry a destructive gesture or call the action.
+    @discardableResult
+    @MainActor private func swipeArchive(_ app:XCUIApplication, row:XCUIElement) throws -> CGFloat {
+        func target() -> NativeHitTarget? {
+            (row.value as? String).flatMap { NativeHitTarget(record:$0) }
+        }
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in target() != nil },object:row)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:8),.completed,row.debugDescription)
+        let native = try XCTUnwrap(target(),"No measured foreground hit for "+row.debugDescription)
+        let points = try XCTUnwrap(native.archiveSwipe,"Body too narrow for an independent full swipe: "+native.record)
+        XCTAssertEqual(app.state,.runningForeground)
+        let root=app.coordinate(withNormalizedOffset:.zero), origin=root.screenPoint
+        func at(_ p:CGPoint) -> XCUICoordinate {
+            root.withOffset(CGVector(dx:p.x-origin.x,dy:p.y-origin.y))
+        }
+        let trace=XCTAttachment(string:"URL control: "+row.identifier+"; window/body: "+native.record +
+            "; from: "+NSStringFromCGPoint(points.from)+"; to: "+NSStringFromCGPoint(points.to))
+        trace.name="Measured archive swipe"; trace.lifetime = .keepAlways; add(trace)
+        at(points.from).press(forDuration:0.08,thenDragTo:at(points.to))
+        return points.from.y
+    }
+
+    // This compares the same real 32pt alignment tolerance in screen points
+    // even when XCTest publishes its whole cell at another scale. Find both
+    // siblings and the native measurement in a single, ID-bound snapshot.
+    @MainActor private func trayAlignment(_ cell:XCUIElement, rowID:String, swipedY:CGFloat) throws -> CGFloat {
+        func find(_ node:any XCUIElementSnapshot, _ id:String) -> (any XCUIElementSnapshot)? {
+            if node.elementType == .button && node.identifier == id { return node }
+            for child in node.children { if let value = find(child,id) { return value } }
+            return nil
+        }
+        let tree = try cell.snapshot()
+        let body = try XCTUnwrap(find(tree,rowID)), remove = try XCTUnwrap(find(tree,"history.row.delete"))
+        let target = try XCTUnwrap((body.value as? String).flatMap { NativeHitTarget(record:$0) })
+        XCTAssertGreaterThan(body.frame.height,0)
+        let offset = (remove.frame.midY-body.frame.midY)*target.control.height/body.frame.height
+        return max(abs(offset),abs(target.center.y+offset-swipedY))
     }
 
     @MainActor private func captureDeleteUI(_ app:XCUIApplication, _ name:String) {
@@ -56,7 +87,7 @@ extension SliderUITests {
         let (badge,count)=try libraryMetric(app)
         let (size,bytes)=try libraryMetric(app,"history.library.bytes")
         let rowRect=victim.frame
-        swipeArchive(app,y:rowRect.midY)
+        try swipeArchive(app,row:victim)
         let delete=app.buttons["history.row.delete"], export=app.buttons["history.row.export"]
         XCTAssertTrue(delete.waitForExistence(timeout:7) && delete.isHittable,app.debugDescription)
         XCTAssertTrue(export.isHittable,app.debugDescription)
@@ -74,7 +105,7 @@ extension SliderUITests {
         XCTAssertTrue(confirm.waitForNonExistence(timeout:6))
         XCTAssertTrue(victim.exists)
         XCTAssertEqual(badge.value as? String,String(count))
-        swipeArchive(app,y:victim.frame.midY)
+        try swipeArchive(app,row:victim)
         XCTAssertTrue(delete.waitForExistence(timeout:6));delete.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout:6));confirm.tap()
         awaitCount(badge,count-1); awaitCount(size,bytes-1024)
@@ -96,19 +127,27 @@ extension SliderUITests {
         XCTAssertTrue(survivor.waitForExistence(timeout:15) && victim.exists,app.debugDescription)
         let (badge,count)=try libraryMetric(app)
         let (size,bytes)=try libraryMetric(app,"history.library.bytes")
-        swipeArchive(app,y:survivor.frame.midY)
-        let remove=app.buttons["history.row.delete"], confirm=app.buttons["history.row.confirmDelete"]
-        XCTAssertTrue(remove.waitForExistence(timeout:6));remove.tap()
+        requireInteractiveForeground(app)
+        let keepID=survivor.identifier, swipeID=victim.identifier
+        let keepCell=app.cells.containing(.button,identifier:keepID).firstMatch
+        let swipeCell=app.cells.containing(.button,identifier:swipeID).firstMatch
+        let keepY = try swipeArchive(app,row:survivor)
+        let firstRemove=keepCell.buttons["history.row.delete"], confirm=app.buttons["history.row.confirmDelete"]
+        XCTAssertTrue(firstRemove.waitForExistence(timeout:6),app.debugDescription)
+        XCTAssertLessThan(try trayAlignment(keepCell,rowID:keepID,swipedY:keepY),32)
+        firstRemove.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout:6));assertNoDeleteModal(app)
-        let targetY=victim.frame.midY
-        swipeArchive(app,y:targetY)
+        XCTAssertTrue(confirm.label.contains("IMU430 Test Keep") && confirm.label.contains("JSON"),confirm.label)
+        XCTAssertEqual(badge.value as? String,String(count)); XCTAssertEqual(size.value as? String,String(bytes))
+        let targetY = try swipeArchive(app,row:victim)
         XCTAssertTrue(confirm.waitForNonExistence(timeout:6),"Switching rows must disarm the previous identity")
+        let remove=swipeCell.buttons["history.row.delete"]
         XCTAssertTrue(remove.waitForExistence(timeout:6) && remove.isHittable,app.debugDescription)
-        XCTAssertLessThan(abs(remove.frame.midY-targetY),32)
+        XCTAssertLessThan(try trayAlignment(swipeCell,rowID:swipeID,swipedY:targetY),32)
         XCTAssertTrue(survivor.exists && victim.exists);XCTAssertEqual(badge.value as? String,String(count))
         assertNoDeleteModal(app)
         captureDeleteUI(app,"Second row revealed after disarming first")
-        swipeArchive(app,y:targetY,second:true)
+        try swipeArchive(app,row:victim)
         awaitCount(badge,count-1); awaitCount(size,bytes-1024)
         XCTAssertTrue(victim.waitForNonExistence(timeout:8))
         XCTAssertTrue(survivor.exists)

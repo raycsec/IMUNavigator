@@ -6,6 +6,17 @@ nonisolated struct NativeHitTarget {
     let window: CGRect
     let control: CGRect
     var center: CGPoint { CGPoint(x: control.midX, y: control.midY) }
+    // For the LTR archive UI gates, keep the entire horizontal movement on
+    // the visible body button, never the ellipsis, trash, or another cell.
+    // Both swipes must exceed even the largest production commit threshold
+    // (130pt). A short row isn't a reason to test an easier gesture.
+    var archiveSwipe: (from: CGPoint, to: CGPoint)? {
+        let inset = min(8,control.width * 0.05)
+        let a = CGPoint(x:control.maxX-inset,y:control.midY)
+        let b = CGPoint(x:control.minX+inset,y:control.midY)
+        guard a.x-b.x > 130 else { return nil }
+        return (a,b)
+    }
     init?(window: CGRect, control: CGRect) {
         guard [window.minX,window.minY,window.width,window.height,
                control.minX,control.minY,control.width,control.height].allSatisfy(\.isFinite),

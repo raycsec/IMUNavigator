@@ -19,6 +19,19 @@ struct NativeHitTargetCheck {
         let landscape = NativeHitTarget(window:CGRect(x:20,y:5,width:850,height:390),
                                         control:CGRect(x:32,y:15,width:44,height:44))!
         precondition(landscape.center == CGPoint(x:54,y:37))
+        // b432's failed drag was at 21% of the screen. Its native Keep.json
+        // row in the same PID was at y=542, not at the logged drag's y≈184.
+        let closed = CGRect(x:32,y:517.3,width:286,height:49.7)
+        let next = CGRect(x:32,y:599.3,width:286,height:49.7)
+        let open = CGRect(x:32,y:599.3,width:224,height:49.7)
+        for body in [closed,next,open] {
+            let pair = NativeHitTarget(window:owner,control:body)!.archiveSwipe!
+            precondition(body.contains(pair.from) && body.contains(pair.to))
+            precondition(pair.from.y == body.midY && pair.to.y == body.midY)
+            precondition(pair.from.x - pair.to.x > 130)
+        }
+        precondition(!closed.contains(CGPoint(x:owner.width*0.87,y:owner.height*0.21)))
+        precondition(NativeHitTarget(window:owner,control:CGRect(x:10,y:50,width:140,height:50))!.archiveSwipe == nil)
         print("PASS measured geometry, offsets, scale mismatch, negative paths and round-trip")
     }
 }
