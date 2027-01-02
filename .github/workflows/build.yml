@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/b428-camera-free-calibration]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/phone-navigation-b428]
   workflow_dispatch:
 permissions:
   contents: read
@@ -283,7 +283,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/b428-camera-free-calibration') && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/phone-navigation-b428') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -302,7 +302,7 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/work/consumer-phone-425" ]]; then TAG="v4.2.5-b425-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/fix/3d-hud-b426" ]]; then TAG="v4.2.6-b426-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/fix/phone-navigation-b427" ]]; then TAG="v4.2.7-b427-beta.1"; fi
-          if [[ "$GITHUB_REF" == "refs/heads/feature/b428-camera-free-calibration" ]]; then TAG="v4.2.8-b428-beta.1"; fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b428" ]]; then TAG="v4.2.8-b428-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
