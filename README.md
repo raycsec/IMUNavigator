@@ -19,6 +19,8 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 针对 [427 首轮 Apple 测试](https://github.com/raycsec/IMUNavigator/actions/runs/53239028271) 的两个失败，验收额外检查：从不同目录写法刷新「历史」时不能提前发布正在记录的行程；车载相机四向的真实 Metal 像素必须与点选的传感器区域一致，而不只核对坐标公式。
 
+[第二轮 Apple 测试](https://github.com/raycsec/IMUNavigator/actions/runs/53240932657) 的轨迹/归档、模型、设备编译、模拟器通过，原生界面为 17/20。剩余三项是相机入口、行车测速和偏航滑杆。本轮候选保留原断言：模拟器从已载入的行程进入相机界面，不模拟对焦成功；测速用例通过系统权限弹窗授权后才接收模拟位置，未授权不得显示其速度；滑杆以同一手指在原生轨道上的实际释放位置提交。没有可信来源时，界面区分未获定位权限、定位记录关闭、等待观测和读数过期，不以 0 代替缺测。历史和统计在第二轮已通过，未为通过测试而放宽触控尺寸或修改记录内容。新候选仍须重新跑原生验收，不代表真机复测。
+
 [总验收边界](docs/Phone-427-acceptance.zh-CN.md)。未签名预发布必须等待本候选的 Apple 编译与自动验收，不沿用 426 的结果。实体设备上的道路停车精度、设备镜头响应和强退行为须另外核验。
 
 **English:** The map overlays original location fixes and fused estimates, with independent freshness and follow controls. Ground speed uses timestamped evidence; camera-relative stillness inside a moving vehicle is not a ground stop. Durable checkpoints recover committed trip samples without pretending unsaved data survived. Camera view alignment and optional focus requests do not guarantee optical sharpness.

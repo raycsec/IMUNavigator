@@ -14,7 +14,9 @@ final class SliderUITests: XCTestCase {
                              "-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch(); defer { app.terminate() }
         let control=app.buttons["camera.focusControl"]
-        XCTAssertTrue(control.waitForExistence(timeout:15))
+        XCTAssertTrue(app.buttons["navigation.readings"].waitForExistence(timeout:15),
+                      "Seeded trip did not enter the navigation dashboard: "+app.debugDescription)
+        XCTAssertTrue(control.waitForExistence(timeout:15),app.debugDescription)
         let status=app.staticTexts["Cannot set a focus area right now"]
         let point=control.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).withOffset(CGVector(dx:8,dy:59))
         point.tap(); XCTAssertFalse(status.exists,"Ordinary preview touches must not request focus.")
@@ -561,15 +563,56 @@ final class SliderUITests: XCTestCase {
     @MainActor
     func testPhonePassengerSpeedStates() {
         continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        let identifier = "com.raysec.IMUNavigator"
         let locale = ["-AppleLanguages","(en)","-AppleLocale","en_US","-recordGNSS","YES"]
+        func launch(_ arguments:[String]) -> XCUIApplication {
+            let app = XCUIApplication(bundleIdentifier:identifier)
+            app.launchArguments = arguments + locale
+            app.launch()
+            return app
+        }
+        func close(_ app: XCUIApplication) {
+            app.terminate()
+            XCTAssertTrue(app.wait(for:.notRunning,timeout:10))
+        }
+        let baseline = XCUIApplication(bundleIdentifier:identifier)
+        baseline.resetAuthorizationStatus(for:.location)
+        defer {
+            let final = XCUIApplication(bundleIdentifier:identifier)
+            final.terminate()
+            final.resetAuthorizationStatus(for:.location)
+        }
+        // The production delegate is privacy-gated. Establish the actual system
+        // permission, never fake authorization or feed a side-channel into the UI.
+        let unapproved = launch(["--preview-phone-speed-moving"])
+        let blocked = unapproved.buttons["navigation.readings"]
+        XCTAssertTrue(blocked.waitForExistence(timeout:20),unapproved.debugDescription)
+        let q = NSPredicate(format:"label CONTAINS %@ AND label CONTAINS %@", "Awaiting speed","Location access not granted")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:q,object:blocked)],timeout:8),.completed)
+        XCTAssertFalse(blocked.label.contains("14.2"),"A fixture must not override the real location permission")
+        close(unapproved)
+        let settings = launch(["--preview-settings"])
+        let privacy = settings.buttons["settings.privacy"]
+        XCTAssertTrue(privacy.waitForExistence(timeout:12),settings.debugDescription)
+        privacy.tap()
+        let request = settings.buttons["privacy.location.request"]
+        XCTAssertTrue(request.waitForExistence(timeout:8),settings.debugDescription)
+        request.tap()
+        let spring = XCUIApplication(bundleIdentifier:"com.apple.springboard")
+        let allow = spring.buttons.matching(NSPredicate(format:"label IN %@",
+            ["Allow While Using App","While Using the App","使用 App 时允许"])).firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout:10),spring.debugDescription)
+        allow.tap()
+        let granted = settings.descendants(matching:.any).matching(NSPredicate(
+            format:"identifier == %@ AND label == %@","privacy.location.status","While using the app")).firstMatch
+        XCTAssertTrue(granted.waitForExistence(timeout:8),"System permission not established: "+settings.debugDescription)
+        close(settings)
         // Scope assertions to the actual dashboard control. Values in the diagnostics
         // view, Apple log output, or an artificial test label cannot satisfy this gate.
         let cases = [("moving",["14.2","Location"]),("stop",["0.0","Stationary"]),
                      ("wait",["Awaiting speed","No reliable ground speed"]),("stale",["Awaiting update","Reading expired"])]
         for (fixture, tokens) in cases {
-            app.launchArguments = ["--preview-phone-speed-"+fixture] + locale
-            app.launch()
+            let app = launch(["--preview-phone-speed-"+fixture])
             let header = app.buttons["navigation.readings"]
             XCTAssertTrue(header.waitForExistence(timeout:20),"Dashboard unavailable: "+app.debugDescription)
             let matches = NSPredicate { _,_ in
@@ -582,12 +625,11 @@ final class SliderUITests: XCTestCase {
                            "Incorrect speed presentation for "+fixture+": "+header.label)
             let screen = XCTAttachment(screenshot:app.screenshot())
             screen.name = "Passenger speed • "+fixture; screen.lifetime = .keepAlways; add(screen)
-            app.terminate()
+            close(app)
         }
         // Stop the actual navigation session. A synthetic path provides a known
         // final stored sample (1.4 m/s), independent of the live 14.2 m/s fixture.
-        app.launchArguments = ["--preview-route","--preview-return","--preview-phone-speed-moving"] + locale
-        app.launch()
+        let app = launch(["--preview-route","--preview-return","--preview-phone-speed-moving"])
         let stop = app.buttons["Stop"].firstMatch
         XCTAssertTrue(stop.waitForExistence(timeout:12))
         stop.tap()

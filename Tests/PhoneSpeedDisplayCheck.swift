@@ -2,6 +2,13 @@ import Foundation
 
 @main struct PhoneSpeedDisplayCheck {
     static func main() {
+        let wait = PhoneSpeedDisplay.Reading.waiting
+        precondition(wait.sourceLabel(locationEnabled:false,locationPermitted:true) == "定位记录已关闭")
+        precondition(wait.sourceLabel(locationEnabled:true,locationPermitted:false) == "未获定位权限")
+        precondition(wait.sourceLabel(locationEnabled:true,locationPermitted:true) == "无可靠地速")
+        precondition(PhoneSpeedDisplay.Reading.stale.sourceLabel(locationEnabled:true,locationPermitted:true) == "读数已过期")
+        let visual = PhoneSpeedDisplay.Reading(speed:1.2,source:.visual)
+        precondition(visual.sourceLabel(locationEnabled:false,locationPermitted:false) == visual.source.rawValue)
         var display = PhoneSpeedDisplay()
         // Starting a phone recording midway through a car journey has no zero-speed prior.
         display.observeLocal(speed:0,time:10,riding:true,anchoredCoast:false,stopped:true,visual:true,steps:false,model:false)

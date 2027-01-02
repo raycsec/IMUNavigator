@@ -111,6 +111,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard isRecording else { return .waiting }
         return phoneSpeed.reading(at:uptime)
     }
+    func speedSourceLabel(_ reading: PhoneSpeedDisplay.Reading) -> String {
+        reading.sourceLabel(locationEnabled: AppSettings.shared.recordGNSS, locationPermitted: mapAuthorized)
+    }
     /// Final archived sample, not a claim that ending recording stopped the phone.
     var finalSpeedPoint: TrackingPoint? { isRecording ? nil : lastPoint ?? currentPoint }
 
@@ -729,6 +732,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 isRecording = true
             }
             currentPoint = renderPoints.last
+            // Seed the same presentation snapshot the real acquisition path publishes.
+            // Without this, a route-only preview can stay on Start Navigation:
+            // there is no live IMU tick in a simulator to announce its first path.
+            presentation.update([.stage,.readings,.signal],path:!renderPoints.isEmpty,
+                                map:geoReference != nil || tripMapHasFix)
             chartPoints = Array(renderPoints.suffix(150))
             renderBounds.minZ = 0
             renderBounds.maxZ = 4.8

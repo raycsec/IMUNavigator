@@ -15,6 +15,16 @@ struct PhoneSpeedDisplay: Sendable {
         let source: Source
         static let waiting = Reading(speed:nil,source:.waiting)
         static let stale = Reading(speed:nil,source:.stale)
+
+        // A missing reading is not a stationary sample. Report why the
+        // location source cannot help, without hiding valid non-GPS estimates.
+        func sourceLabel(locationEnabled: Bool, locationPermitted: Bool) -> String {
+            if speed != nil { return source.rawValue }
+            if source == .stale { return "读数已过期" }
+            if !locationEnabled { return "定位记录已关闭" }
+            if !locationPermitted { return "未获定位权限" }
+            return "无可靠地速"
+        }
     }
 
     private struct Sample: Sendable {

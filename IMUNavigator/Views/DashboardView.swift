@@ -246,7 +246,7 @@ private struct Readings: View {
                 TimelineView(.periodic(from:.now,by:1)) { _ in
                     let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
                     value("速度",reading.speed,reading.speed == nil ? "" : "m/s",estimated:reading.source.estimated,
-                          source:reading.speed == nil ? (reading.source == .stale ? "读数已过期" : "无可靠地速") : reading.source.rawValue,
+                          source:engine.speedSourceLabel(reading),
                           empty:reading.source.rawValue)
                 }.accessibilityIdentifier("navigation.currentSpeed")
             } else {
