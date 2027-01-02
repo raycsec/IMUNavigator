@@ -80,7 +80,7 @@ struct WorldMapView: View, Equatable {
     nonisolated static func systemTrace(_ points:[TrackingPoint]) -> [[SIMD2<Double>]] {
         PhoneMapFix.runs(points.lazy.map { p in
             PhoneMapFix(time:p.timestamp,lat:p.latitude,lon:p.longitude,accuracy:p.gnssAccuracy,
-                        gap:(p.gapSeconds ?? 0)>0)
+                        gap:p.startsNewSegment)
         })
     }
 }

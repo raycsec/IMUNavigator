@@ -1,8 +1,9 @@
+import Foundation
+#if os(iOS) && canImport(ARKit)
 import ARKit
 import simd
 
 private nonisolated struct CloudCapture: Sendable {
-    let stamp: Double
     let transform: SceneTransform
     let pose: simd_float4x4
     let optics: simd_float3x3
@@ -33,6 +34,8 @@ private nonisolated struct CloudCapture: Sendable {
     }
 }
 
+#endif
+
 @MainActor
 final class SceneStore {
     private nonisolated final class Buffer: @unchecked Sendable {
@@ -52,11 +55,47 @@ final class SceneStore {
     private var current: CloudSnapshot?
     private var currentDisplay: CloudSnapshot?
     private var compactFallback: CloudSnapshot?
-    var displaySnapshot: CloudSnapshot? { ProcessInfo.processInfo.systemUptime<expires ? currentDisplay : compactFallback }
+    // An immutable display-only snapshot of the *previous* camera segment.
+    // Never feed this to depth registration, tracking, capture or localization.
+    private var review: CloudSnapshot?
+    private var tripGeneration: UInt64 = 0
+    var onDisplayChange: (() -> Void)?
+    var cameraDisplaySnapshot: CloudSnapshot? { ProcessInfo.processInfo.systemUptime<expires ? currentDisplay : compactFallback }
+    var displaySnapshot: CloudSnapshot? { cameraDisplaySnapshot ?? review }
     var snapshot: CloudSnapshot? { ProcessInfo.processInfo.systemUptime<expires ? current : nil }
     var recentDepth: Bool { snapshot != nil && ProcessInfo.processInfo.systemUptime-lastDepth<1.2 }
 
+    /// A different journey or a confirmed change of the journey coordinate frame.
+    func clearAll() {
+        tripGeneration &+= 1
+        review = nil
+        reset()
+    }
+
+    /// Release camera-frame buffers and live registration immediately. Finish
+    /// any accepted capture on its existing serial queue before sealing it.
+    /// The old display can be restored with zero new motion or camera samples.
+    func sealForReview() {
+        guard lastCapture.isFinite || currentDisplay != nil else { return }
+        let trip = tripGeneration
+        invalidateCamera()
+        queue.async { [buffer,revision,weak self] in
+            let sealed = buffer.history.seal(revision:revision)
+            buffer.history = SceneHistory()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.tripGeneration == trip, let sealed else { return }
+                self.review = sealed
+                self.onDisplayChange?()
+            }
+        }
+    }
+
     func reset() {
+        invalidateCamera()
+        queue.async { [buffer] in buffer.history = SceneHistory() }
+    }
+
+    private func invalidateCamera() {
         revision &+= 1
         busy = false
         current = nil
@@ -67,7 +106,7 @@ final class SceneStore {
         lastRefresh = -.infinity
         transform = nil
         landmarks = LandmarkWindow()
-        queue.async { [buffer] in buffer.history = SceneHistory() }
+        expires = -.infinity
     }
 
     func configure(_ next: SceneWindow) {
@@ -84,13 +123,13 @@ final class SceneStore {
         rebuild(time:now,capture:nil)
     }
 
+    #if os(iOS) && canImport(ARKit)
     func record(_ frame: ARFrame, origin: SIMD3<Double>, yaw: Double, reduced: Bool) -> Bool {
         let time = frame.timestamp
         guard !busy, time-lastCapture >= (reduced ? 0.5 : 0.25) else { return true }
         let next = SceneTransform(origin:origin,yaw:yaw)
         if let transform, !next.compatible(with:transform) { reset() }
         if transform == nil { transform = next }
-        lastCapture = time
         let camera = frame.camera
         let p = camera.transform.columns.3
         let center = SIMD3(p.x,p.y,p.z)
@@ -113,14 +152,27 @@ final class SceneStore {
         }
         let depth = DepthBuffers(frame)
         if depth != nil { lastDepth = time }
-        let capture = CloudCapture(stamp:time,transform:next,pose:camera.transform,optics:camera.intrinsics,
+        let capture = CloudCapture(transform:next,pose:camera.transform,optics:camera.intrinsics,
                                    width:Float(camera.imageResolution.width),height:Float(camera.imageResolution.height),
                                    depth:depth,features:features)
-        rebuild(time:ProcessInfo.processInfo.systemUptime,capture:capture)
+        submitAccepted(stamp:time,now:ProcessInfo.processInfo.systemUptime) {
+            (capture.depthDisplayPoints(),capture.features.map { capture.transform.session($0.point) })
+        }
         return true
     }
 
-    private func rebuild(time: Double, capture: CloudCapture?) {
+    #endif
+
+    typealias Positions = (depth: [SIMD3<Float>], features: [SIMD3<Float>])
+
+    // Inputs are already in session axes and passed admission checks in record().
+    // Conversion still happens on the worker and never requests another frame.
+    func submitAccepted(stamp: Double, now: Double, points: @escaping @Sendable () -> Positions) {
+        lastCapture = stamp
+        rebuild(time:now,stamp:stamp,capture:points)
+    }
+
+    private func rebuild(time: Double, stamp: Double = 0, capture: (@Sendable () -> Positions)?) {
         lastRefresh = time
         busy = true
         revision &+= 1
@@ -129,10 +181,9 @@ final class SceneStore {
                 // Both sources already exist in this accepted capture; no new
                 // sensor requests. The feature points also remain visible while
                 // a valid depth frame exists, in the same session axes.
-                let depth=capture.depthDisplayPoints()
-                if !depth.isEmpty { buffer.history.add(depth,stamp:capture.stamp,now:time,window:window) }
-                let features=capture.features.map { capture.transform.session($0.point) }
-                if !features.isEmpty { buffer.history.add(features,stamp:capture.stamp,now:time,window:window,landmark:true) }
+                let (depth,features) = capture()
+                if !depth.isEmpty { buffer.history.add(depth,stamp:stamp,now:time,window:window) }
+                if !features.isEmpty { buffer.history.add(features,stamp:stamp,now:time,window:window,landmark:true) }
                 if depth.isEmpty && features.isEmpty { buffer.history.advance(to:time,window:window) }
             } else {
                 buffer.history.advance(to:time,window:window)
@@ -146,6 +197,8 @@ final class SceneStore {
                 self.currentDisplay = cloud.display
                 self.compactFallback = cloud.old
                 self.expires = expires
+                if cloud.display != nil { self.review = nil } // The new camera segment owns the display now.
+                self.onDisplayChange?()
             }
         }
     }

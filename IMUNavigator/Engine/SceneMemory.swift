@@ -1,5 +1,13 @@
 import Foundation
+#if canImport(simd)
 import simd
+#else
+// The store and its lifecycle regressions also run on a Swift-only host.
+private func length_squared<T: SIMDScalar & FloatingPoint>(_ p: SIMD3<T>) -> T { (p*p).sum() }
+private func distance_squared(_ p: SIMD3<Float>, _ q: SIMD3<Float>) -> Float { length_squared(p-q) }
+private func simd_min(_ p: SIMD3<Float>, _ q: SIMD3<Float>) -> SIMD3<Float> { p.replacing(with:q,where:q .< p) }
+private func simd_max(_ p: SIMD3<Float>, _ q: SIMD3<Float>) -> SIMD3<Float> { p.replacing(with:q,where:q .> p) }
+#endif
 
 nonisolated struct CloudSnapshot: Sendable {
     let revision: UInt64
@@ -101,6 +109,31 @@ nonisolated struct SceneTransform: Sendable {
     }
 }
 
+/// Read-only review of a single already-saved, named map anchor. No estimate
+/// from a route shape, file size, camera position today or neighboring trip.
+nonisolated enum SavedScenePreview {
+    static let limit = 4096
+    static func snapshot(points: [SIMD3<Float>], anchor: SIMD3<Float>, origin: SIMD3<Double>,
+                         yaw: Double, revision: UInt64, rebase: ((SIMD3<Double>) -> SIMD3<Double>)? = nil) -> CloudSnapshot? {
+        guard !points.isEmpty, length_squared(anchor).isFinite, length_squared(origin).isFinite, yaw.isFinite else { return nil }
+        let transform = SceneTransform(origin:origin,yaw:yaw)
+        let n = min(limit,points.count)
+        var chosen = [SIMD4<Float>]()
+        chosen.reserveCapacity(n)
+        for i in 0..<n {
+            let observed = points[i*points.count/n]
+            let aligned = transform.session(observed-anchor)
+            var result = aligned
+            if let rebase {
+                result = SIMD3<Float>(rebase(SIMD3<Double>(aligned)))
+            }
+            if length_squared(result).isFinite { chosen.append(SIMD4(result,0.45)) }
+        }
+        guard !chosen.isEmpty else { return nil }
+        return CloudSnapshot(revision:revision,points:chosen[...],fullCount:0,span:nil)
+    }
+}
+
 nonisolated struct SceneHistory {
     static let limit = 180_000
     private struct Frame {
@@ -160,6 +193,18 @@ nonisolated struct SceneHistory {
         }
         frames.append(Frame(time:stamp,points:valid,landmark:landmark))
         size += valid.count
+    }
+
+    /// Seal only previously observed, session-coordinate representatives. The
+    /// source frames are released, not replayed as new AR/depth observations.
+    mutating func seal(revision: UInt64) -> CloudSnapshot? {
+        for frame in frames {
+            if frame.landmark { displayFeatures.retain(frame.points,time:frame.time) }
+            else { displayHistory.retain(frame.points,time:frame.time) }
+        }
+        frames.removeAll()
+        size = 0
+        return snapshots(revision:revision).old
     }
 
     // Separate *views* over the same immutable storage: the old API reports

@@ -34,7 +34,10 @@ if (root/"manifest.json").is_file():
             if "exportedFileName" in node: yield node
             for v in node.values(): yield from walk(v)
     budget=32*1024*1024; selected=[]
-    for row in walk(data):
+    def priority(row):
+        title=str(row.get("suggestedHumanReadableName","")).lower()
+        return 0 if "orbit heading" in title or "foreground restored" in title else 1
+    for row in sorted(walk(data),key=priority):
         name=Path(str(row["exportedFileName"])).name
         if Path(name).suffix.lower() not in {".png",".jpeg",".jpg",".txt"}: continue
         file=root/name
@@ -59,6 +62,11 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testFiniteHistoryMovieAtSystemPlayerEntry \
   -only-testing:SliderUITests/SliderUITests/testPhonePassengerSpeedStates \
   -only-testing:SliderUITests/SliderUITests/testMemoryAndStatistics \
+  -only-testing:SliderUITests/SliderUITests/testOrbitGeometryWithoutFPS \
+  -only-testing:SliderUITests/SliderUITests/testOrbitHeaderLargerText \
+  -only-testing:SliderUITests/SliderUITests/testOrbitCompactHeightAndAccessibilityText \
+  -only-testing:SliderUITests/SliderUITests/testOrbitRestoresCloudAfterHomeWithoutNewFrames \
+  -only-testing:SliderUITests/SliderUITests/testHistoryRejectsMissingOrUnreadableCloud \
   -only-testing:SliderUITests/SliderUITests/testPairedAlignmentPresentation \
   -only-testing:SliderUITests/SliderUITests/testPersonalReturnReadouts \
   -only-testing:SliderUITests/SliderUITests/testHistoryDestinationNoFixAndPerMapRemoval \

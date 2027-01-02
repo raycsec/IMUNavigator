@@ -1,0 +1,60 @@
+import XCTest
+
+extension SliderUITests {
+    @MainActor
+    func testOrbitRestoresCloudAfterHomeWithoutNewFrames() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments = ["--preview-route","--preview-resume-cloud","-sceneHUD","NO",
+                               "-enableBackgroundRecording","YES","-coreNavMode","Blind Mode",
+                               "-cloudMemorySeconds","120","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let bar = app.buttons["orbit.statistics"]
+        func waitForPoints(processPattern: String, full: Int, rendered countPattern: String) {
+            let pattern = "process="+processPattern+";full="+String(full)+"; .*Cloud Points ("+countPattern+")"
+            let rendered = NSPredicate(format:"value MATCHES %@",pattern)
+            XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:rendered,object:bar)],timeout:15),.completed,
+                           "Missing expected installed SceneKit point count: \(bar.debugDescription)")
+        }
+        waitForPoints(processPattern:"[0-9A-Fa-f-]{36}",full:384,
+                      rendered:"3[3-9]|[4-9][0-9]|[12][0-9]{2}|3[0-7][0-9]|38[0-4]")
+        guard let value = bar.value as? String, let prefix = value.split(separator:";").first,
+              prefix.hasPrefix("process="), UUID(uuidString:String(prefix.dropFirst(8))) != nil else {
+            XCTFail("Missing launch-specific UUID at the real orbit statistics control"); return
+        }
+        let sameProcess = NSRegularExpression.escapedPattern(for:String(prefix.dropFirst(8)))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for:.runningBackground,timeout:8) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        // Only the sealed (<=32) points can satisfy this. Relaunching would
+        // inject the full fixture again; waiting for a sensor would give zero.
+        waitForPoints(processPattern:sameProcess,full:0,rendered:"[1-9]|[12][0-9]|3[0-2]")
+        let result = XCTAttachment(screenshot:app.screenshot())
+        result.name = "Foreground restored observed cloud, without new frames"
+        result.lifetime = .keepAlways
+        add(result)
+        // Tab removal/reattachment also needs no fresh camera/draw request.
+        app.tabBars.buttons.element(boundBy:1).tap()
+        app.tabBars.buttons.element(boundBy:0).tap()
+        waitForPoints(processPattern:sameProcess,full:0,rendered:"[1-9]|[12][0-9]|3[0-2]")
+    }
+
+    @MainActor
+    func testHistoryRejectsMissingOrUnreadableCloud() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments = ["--preview-route","--preview-archive","--linked-history",
+                               "-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch()
+        defer { app.terminate() }
+        // Existing linked-history fixture is deliberately not an ARWorldMap.
+        // Neither archive file presence nor the route itself supplies cloud points.
+        let source = app.staticTexts["history.cloud.source"]
+        XCTAssertTrue(source.waitForExistence(timeout:15),app.debugDescription)
+        XCTAssertEqual(source.label,"Route only: no saved cloud available")
+        let stats = app.buttons["orbit.statistics"]
+        let empty = NSPredicate(format:"value ENDSWITH %@", "Cloud Points 0")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:empty,object:stats)],timeout:6),.completed)
+    }
+}

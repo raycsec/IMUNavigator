@@ -80,7 +80,7 @@ struct TripSystemPlayerButton: View {
                 let n=i-prefix.count, p=samples[n]
                 v=SIMD3(p.x,p.y,p.z)
                 let first=max(0,previousIndex-prefix.count+1)
-                if first<=n && samples[first...n].contains(where:{$0.gapSeconds != nil}) { gap=true }
+                if first<=n && samples[first...n].contains(where:{$0.startsNewSegment}) { gap=true }
             }
             if TripPiPFrame.finite(v) { path.append(.init(p:v,gap:gap));previousIndex=i }
             else { previousIndex = -1 }
@@ -93,7 +93,7 @@ struct TripSystemPlayerButton: View {
         // A merely computed candidate (or a historical trip) is not an applied model.
         let routeLabel:String
         switch source.automaticReturnDisplay {
-        case .found: routeLabel=source.confirmedHistoryOrdinal.map { LF("匹配位置：原始记录 #%lld",Int64($0)) } ?? L("已匹配所选历史路线")
+        case .found: routeLabel=source.confirmedHistoryOrdinal.map { LF("上次可信匹配附近：原始记录 #%lld",Int64($0)) } ?? L("已匹配所选历史路线")
         case .waiting: routeLabel=L("正在等待原场景匹配")
         case .notFound: routeLabel=L("未找到可信的当前匹配，自动回溯已暂停")
         case nil: routeLabel=""

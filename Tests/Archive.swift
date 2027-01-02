@@ -20,7 +20,8 @@ import SQLite3
             writer.geoReference = binding.reference
             precondition(writer.geoReference != nil)
             for i in 1...600 {
-                let point = TrackingPoint(id:i,timestamp:Double(i)/100,source:.imuFallback,x:Double(i),y:0,z:0,speed:0,heading:0,stepDisplacement:0,headingChange:0,distanceFromStart:0,bearingFromStart:0,cumulativeError:0,instantaneousError:nil,residual:0,accResidual:nil,isZUPTActive:false,slamConfidence:"-",latitude:nil,longitude:nil,gnssAccuracy:nil,gnssAltitude:nil,barometerAltitude:nil,acceleration:nil,rotationRate:nil,bleDevices:nil)
+                var point = TrackingPoint(id:i,timestamp:Double(i)/100,source:.imuFallback,x:Double(i),y:0,z:0,speed:0,heading:0,stepDisplacement:0,headingChange:0,distanceFromStart:0,bearingFromStart:0,cumulativeError:0,instantaneousError:nil,residual:0,accResidual:nil,isZUPTActive:false,slamConfidence:"-",latitude:nil,longitude:nil,gnssAccuracy:nil,gnssAltitude:nil,barometerAltitude:nil,acceleration:nil,rotationRate:nil,bleDevices:nil)
+                if i==12 { point.coordinateBreak=true }
                 writer.append(point,distance:Double(i))
             }
             await withCheckedContinuation { c in writer.flush(600,finish:true) { c.resume() } }
@@ -37,6 +38,7 @@ import SQLite3
                 let source=SessionWriter.samples(in:writer.url,pages:pages,id:epoch,rebase:session?.rebase)
                 precondition(source.count==600 && source.sample(599)?.id==600 && source.sample(600)==nil)
                 precondition(source.sample(0)?.point.x==3 && source.sample(3)?.point.x==4)
+                precondition(source.sample(11)?.gapBefore==true && source.sample(10)?.gapBefore==false)
                 var seen=[Int]()
                 precondition(source.visit(251..<260,{ _,p in seen.append(p.id) }))
                 precondition(seen==Array(252...260))
@@ -44,6 +46,7 @@ import SQLite3
             precondition(session?.points.count == 600 && session?.totalDistance == 600 && session?.points.last?.id == 600)
             guard let session else { fatalError("missing session") }
             precondition(session.id == epoch)
+            precondition(session.points[11].startsNewSegment && session.points[11].gapSeconds==nil && !session.points[10].startsNewSegment)
             precondition(session.geoReference == binding.reference && session.prefixPath == [Vector(5,0,0)])
             precondition(session.preview(session.points[0]).x==3 && session.preview(session.points[3]).x==4)
             print(format,try Data(contentsOf:writer.url).count)

@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426]
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,6 +33,8 @@ jobs:
           /tmp/replay
           swiftc -Onone -g IMUNavigator/Engine/SceneMemory.swift Tests/SceneMemoryCheck.swift -o /tmp/memory
           /tmp/memory
+          swiftc -O IMUNavigator/Engine/SceneMemory.swift IMUNavigator/Engine/SceneStore.swift Tests/SceneResumeCheck.swift -o /tmp/scene-resume
+          /tmp/scene-resume
           swiftc -Onone -g IMUNavigator/Engine/ScanWindow.swift Tests/ScanWindowCheck.swift -o /tmp/scan
           /tmp/scan
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/VelocityApplicationCheck.swift -o /tmp/velocity
@@ -263,7 +265,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425') && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -280,6 +282,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == "refs/heads/work/consumer-phone-425" ]]; then TAG="v4.2.5-b425-beta.1"; fi
+          if [[ "$GITHUB_REF" == "refs/heads/fix/3d-hud-b426" ]]; then TAG="v4.2.6-b426-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator

@@ -241,7 +241,7 @@ nonisolated final class SessionWriter: @unchecked Sendable {
                     let p=batch.points[i-page.range.lowerBound]
                     var xyz=SIMD3(p.x,p.y,p.z)
                     if let rebase,p.id<=rebase.lastID { xyz=rebase.apply(xyz) }
-                    visit(i,.init(id:p.id,point:xyz,gapBefore:(p.gapSeconds ?? 0)>0))
+                    visit(i,.init(id:p.id,point:xyz,gapBefore:p.startsNewSegment,visual:p.source == .arkitVIO && p.slamConfidence == "Normal"))
                     seen+=1
                 }
             }

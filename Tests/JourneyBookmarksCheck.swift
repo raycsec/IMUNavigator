@@ -32,6 +32,40 @@ import Foundation
         precondition(forward.candidatePath(epoch:routeID,recordedID:18,endpoint:false,origin:SIMD3(6,0,0)) ==
             [SIMD3(8,0,0),SIMD3(7,0,0),SIMD3(6,0,0)])
         print("PASS recorded destination: ordinal direction, preexisting matched map required, unknown midpoint, mismatched archive, route gap")
+        let route=(0...16).map { SIMD3(Double($0),0.0,0.0) }
+        func match(_ points:[SIMD3<Double>],eye:SIMD3<Double>,dest:Int=0,gap:Int?=nil,
+                   visual:Bool=true,anchor:Int=3,rebase:Int?=nil,checkpoint:[SIMD3<Double>]?=nil)->PersonalRouteGoal.Placement? {
+            let samples=PersonalRouteSamples(points.enumerated().map { .init(id:$0.offset,point:$0.element,gapBefore:gap==$0.offset,visual:visual) })
+            return PersonalRouteGoal(archive:routeID,samples:samples,index:dest,rebaseThrough:rebase).placement(epoch:routeID,
+                       recordedID:anchor,endpoint:false,origin:points[anchor],point:eye,checkpointPath:checkpoint ?? Array(points.prefix(anchor+1)))
+        }
+        let eye=SIMD3(8.1,0.22,0),back=match(route,eye:SIMD3(8.1,0.22,0)),forwardLeg=match(route,eye:SIMD3(8.1,0.22,0),dest:15)
+        precondition(back?.index==8 && back?.path.first==route[0] && back?.path.last==eye)
+        precondition(forwardLeg?.path.first==route[15] && forwardLeg?.path.last==eye)
+        precondition(match(route,eye:eye,dest:15,gap:5)==nil && match(route,eye:eye,dest:15,gap:12)==nil)
+        precondition(match(route,eye:eye,visual:false)==nil && match(route,eye:SIMD3(8,0,3))==nil)
+        precondition(match(route+route.reversed(),eye:eye)==nil)
+        precondition(match(route+route.reversed().map { $0+SIMD3(0,0.9,0) },eye:eye)==nil)
+        precondition(match(route+[SIMD3(8,-4,0),SIMD3(8,4,0)],eye:eye)==nil)
+        precondition(match(route,eye:route[12],dest:1,anchor:12,rebase:7)==nil)
+        precondition(match(route,eye:route[12],dest:8,anchor:12,rebase:7)?.path.first==route[8])
+        let jump=Array(route.prefix(4))+[SIMD3(103,43,2)]
+        precondition(match(jump,eye:route[0],dest:4)==nil && match(jump,eye:route[0],dest:3)?.path.first==route[3])
+        var detailed=(0..<4500).map { SIMD3(Double($0)*0.2,0.0,0.0) }
+        precondition(match(detailed,eye:detailed[4],dest:4499,anchor:10)?.path.first==detailed.last)
+        detailed[2003].y=2.5
+        precondition(match(detailed,eye:detailed[4],dest:4499,anchor:10)==nil)
+        let east=(0...12).map { SIMD3(Double($0-12),0.0,0.0) },west=east.map { SIMD3(-$0.x,$0.y,$0.z) }
+        precondition(match(east,eye:east[12],anchor:12,checkpoint:east) != nil && match(west,eye:west[12],anchor:12,checkpoint:east)==nil)
+        let left=[SIMD3<Double>(0,0,0),SIMD3(0,2,0),SIMD3(0,4,0),SIMD3(2,4,0)]
+        let right=[SIMD3<Double>(0,0,0),SIMD3(2,0,0),SIMD3(2,2,0),SIMD3(2,4,0)]
+        precondition(match(right,eye:right[3],anchor:3,checkpoint:left)==nil)
+        let dense=(0...50).map { SIMD3(Double($0)/10,0.0,0.0) }
+        let initial=match(dense,eye:SIMD3(2.01,0,0),anchor:30)
+        precondition(initial?.index==20 && initial?.stillNearest(at:SIMD3(2.03,0,0))==true && initial?.stillNearest(at:SIMD3(2.30,0,0))==false)
+        let renewed=match(dense,eye:SIMD3(2.30,0,0),anchor:30)
+        precondition(renewed?.index==23 && renewed?.ending(at:SIMD3(2.31,0,0)).last==SIMD3(2.31,0,0))
+        print("PASS synthetic interior return, ordered prefix, ordinal recheck, sparse edges and ambiguous branches")
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("journey-test-" + UUID().uuidString)
         let folder = root.appendingPathComponent("waypoints")

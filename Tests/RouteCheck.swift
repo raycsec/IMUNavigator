@@ -104,6 +104,11 @@ import simd
         precondition(length(distances.destination!-Vector(4,3,0)) == 5)
         distances.advance(to:Vector(0,3,0)); distances.advance(to:.zero)
         precondition(distances.destination == nil && distances.distanceLeft == 0)
+        var ordered=RouteRecovery()
+        let bend=[Vector(3,5,0),Vector(0,5,0),Vector(0,0,0),Vector(3,0,0)]
+        ordered.begin(bend);ordered.advance(to:bend[3])
+        precondition(ordered.activeSegment?.from==bend[3] && ordered.activeSegment?.to==bend[2])
+        ordered.advance(to:bend[0]);precondition(ordered.activeSegment?.to==bend[2])
         checkManualPath()
         checkEndpointLock()
         var route = RouteRecovery()

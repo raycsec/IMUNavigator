@@ -577,7 +577,7 @@ private struct HardwareSettings: View {
             }.listRowBackground(Color.rayCard)
             Section {
                 Toggle(isOn:$hud) { Label("Metal Performance HUD",systemImage:"speedometer") }
-                Toggle(isOn:$sceneHUD) { Label("三维渲染统计",systemImage:"cube") }
+                Toggle(isOn:$sceneHUD) { Label("显示三维帧率",systemImage:"cube") }
             }.listRowBackground(Color.rayCard)
         }.inspectorStyle().navigationTitle("性能与渲染").navigationBarTitleDisplayMode(.inline)
     }

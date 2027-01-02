@@ -74,10 +74,9 @@ private struct NavigationWorkspace: View, Equatable {
                     HStack(spacing:16) {
                         if displayActive { stage } else { Spacer() }
                         VStack(spacing:8) {
-                            header
-                            readings
-                            Spacer(minLength:0)
-                            guidance
+                            ScrollView {
+                                VStack(spacing:8) { header; readings; guidance }
+                            }.scrollBounceBehavior(.basedOnSize)
                             actions
                         }.frame(width:310)
                     }.padding(.vertical,5).padding(.horizontal,12)
@@ -101,16 +100,13 @@ private struct NavigationWorkspace: View, Equatable {
         .onChange(of:showMap) { _,ok in if !ok && display == .map { display = .plane } }
         .onChange(of:camera) { _,on in
             if !on { expandDepth = false }
-            else if engine.waitingForEndpoint { display = .camera }
         }
         .onChange(of:visible && recording,initial:true) { _,active in
-            if active && engine.waitingForEndpoint { display = .camera }
-            else if active && engine.manualReturn { display = .plane }
+            if active && engine.manualReturn && display == .camera && !camera { display = .plane }
         }
         .onChange(of:display) { _,_ in expandDepth = false }
         .onChange(of:mode) { _,next in
             if next == .pureIMU && display == .camera { display = .orbit }
-            if next == .fusion && display == .orbit { display = .camera }
         }
         .sheet(isPresented:$showControls) {
             NavigationControls(engine:engine)
@@ -300,7 +296,7 @@ private struct RouteMenu: View {
                     .accessibilityIdentifier("trip.overview.enable")
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$retainWaypoints) { Label("自动保留沿途定位点（最多三处）",systemImage:"mappin.and.ellipse") }
-                Toggle(isOn:$hud) { Label("三维渲染统计",systemImage:"speedometer") }
+                Toggle(isOn:$hud) { Label("显示三维帧率",systemImage:"speedometer") }
             }
             if recording || map.endpointAvailable {
                 Section("回溯") {
@@ -385,14 +381,14 @@ private struct NavigationStage: View {
     }
     private var memory: CloudSnapshot? {
         #if DEBUG && targetEnvironment(simulator)
-        if previewDepth || previewHUD { return Self.sampleCloud }
+        if previewDepth || previewHUD || ProcessInfo.processInfo.arguments.contains("--preview-orbit-cloud") { return Self.sampleCloud }
         #endif
         return movingVehicle ? nil : engine.sceneDisplaySnapshot
     }
 
     var body: some View {
         let revision = engine.presentation.stage
-        let goal = movingVehicle ? nil : engine.localization.target
+        let goal = engine.guidanceTarget
         GeometryReader { geo in
             ZStack(alignment:.bottomTrailing) {
                 Group {
@@ -408,12 +404,13 @@ private struct NavigationStage: View {
                                              previous:engine.priorTrace,heading:engine.currentPoint?.heading,
                                              northAngle:engine.geoReference?.sessionYaw ?? 0,destination:goal)
                         } else {
-                            OrbitPanel(path:engine.trace,hud:statistics,destination:goal,memory:memory)
-                                .overlay(alignment:.top) {
-                                    if let p = engine.currentPoint, !cameraMode && !statistics && geo.size.height>190 {
-                                        OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0)
-                                    }
+                            VStack(spacing:0) {
+                                if let p = engine.currentPoint, !cameraMode {
+                                    OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0,localHeading:engine.historyGuidanceRequested ? engine.selectedGoalHeading : p.heading)
+                                        .fixedSize(horizontal:false,vertical:true)
                                 }
+                                OrbitPanel(path:engine.trace,hud:statistics,destination:goal,memory:memory)
+                            }
                         }
                     }
                 }.frame(width:geo.size.width,height:geo.size.height)
@@ -422,7 +419,7 @@ private struct NavigationStage: View {
                         let expanded = expandDepth
                         let w = expanded ? geo.size.width : min(200,geo.size.width*0.50)
                         let h = expanded ? geo.size.height : min(w*0.88,geo.size.height*0.5)
-                        DepthScene(session:engine.arSession,enabled:true,preview:previewDepth,memory:movingVehicle ? nil : memory,
+                        DepthScene(session:engine.arSession,enabled:true,preview:previewDepth,memory:movingVehicle ? nil : (previewDepth ? memory : engine.sceneCameraDisplaySnapshot),
                                    origin:movingVehicle ? nil : previewDepth ? .zero : engine.worldOrigin,worldYaw:engine.worldYaw,
                                    singleFrameOnly:movingVehicle)
                             .frame(width:w,height:h)
@@ -464,20 +461,34 @@ private struct NavigationStage: View {
 private struct OrbitLegend: View {
     let point: TrackingPoint
     let north: Double
-
+    let localHeading: Double?
     var body: some View {
-        let heading = NavigationReadout.normalized(point.heading+north*180 / .pi)
-        HStack(spacing:7) {
-            Image(systemName:"flag.fill").foregroundStyle(Color.rayAccent)
+        let heading = localHeading.flatMap { v -> Double? in
+            let a = v+north*180 / .pi
+            return a.isFinite ? NavigationReadout.normalized(a) : nil
+        }
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:8) { distance.fixedSize(); Spacer(minLength:4); direction(heading).fixedSize() }
+            VStack(alignment:.leading,spacing:3) { distance; direction(heading) }
+                .frame(maxWidth:.infinity,alignment:.leading)
+        }
+        .font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(Color.rayMuted)
+        .padding(.vertical,5).padding(.horizontal,16).accessibilityElement(children:.contain)
+    }
+    private var distance: some View {
+        HStack(spacing:5) {
+            Image(systemName:"flag.fill").foregroundStyle(Color.rayAccent).accessibilityHidden(true)
             Text("距起点")
-            Text(NavigationReadout.range(point.distanceFromStart)).foregroundStyle(.white)
-            Spacer(minLength:8)
-            Image(systemName:"location.north.fill").rotationEffect(.degrees(heading)).foregroundStyle(Color.rayAccent)
+            Text(verbatim:NavigationReadout.range(point.distanceFromStart)).foregroundStyle(.white)
+        }.accessibilityElement(children:.combine).accessibilityIdentifier("orbit.distance")
+    }
+    private func direction(_ heading:Double?) -> some View {
+        HStack(spacing:5) {
+            Image(systemName:heading == nil ? "location.slash" : "location.north.fill").rotationEffect(.degrees(heading ?? 0))
+                .foregroundStyle(Color.rayAccent).accessibilityHidden(true)
             Text("航向")
-            Text("\(Int(heading.rounded())%360)°").foregroundStyle(.white)
-        }.lineLimit(1).minimumScaleFactor(0.75).font(.caption.weight(.medium))
-            .monospacedDigit().foregroundStyle(.white.opacity(0.7))
-            .padding(.vertical,14).padding(.horizontal,16).allowsHitTesting(false)
+            Text(verbatim:heading.map { "\(Int($0.rounded())%360)°" } ?? "—").foregroundStyle(.white)
+        }.accessibilityElement(children:.combine).accessibilityIdentifier("orbit.heading")
     }
 }
 
@@ -576,7 +587,7 @@ private struct RouteGuidance: View {
                 .foregroundStyle(engine.relativeEstimate || engine.positionUnreliable ? Color.rayWarm : Color.rayAccent)
         } else if map.searching || engine.waitingForEndpoint {
             HStack {
-                Label(map.searching && map.message != "请靠近原终点" && map.message != "请靠近已保存的沿途定位点" ? L("对准原场景") : L(map.message),systemImage:"viewfinder")
+                Label(engine.historyScanStatus ?? (map.searching && map.message != "请靠近原终点" && map.message != "请靠近已保存的沿途定位点" ? L("对准原场景") : L(map.message)),systemImage:"viewfinder")
                 Spacer()
                 if map.searching { ProgressView() }
                 else { Button("重扫") { engine.findCheckpoint() }.raySecondary() }
@@ -587,18 +598,19 @@ private struct RouteGuidance: View {
         } else if map.returning && (engine.positionUnreliable || engine.interruptedSamples || (map.pointGoal && !engine.selectedGoalPositionFresh)) {
             Label("等待可靠位置，回溯指引已暂停",systemImage:"location.slash")
                 .font(.caption).foregroundStyle(Color.rayWarm)
-        } else if let target = map.target,let p = engine.currentPoint {
+        } else if let target = engine.guidanceTarget,let p = engine.currentPoint {
             let d = target-Vector(p.x,p.y,p.z)
-            let heading = map.pointGoal ? engine.selectedGoalHeading : p.heading
+            let history = engine.historyGuidanceRequested
+            let heading = history ? engine.selectedGoalHeading : p.heading
             let leg = NavigationReadout.Leg(delta:d,localHeading:heading)
             HStack(spacing:10) {
                 if let turn = leg?.turn {
                     Image(systemName:"location.north.fill").rotationEffect(.degrees(turn))
-                } else { Image(systemName:map.pointGoal && heading == nil ? "location.slash" : "arrow.up.and.down") }
+                } else { Image(systemName:history && heading == nil ? "location.slash" : "arrow.up.and.down") }
                 VStack(alignment:.leading,spacing:3) {
-                    Text(map.pointGoal && heading == nil ? L("方向不可用") : map.pointGoal ? LF("下一段：%@",leg?.instruction ?? L("方向不可用")) : leg?.instruction ?? L("回溯"))
+                    Text(history && heading == nil ? L("方向不可用") : map.pointGoal ? LF("下一段：%@",leg?.instruction ?? L("方向不可用")) : leg?.instruction ?? L("回溯"))
                     if engine.automaticReturnDisplay == .found,let n=engine.confirmedHistoryOrdinal {
-                        Text(LF("匹配位置：原始记录 #%lld",Int64(n))).font(.caption)
+                        Text(LF("上次可信匹配附近：原始记录 #%lld",Int64(n))).font(.caption)
                             .accessibilityIdentifier("navigation.matchedOrdinal")
                     }
                     if let end = map.destination {

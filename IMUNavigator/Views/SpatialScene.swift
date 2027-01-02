@@ -56,14 +56,14 @@ struct CameraFeed: UIViewRepresentable {
         trail.origin = engine.worldOrigin
         trail.worldYaw = engine.worldYaw
         trail.lastTime = engine.visualTimestamp
-        trail.destination = engine.localization.target
+        trail.destination = engine.guidanceTarget
         if revision == 0 || renderer.revision != revision {
             renderer.revision = revision
             trail.points = engine.trace
             let prefix = engine.priorTrace.count
             var breaks = Set<Int>()
             if prefix > 0 { breaks.insert(prefix) }
-            for (index,point) in engine.renderPoints.enumerated() where (point.gapSeconds ?? 0)>0 {
+            for (index,point) in engine.renderPoints.enumerated() where point.startsNewSegment {
                 breaks.insert(prefix+index)
             }
             trail.breaks = breaks
@@ -420,7 +420,11 @@ struct SpatialScene: UIViewRepresentable {
             generation &+= 1
             if visible {
                 viewport?.setNeedsDisplay()
-                if !working { next() }
+                // Attaching a window is not guaranteed to produce a SwiftUI
+                // update. Re-submit the most recent source with fresh bounds.
+                if let (path,inset,memory,limit) = latest {
+                    submit(path,inset:inset,foreground:active,goal:destination,memory:memory,limit:limit)
+                }
             } else {
                 viewport?.rendersContinuously = false
                 needsFirstFrame = true
@@ -622,7 +626,7 @@ struct SpatialScene: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView,context:Context) {
         configureHUD(view.layer,enabled:nativeHUD && !inset)
-        view.delegate = statistics
+        view.delegate = hud ? statistics : nil
         context.coordinator.setMeter(statistics)
         context.coordinator.controls(following,fitToken:fitRequest)
         view.isPlaying = false

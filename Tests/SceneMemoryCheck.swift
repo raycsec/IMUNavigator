@@ -1,5 +1,12 @@
 import Foundation
+#if canImport(simd)
 import simd
+#else
+private func distance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
+    let d = a-b
+    return (d*d).sum().squareRoot()
+}
+#endif
 
 @main struct SceneMemoryCheck {
     static func main() {

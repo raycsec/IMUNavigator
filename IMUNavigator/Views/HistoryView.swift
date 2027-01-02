@@ -214,12 +214,16 @@ private struct StoredReturn: View {
 
     var body: some View {
         if (map.endpointAvailable || map.available) && !engine.isRecording {
-            Button {
-                engine.startReturnFromCheckpoint()
-                onNavigate?()
-            } label: {
-                Label(L(map.endpointAvailable ? "从旧版终点回溯" : "从定位点回溯"),systemImage:"arrow.uturn.left")
-            }.raySecondary().disabled(engine.transit || map.busy)
+            VStack(alignment:.leading,spacing:5) {
+                Button {
+                    engine.startReturnFromCheckpoint()
+                    onNavigate?()
+                } label: {
+                    Label(L(map.endpointAvailable ? "从旧版终点回溯" : "从定位点回溯"),systemImage:"arrow.uturn.left")
+                }.raySecondary().disabled(engine.transit || map.busy)
+                Text("独立定位点仅用于原保存点附近。要从途中自动匹配，请打开对应行程。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -246,6 +250,17 @@ struct SessionDetailView: View {
     @AppStorage("showAltitudeChart") private var altitude = true
     @AppStorage("showErrorChart") private var errorChart = true
     @AppStorage("showResidualChart") private var residual = true
+    @State private var savedScene: CloudSnapshot?
+    @State private var sceneLoaded = false
+    private struct SceneRequest: Hashable {
+        let id: UUID
+        let endpoint: Bool
+        let slots: [Int]
+    }
+    private var sceneRequest: SceneRequest? {
+        guard display == 0, !isLoading, let id = session?.id else { return nil }
+        return SceneRequest(id:id,endpoint:mapStored,slots:slots)
+    }
     @State private var session: TrackingSession?
     @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
@@ -277,8 +292,7 @@ struct SessionDetailView: View {
                 ContentUnavailableView {
                     Label("记录超过 32 MiB",systemImage:"doc.text")
                 } actions: {
-                    if mapStored { returnButton(compact:true) }
-                    if waypointStored { waypointButton }
+                    Text("无法核验原始记录点，自动回溯不可用。")
                     ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
                 }
             } else if let data = session {
@@ -296,6 +310,23 @@ struct SessionDetailView: View {
         .navigationTitle(ArchiveFile.title(currentURL) ?? session?.metadata.startTime.formatted(date:.numeric,time:.shortened) ?? L("轨迹详情"))
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of:recordGNSS) { _,enabled in if !enabled && display == 2 { display = 0 } }
+        .task(id:sceneRequest) {
+            savedScene = nil
+            sceneLoaded = false
+            guard let request = sceneRequest else { return }
+            if request.endpoint || !request.slots.isEmpty {
+                let rebase = session?.rebase
+                let worker = Task.detached(priority:.utility) {
+                    Relocalization.savedScenePreview(request.id,rebase:rebase)
+                }
+                let snapshot = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: { worker.cancel() }
+                guard !Task.isCancelled, sceneRequest == request else { return }
+                savedScene = snapshot
+            }
+            sceneLoaded = true
+        }
         .toolbar {
             ToolbarItem(placement:.topBarTrailing) { actions }
         }
@@ -358,7 +389,7 @@ struct SessionDetailView: View {
         .sheet(isPresented:$showReplay) {
             if let session {
                 TripReplaySheet(samples:session.points.map { TripReplayPlan.Sample(p:Vector($0.x,$0.y,$0.z),
-                                     breakBefore:($0.gapSeconds ?? 0)>0) })
+                                     breakBefore:$0.startsNewSegment) })
             }
         }
         .sheet(isPresented:$showGoal) {
@@ -421,7 +452,7 @@ struct SessionDetailView: View {
                 ForEach(slots,id:\.self) { slot in
                     Button(LF("沿途定位点 %d",Int32(slot+1))) { retrace(manual:false,waypoint:true,slot:slot) }
                 }
-            } label: { Label("选择当前所在的已存场景",systemImage:"viewfinder") }
+            } label: { Label("优先扫描的沿途场景",systemImage:"viewfinder") }
             .raySecondary().accessibilityIdentifier("history.retrace.waypoints")
         } else if let slot=slots.first {
             Button { retrace(manual:false,waypoint:true,slot:slot) } label: {
@@ -439,14 +470,11 @@ struct SessionDetailView: View {
     }
 
     private func returnButton(compact:Bool) -> some View {
-        let match=TripAutomaticReturn.choice(endpoint:mapStored,slots:slots)
-        let auto = match != .unavailable
+        let auto=mapStored || waypointStored
         return Button {
             if engine.isRecording { failure = L("请先结束当前记录") }
             else if engine.transit { failure = L("乘车时无法步行回溯") }
-            else if match == .endpoint { retrace(manual:false) }
-            else if case .waypoint(let slot)=match { retrace(manual:false,waypoint:true,slot:slot) }
-            else if match == .chooseWaypoint { failure=L("请选择一个已保存的场景；尚未确认当前位置") }
+            else if auto { retrace(manual:false) }
             else if goalIndex != nil { failure = L("当前位置未定位，不能开始所选目的地指引") }
             else { confirmAlignment = true }
         } label: {
@@ -459,23 +487,13 @@ struct SessionDetailView: View {
         guard !engine.isRecording else { failure = L("请先结束当前记录"); return }
         guard !engine.transit else { failure = L("乘车时无法步行回溯"); return }
         let goal = archiveID.flatMap { id in goalIndex.map { PersonalRouteGoal(archive:id,samples:goalSamples,index:$0,rebaseThrough:session?.rebase?.lastID) } }
-        if waypoint {
-            guard let id = archiveID,Relocalization.hasWaypoint(id,slot:slot) else {
-                slots = archiveID.map(Relocalization.waypointSlots) ?? []; failure = L("沿途定位点不可用"); return
-            }
-            engine.startReturnFromCheckpoint(historyID:id,waypoint:true,slot:slot,goal:goal,samples:goalSamples)
-        } else if manual {
+        if manual {
             guard goal == nil else { failure=L("当前位置未定位，不能开始所选目的地指引");return }
             engine.startManualReturn(route)
         } else {
-            guard let id = archiveID,Relocalization.hasEndpoint(id) else {
-                mapStored = false
-                if goal != nil { failure=L("当前位置未定位，不能开始所选目的地指引") }
-                else if route.count>=2 { confirmAlignment = true }
-                else { failure = L("未识别终点") }
-                return
-            }
-            engine.startReturnFromCheckpoint(historyID:id,goal:goal,samples:goalSamples)
+            guard let id=archiveID else { failure=L("当前位置未定位，不能开始所选目的地指引");return }
+            // A user's preferred slot changes only search order, not evidence.
+            engine.startReturnFromCheckpoint(historyID:id,waypoint:waypoint,slot:slot,goal:goal,samples:goalSamples,rebaseThrough:session?.rebase?.lastID)
         }
         guard engine.isRecording else {
             failure = engine.archiveError ?? L("无法开始记录")
@@ -519,7 +537,14 @@ struct SessionDetailView: View {
                 if display == 2,recordGNSS {
                     WorldMapView(reference:data.geoReference,points:route,measurements:observedRoute,target:nil).equatable()
                 } else if display == 0 {
-                    OrbitPanel(path:route,hud:hud,destination:nil)
+                    VStack(spacing:0) {
+                        OrbitPanel(path:route,hud:hud,destination:nil,memory:savedScene)
+                        if sceneLoaded {
+                            Text(verbatim:savedScene.map { LF("历史地图特征点 %lld",Int64($0.points.count)) } ?? L("仅轨迹：无可用历史点云"))
+                                .font(.caption2).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("history.cloud.source")
+                        }
+                    }
                 } else {
                     TrajectoryCanvas(points:data.points,bounds:renderBounds,onPointSelected:{ selectedPoint = $0 },
                                      previous:data.prefixPath ?? [],northAngle:data.geoReference?.sessionYaw ?? 0)
@@ -528,6 +553,9 @@ struct SessionDetailView: View {
             }
             .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
             .background(Color.rayCard).clipShape(.rect(cornerRadius:20))
+            if mapStored || waypointStored {
+                Text("自动匹配会使用前台相机；请留在原地，缓慢环扫同一处固定场景。").font(.caption).foregroundStyle(.secondary)
+            }
             if !goalSamples.isEmpty { goalButton }
             if mapStored || waypointStored || route.count>=2 { returnButton(compact:compact) }
             if waypointStored { waypointButton }
@@ -624,7 +652,7 @@ struct SessionDetailView: View {
                 let p = session.preview(session.points[index])
                 if let l = last {
                     let d = hypot(hypot(p.x - l.x, p.y - l.y),p.z-l.z); let a = abs(p.heading - l.heading)
-                    if d > 0.2 || a > 5.0 || p.gapSeconds != nil || p.recoveredDistance != nil { rPts.append(p); last = p }
+                    if d > 0.2 || a > 5.0 || p.startsNewSegment { rPts.append(p); last = p }
                 } else { rPts.append(p); last = p }
             }
 
@@ -645,7 +673,7 @@ struct SessionDetailView: View {
             // plotted preview remains bounded, but does not limit selection.
             let selectable = !pages.isEmpty ? SessionWriter.samples(in:url,pages:pages,id:session.id,rebase:session.rebase) : PersonalRouteSamples(session.points.map { raw -> PersonalRouteGoal.Sample in
                 let p=session.preview(raw)
-                return .init(id:p.id,point:Vector(p.x,p.y,p.z),gapBefore:(p.gapSeconds ?? 0)>0)
+                return .init(id:p.id,point:Vector(p.x,p.y,p.z),gapBefore:p.startsNewSegment,visual:p.source == .arkitVIO && p.slamConfidence == "Normal")
             })
             let observations = WorldMapView.systemTrace(session.points)
             session.points = rPts

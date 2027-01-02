@@ -3,7 +3,7 @@ import SceneKit
 import QuartzCore
 import os
 
-nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
+nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, ObservableObject, @unchecked Sendable {
     struct Reading: Sendable {
         let fps: Int
         let triangles: Int
@@ -29,10 +29,10 @@ nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, @uncheck
     func setTriangles(_ count: Int) { window.withLock { $0.triangles = count } }
     func setPoints(_ count: Int) { window.withLock { $0.points = count } }
 
-    func reading() -> Reading {
+    func reading(includeFPS: Bool) -> Reading {
         window.withLock { state in
             let cutoff = CACurrentMediaTime()-1
-            let fps = state.times.reduce(0) { $0 + ($1>cutoff ? 1 : 0) }
+            let fps = includeFPS ? state.times.reduce(0) { $0 + ($1>cutoff ? 1 : 0) } : 0
             return Reading(fps:fps,triangles:state.triangles,points:state.points)
         }
     }
@@ -43,13 +43,31 @@ struct OrbitPanel: View {
     let hud: Bool
     var destination: Vector? = nil
     var memory: CloudSnapshot? = nil
-    @State private var meter: OrbitMeter?
+    @StateObject private var meter = OrbitMeter()
     @State private var follows = false
     @State private var fitRequest:UInt64 = 0
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var verticalSize
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static let testProcess = UUID().uuidString
+    #endif
+    private var sampleProvenance: String {
+        #if DEBUG && targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--audit-orbit-text") {
+            return "large=\(textSize >= .xxxLarge);ax=\(textSize.isAccessibilitySize);compact=\(verticalSize == .compact); "
+        }
+        if args.contains("--preview-resume-cloud") {
+            return "process=" + Self.testProcess + ";full=" + String(memory?.fullCount ?? 0) + "; "
+        }
+        #endif
+        return ""
+    }
 
     var body: some View {
         VStack(spacing:0) {
-            SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:hud ? meter : nil,
+            SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:meter,
                          following:$follows,fitRequest:fitRequest)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
                 .overlay(alignment:.topTrailing) {
@@ -63,52 +81,60 @@ struct OrbitPanel: View {
                         }.accessibilityLabel("显示整条轨迹").accessibilityIdentifier("orbit.fit")
                     }.buttonStyle(.glass).padding(6)
                 }
-            if hud, let meter { OrbitReadings(meter:meter).layoutPriority(1) }
-        }
-        .onChange(of:hud,initial:true) { _,enabled in
-            meter = enabled ? OrbitMeter() : nil
+            OrbitReadings(meter:meter,showFPS:hud,sampleProvenance:sampleProvenance).layoutPriority(1)
         }
     }
 }
 
 private struct OrbitReadings: View {
     let meter: OrbitMeter
+    let showFPS: Bool
+    let sampleProvenance: String
     @State private var expanded = false
     @Environment(\.verticalSizeClass) private var vertical
 
     var body: some View {
-        Button { expanded = true } label: {
-            TimelineView(.periodic(from:.now,by:0.5)) { _ in
-                let data = meter.reading()
+        TimelineView(.periodic(from:.now,by:showFPS ? 0.5 : 1)) { _ in
+            let data = meter.reading(includeFPS:showFPS)
+            HStack(spacing:4) {
                 ViewThatFits(in:.horizontal) {
                     row(data,labels:true).fixedSize()
                     row(data,labels:false).fixedSize()
-                    row(data,labels:false,compact:true)
-                        .font(.caption2.weight(.medium)).minimumScaleFactor(0.7)
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    row(data,labels:false,compact:true).fixedSize()
+                    VStack(alignment:.leading,spacing:3) {
+                        if showFPS { metric(.fps,labels:true,value:String(data.fps)) }
+                        metric(.triangles,labels:true,value:number(data.triangles,true))
+                        metric(.points,labels:true,value:number(data.points,true))
+                    }
                 }
                 .font(.caption.weight(.medium)).monospacedDigit().lineLimit(1)
                 .frame(maxWidth:.infinity,minHeight:vertical == .compact ? 34 : 40)
-                .accessibilityElement(children:.ignore)
+                .contentShape(Rectangle())
+                .onTapGesture { expanded = true }
+                .accessibilityElement(children:.contain)
+                Button { expanded = true } label: {
+                    Image(systemName:"chevron.up").font(.caption.weight(.semibold))
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .accessibilityLabel(L("三维渲染统计"))
-                .accessibilityValue("\(data.fps) FPS, \(L("轨迹三角面")) \(data.triangles), \(L("点云点数")) \(data.points)")
+                .accessibilityValue(sampleProvenance+(showFPS ? "\(data.fps) FPS, " : "")+"\(L("轨迹三角面")) \(data.triangles), \(L("点云点数")) \(data.points)")
+                .accessibilityIdentifier("orbit.statistics")
             }
-            .padding(.horizontal,20).padding(.bottom,vertical == .compact ? 7 : 10)
-            .contentShape(Rectangle())
+            .padding(.horizontal,12).padding(.bottom,vertical == .compact ? 4 : 6)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("orbit.statistics")
         .sheet(isPresented:$expanded) {
             NavigationStack {
-                TimelineView(.periodic(from:.now,by:0.5)) { _ in
-                    let data = meter.reading()
+                TimelineView(.periodic(from:.now,by:showFPS ? 0.5 : 1)) { _ in
+                    let data = meter.reading(includeFPS:showFPS)
                     List {
                         Section {
-                            detail("渲染帧率",symbol:"speedometer",value:"\(data.fps) FPS")
+                            if showFPS { detail("渲染帧率",symbol:"speedometer",value:"\(data.fps) FPS") }
                             detail("轨迹三角面",symbol:"triangle",value:data.triangles.formatted())
                             detail("点云点数",symbol:"circle.grid.3x3",value:data.points.formatted())
                         } footer: {
-                            Text("按需渲染。帧率显示最近一秒实际渲染的帧数。")
+                            Text("点数是当前视图实际载入的点，三角面数仅统计轨迹网格。")
+                            if showFPS { Text("按需渲染。帧率显示最近一秒实际渲染的帧数。") }
                         }
                         .listRowBackground(Color.rayCard)
                     }
@@ -126,12 +152,16 @@ private struct OrbitReadings: View {
         }
     }
 
+    private enum Stat: String {
+        case fps, triangles, points
+        var title:String { switch self { case .fps: "FPS"; case .triangles: L("轨迹三角面"); case .points: L("点云点数") } }
+        var symbol:String { switch self { case .fps: "speedometer"; case .triangles: "triangle"; case .points: "circle.grid.3x3" } }
+    }
     private func row(_ data: OrbitMeter.Reading, labels: Bool, compact: Bool = false) -> some View {
         HStack(spacing:compact ? 8 : 14) {
-            metric(symbol:"speedometer",title:"FPS",value:String(data.fps))
-            metric(symbol:"triangle",title:labels ? L("轨迹三角面") : "",value:number(data.triangles,compact))
-            metric(symbol:"circle.grid.3x3",title:labels ? L("点云点数") : "",value:number(data.points,compact))
-            Image(systemName:"chevron.up").font(.caption2.weight(.semibold)).foregroundStyle(Color.rayMuted)
+            if showFPS { metric(.fps,labels:true,value:String(data.fps)) }
+            metric(.triangles,labels:labels,value:number(data.triangles,compact))
+            metric(.points,labels:labels,value:number(data.points,compact))
         }
     }
 
@@ -139,11 +169,12 @@ private struct OrbitReadings: View {
         compact ? value.formatted(.number.notation(.compactName)) : value.formatted()
     }
 
-    private func metric(symbol: String, title: String, value: String) -> some View {
+    private func metric(_ stat:Stat, labels:Bool, value:String) -> some View {
         HStack(spacing:4) {
-            Image(systemName:symbol).foregroundStyle(Color.rayAccent)
-            Text(verbatim:value).foregroundStyle(.white)
-            if !title.isEmpty { Text(verbatim:title).foregroundStyle(Color.rayMuted) }
+            Image(systemName:stat.symbol).foregroundStyle(Color.rayAccent).accessibilityHidden(true)
+            Text(verbatim:value).foregroundStyle(.white).accessibilityLabel(stat.title)
+                .accessibilityValue(value).accessibilityIdentifier("orbit.count."+stat.rawValue)
+            if labels { Text(verbatim:stat.title).foregroundStyle(Color.rayMuted).accessibilityHidden(true) }
         }
     }
 

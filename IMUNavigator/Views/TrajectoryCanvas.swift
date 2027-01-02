@@ -23,7 +23,7 @@ private nonisolated struct PlotInput: Sendable {
     let previous: [SIMD3<Double>]
 
     func prepare() -> PlotFrame {
-        let route = points.map { PlotGeometry.Sample(SIMD3($0.x,$0.y,$0.z),gap:($0.gapSeconds ?? 0)>0) }
+        let route = points.map { PlotGeometry.Sample(SIMD3($0.x,$0.y,$0.z),gap:$0.startsNewSegment) }
         let geometry = PlotGeometry(route:route,past:previous,size:key.size,angle:key.angle,
                                     manualScale:key.scale,low:key.low,high:key.high)
         return PlotFrame(geometry:geometry,points:key.selectable ? points : [])

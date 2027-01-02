@@ -1,12 +1,22 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.2.5
+# IMUNavigator · Raysec 4.2.6 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.2.6（426）· 三维视图与回溯候选
+
+三维页始终显示当前视图实际载入的点数、轨迹网格三角面数。点数随缩放、视角和细节级别而变，并非原始扫描总数。航向与距起点在独立信息行，跟随、取景按钮留在场景内。「显示三维帧率」只控制 FPS 采样。新增原生 UI 用例从视图切换器进入，检查中英文实际数字、航向与按钮的可见边界、横屏与辅助功能字号。以下旧版本的测试结果不代表 426 通过原生编译或真机验收。
+
+同一行程退后台时封存有界的点云显示摘要，回到前台、还无新帧时即可重绘，不把摘要当实时传感器输入或混合未经配准的相机段。历史视图只从本次行程已有且可证实坐标的本地地图读取稀疏特征；旧档只有轨迹时不虚构点云，也不额外持久化原始扫描数据。
+
+历史自动回溯在已存且可核实的同档地图覆盖范围内尝试定位到途中原记录，并可沿无断档轨迹返回所选原始记录点。多个地图需要留在原地依次比较并复核；低置信、并行或重复路段、坐标断层、偏离当前路段、帧过期均不会强行给方向。公开构建不是无地图纯惯导绝对定位，不能承诺识别任意房间。[426 显示/恢复验收矩阵](docs/Orbit-426-verification.zh-CN.md) · [回溯边界及真机协议](docs/HistoryReturn-426-checklist.md)。
+
+The 3D track always shows actual installed point and route mesh triangle counts. Switching off FPS no longer removes geometry counts. Camera controls and heading use independent layout space.
 
 ## 4.2.5（425）· 系统行程画中画与场景显示
 

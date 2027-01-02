@@ -19,7 +19,7 @@
         };
         120000000000000000000002 = {
             isa = PBXGroup;
-            children = (120000000000000000000005, 120000000000000000000003);
+            children = (120000000000000000000005, 120000000000000000000010, 120000000000000000000003);
             sourceTree = "<group>";
         };
         120000000000000000000003 = {
@@ -44,6 +44,16 @@
             lastKnownFileType = sourcecode.swift;
             path = SliderUITests.swift;
             sourceTree = "<group>";
+        };
+        120000000000000000000010 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = CloudResumeUITests.swift;
+            sourceTree = "<group>";
+        };
+        120000000000000000000011 = {
+            isa = PBXBuildFile;
+            fileRef = 120000000000000000000010;
         };
         120000000000000000000006 = {
             isa = PBXFileReference;
@@ -70,7 +80,7 @@
         12000000000000000000000A = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (120000000000000000000007);
+            files = (120000000000000000000007,120000000000000000000011);
             runOnlyForDeploymentPostprocessing = 0;
         };
         12000000000000000000000B = {

@@ -1,5 +1,6 @@
 import ARKit
 import Combine
+import CoreVideo
 import Foundation
 import os
 import simd
@@ -117,6 +118,42 @@ final class Relocalization: ObservableObject {
 
     nonisolated static func removeEndpoint(_ id: UUID) { EndpointFiles.remove(id) }
 
+    /// Display only: read one explicitly retained local map for this archive;
+    /// do not load it into an ARSession, merge different maps, or create new files.
+    nonisolated static func savedScenePreview(_ id: UUID, rebase: RouteRebase?) -> CloudSnapshot? {
+        let urls = [EndpointFiles.url(id)] + waypointSlots(id).map { JourneyBookmarks.url(id,in:waypointDirectory,slot:$0) }
+        // A large or unreadable checkpoint may still be usable for relocalization.
+        // Don't force it into memory merely to preview a personal route.
+        let bytes = 16 * 1024 * 1024
+        for url in urls {
+            if Task.isCancelled { return nil }
+            let preview: CloudSnapshot? = autoreleasepool {
+                guard let info = try? url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
+                      info.isRegularFile == true, info.isSymbolicLink != true, (1...bytes).contains(info.fileSize ?? 0),
+                      let file = try? FileHandle(forReadingFrom:url) else { return nil }
+                defer { try? file.close() }
+                guard let raw = try? file.read(upToCount:bytes+1), raw.count <= bytes,
+                      let record = try? PropertyListDecoder().decode(Checkpoint.self,from:raw),
+                      record.epoch == id, record.valid(endpoint:true), !record.name.isEmpty, let yaw = record.frameYaw,
+                      !Task.isCancelled,
+                      let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass:ARWorldMap.self,from:record.map)
+                else { return nil }
+                let anchors = map.anchors.filter { $0.name == record.name }
+                guard anchors.count == 1, let p = anchors.first?.transform.columns.3, !Task.isCancelled else { return nil }
+                // An old archive without a route ordinal cannot prove which side
+                // of a later coordinate rebase its saved map belongs to.
+                guard rebase == nil || record.routeSampleID != nil else { return nil }
+                let transform: ((Vector) -> Vector)?
+                if let rebase, let order = record.routeSampleID, order <= rebase.lastID { transform = rebase.apply }
+                else { transform = nil }
+                return SavedScenePreview.snapshot(points:map.rawFeaturePoints.points,anchor:SIMD3(p.x,p.y,p.z),
+                            origin:record.origin,yaw:yaw,revision:.random(in:1 ... .max),rebase:transform)
+            }
+            if let preview { return preview }
+        }
+        return nil
+    }
+
     @Published var message = "环视周围环境，建立定位点"
     @Published private(set) var available = FileManager.default.fileExists(atPath:Checkpoint.url.path)
     @Published private(set) var endpointAvailable = FileManager.default.fileExists(atPath:Checkpoint.endpointURL.path)
@@ -126,7 +163,24 @@ final class Relocalization: ObservableObject {
     private(set) var waypointSlot = 0
     private(set) var pointGoal = false
     var desiredGoal:PersonalRouteGoal?
-    private(set) var selectedReturnPath:[Vector]?
+    private(set) var selectedPlacement:PersonalRouteGoal.Placement?
+    private var localSupport:HistorySceneSupport?
+    private(set) var historyPlacementRejected=false
+    private var sawRelocalizing=false,checkingPlacement=false
+    private var checkedPoint:Vector?
+    func selectHistoryMap(_ map:TripAutomaticReturn.Map) {
+        guard historyID != nil else { return }
+        cancel();saved=nil
+        switch map {
+        case .endpoint: usingWaypoint=false;waypointSlot=0
+        case .waypoint(let i): usingWaypoint=true;waypointSlot=i
+        }
+    }
+    func observeRestoreState(_ frame:ARFrame) {
+        if searching,!busy,frame.timestamp>=runTime,case .limited(.relocalizing)=frame.camera.trackingState {
+            sawRelocalizing=true;gate=RouteLock();checkedPoint=nil;selectedPlacement=nil
+        }
+    }
     var selectedAvailable: Bool {
         if let historyID { return usingWaypoint ? Self.hasWaypoint(historyID,slot:waypointSlot) : Self.hasEndpoint(historyID) }
         return endpoint ? endpointAvailable : available
@@ -163,7 +217,6 @@ final class Relocalization: ObservableObject {
     func beginTrip(endpoint: Bool, historyID: UUID? = nil, waypoint: Bool = false, slot:Int = 0) {
         resetTrip()
         desiredGoal=nil
-        selectedReturnPath=nil
         self.waypointSlot = slot
         self.historyID = historyID
         self.usingWaypoint = historyID != nil && waypoint
@@ -195,6 +248,8 @@ final class Relocalization: ObservableObject {
         request = UUID()
         runTime = .infinity
         deadline = 0
+        checkedPoint=nil;selectedPlacement=nil;localSupport=nil
+        checkingPlacement=false;sawRelocalizing=false;historyPlacementRejected=false
         searching = false
         busy = false
         resetScan()
@@ -432,7 +487,6 @@ final class Relocalization: ObservableObject {
         cancel()
         let slot = endpoint
         let archive = historyID
-        selectedReturnPath=nil
         let desired=desiredGoal
         let waypoint = usingWaypoint, selectedSlot = waypointSlot
         let url = archive.map { waypoint ? JourneyBookmarks.url($0,in:Self.waypointDirectory,slot:selectedSlot) : EndpointFiles.url($0) } ?? (slot ? Checkpoint.endpointURL : Checkpoint.url)
@@ -443,22 +497,19 @@ final class Relocalization: ObservableObject {
         let id = request
         queue.async {
             do {
-                let record = try PropertyListDecoder().decode(Checkpoint.self,from:Data(contentsOf:url))
+                let limit=waypoint ? JourneyBookmarks.byteLimit : EndpointFiles.limit
+                let info=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+                guard info.isRegularFile==true,info.isSymbolicLink != true,(1...limit).contains(info.fileSize ?? 0) else { throw CocoaError(.fileReadCorruptFile) }
+                let file=try FileHandle(forReadingFrom:url)
+                defer { try? file.close() }
+                guard let data=try file.read(upToCount:limit+1),data.count<=limit else { throw CocoaError(.fileReadCorruptFile) }
+                let record=try PropertyListDecoder().decode(Checkpoint.self,from:data)
                 guard archive == nil || archive == record.epoch, record.valid(endpoint:slot),!record.name.isEmpty,
                       let map = try NSKeyedUnarchiver.unarchivedObject(ofClass:ARWorldMap.self,from:record.map),
                       map.anchors.filter({ $0.name == record.name }).count == 1
                 else { throw CocoaError(.fileReadCorruptFile) }
-                let selection = desired?.candidatePath(epoch:record.epoch,recordedID:record.routeSampleID,
-                                                       endpoint:!waypoint,origin:record.origin)
-                if desired != nil && selection == nil {
-                    DispatchQueue.main.async {
-                        guard self.request == id,self.busy,self.searching else { return }
-                        self.busy=false;self.searching=false;self.saved=nil
-                        self.message="记录与地图不连续，当前位置和方向不可用"
-                        completion(false)
-                    }
-                    return
-                }
+                guard archive == nil || (desired != nil && record.frameYaw != nil) else { throw CocoaError(.fileReadCorruptFile) }
+                let support=archive==nil ? nil : HistorySceneSupport(map.rawFeaturePoints.points,identifiers:map.rawFeaturePoints.identifiers)
                 DispatchQueue.main.async {
                     guard self.request == id, self.busy, self.searching,
                           self.endpoint == slot, self.historyID == archive, self.usingWaypoint == waypoint, self.waypointSlot == selectedSlot else { return }
@@ -471,7 +522,7 @@ final class Relocalization: ObservableObject {
                         return
                     }
                     self.saved = record
-                    self.selectedReturnPath = selection
+                    self.localSupport=support
                     let config = SceneDepth.configuration(legacyHeading:record.gravityOnly != true)
                     config.initialWorldMap = map
                     self.busy = false
@@ -499,6 +550,15 @@ final class Relocalization: ObservableObject {
 
     func expired(_ time: Double) -> Bool { searching && time > deadline }
 
+    private func liveImageHasTexture(_ image:CVPixelBuffer)->Bool {
+        let type=CVPixelBufferGetPixelFormatType(image)
+        guard type==kCVPixelFormatType_420YpCbCr8BiPlanarFullRange || type==kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+              CVPixelBufferGetPlaneCount(image)>=1,CVPixelBufferLockBaseAddress(image,.readOnly)==kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(image,.readOnly) }
+        let w=CVPixelBufferGetWidthOfPlane(image,0),h=CVPixelBufferGetHeightOfPlane(image,0),stride=CVPixelBufferGetBytesPerRowOfPlane(image,0)
+        guard stride>=w,let base=CVPixelBufferGetBaseAddressOfPlane(image,0) else { return false }
+        return HistorySceneSupport.textured(width:w,height:h) { x,y in base.load(fromByteOffset:y*stride+x,as:UInt8.self) }
+    }
     func match(_ frame: ARFrame, position: Vector, rotationSpeed: Double) -> (Checkpoint,Vector)? {
         guard searching, !busy, frame.timestamp >= runTime, frame.timestamp <= deadline,
               let saved, case .normal = frame.camera.trackingState,
@@ -506,7 +566,14 @@ final class Relocalization: ObservableObject {
               let anchor = frame.anchors.first(where:{ $0.name == saved.name }) else { gate = RouteLock(); return nil }
         let p = anchor.transform.columns.3
         let point = Vector(Double(p.x),-Double(p.z),Double(p.y))
-        let checkEndpoint = endpoint && !returning
+        if historyID != nil {
+            let c=frame.camera.transform.columns
+            func xyz(_ p:SIMD4<Float>)->SIMD3<Float> { SIMD3(p.x,p.y,p.z) }
+            guard sawRelocalizing,let cloud=frame.rawFeaturePoints,
+                  localSupport?.supports(cloud.points,identifiers:cloud.identifiers,eye:xyz(c.3),right:xyz(c.0),up:xyz(c.1),forward:-xyz(c.2))==true,
+                  liveImageHasTexture(frame.capturedImage) else { gate=RouteLock();return nil }
+        }
+        let checkEndpoint=historyID==nil && endpoint && !returning
         if checkEndpoint && !RouteLock.nearEndpoint(camera:position,anchor:point) {
             gate = RouteLock()
             let hint = usingWaypoint ? "请靠近已保存的沿途定位点" : "请靠近原终点"
@@ -522,10 +589,43 @@ final class Relocalization: ObservableObject {
                                          age:ProcessInfo.processInfo.systemUptime-frame.timestamp,
                                          rotationSpeed:rotationSpeed,features:frame.rawFeaturePoints?.points.count ?? 0)
         else { return nil }
-        searching = false
-        resetScan()
-        message = "已恢复原定位点坐标"
-        return (saved,saved.origin + FrameContinuity.rotate(aligned-saved.origin,by:saved.frameYaw ?? 0))
+        let current=saved.origin+FrameContinuity.rotate(aligned-saved.origin,by:saved.frameYaw ?? 0)
+        if historyID != nil {
+            guard let goal=desiredGoal else { return nil }
+            if let checkedPoint,length(current-checkedPoint)<=0.35,selectedPlacement==nil,!checkingPlacement {
+                historyPlacementRejected=true;return nil
+            }
+            if selectedPlacement?.stillNearest(at:current) != true {
+                guard !checkingPlacement else { return nil }
+                selectedPlacement=nil;checkedPoint=nil;checkingPlacement=true
+                let id=request,endpointMap = !usingWaypoint,archive=saved.epoch,record=saved.routeSampleID,origin=saved.origin,prefix=saved.path
+                queue.async {
+                    let placement=goal.placement(epoch:archive,recordedID:record,endpoint:endpointMap,origin:origin,point:current,checkpointPath:prefix)
+                    DispatchQueue.main.async {
+                        guard self.request==id,self.searching else { return }
+                        self.checkedPoint=current;self.selectedPlacement=placement;self.checkingPlacement=false
+                        self.gate=RouteLock() // A fresh stable observation is required after archive I/O.
+                    }
+                }
+                return nil
+            }
+        }
+        searching=false;resetScan()
+        return (saved,current)
+    }
+
+    func maintainsHistoryWorld(_ frame:ARFrame,position:Vector)->Bool {
+        guard let saved,let yaw=saved.frameYaw,historyID==saved.epoch,
+              frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending,
+              (frame.rawFeaturePoints?.points.count ?? 0)>=20,
+              let anchor=frame.anchors.first(where:{ $0.name==saved.name })?.transform.columns.3 else { return false }
+        let d=frame.camera.transform.columns.3-anchor
+        let observed=saved.origin+FrameContinuity.rotate(Vector(Double(d.x),-Double(d.z),Double(d.y)),by:yaw)
+        return length(position-observed)<=1.25 && onActiveHistoryLeg(observed) && onActiveHistoryLeg(position)
+    }
+    func onActiveHistoryLeg(_ point:Vector)->Bool {
+        guard let segment=route.activeSegment else { return false }
+        return TripAutomaticReturn.onLeg(point,from:segment.from,to:segment.to)
     }
 
     func backtrack(_ points: [Vector], selected: Bool = false) {

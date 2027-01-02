@@ -499,3 +499,57 @@ final class SliderUITests: XCTestCase {
     }
 
 }
+
+extension SliderUITests {
+    @MainActor func testOrbitGeometryWithoutFPS() { verifyOrbit(language:"zh",large:false,compact:false) }
+    @MainActor func testOrbitHeaderLargerText() { verifyOrbit(language:"en",large:true,compact:false) }
+    @MainActor func testOrbitCompactHeightAndAccessibilityText() { verifyOrbit(language:"en",large:true,compact:true) }
+
+    @MainActor private func verifyOrbit(language:String, large:Bool, compact:Bool) {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared, old = device.orientation
+        if compact { device.orientation = .landscapeLeft }
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        let zh = language == "zh"
+        app.launchArguments = ["--preview-route","--preview-return","--preview-orbit-cloud","-sceneHUD","NO",
+                               "-AppleLanguages",zh ? "(zh-Hans)" : "(en)","-AppleLocale",zh ? "zh_CN" : "en_US"]
+        if large {
+            app.launchArguments += ["--audit-orbit-text","-UIPreferredContentSizeCategoryName",
+                compact ? "UICTContentSizeCategoryAccessibilityM" : "UICTContentSizeCategoryXXXL"]
+        }
+        app.launch()
+        defer { app.terminate(); if compact { device.orientation = old == .unknown ? .portrait : old } }
+        let track = app.segmentedControls.buttons[zh ? "三维轨迹" : "3D Track"]
+        XCTAssertTrue(track.waitForExistence(timeout:15),app.debugDescription)
+        track.tap() // normal in-app control; the fixture supplies observations only.
+        let bar = app.buttons["orbit.statistics"]
+        XCTAssertTrue(bar.waitForExistence(timeout:15),app.debugDescription)
+        let sample = bar.value as? String ?? ""
+        if large { XCTAssertTrue(sample.contains("large=true;"),sample) }
+        if compact { XCTAssertTrue(sample.contains("ax=true;compact=true;"),sample) }
+        let h=app.descendants(matching:.any)["orbit.heading"].firstMatch
+        let d=app.descendants(matching:.any)["orbit.distance"].firstMatch
+        let viewport=app.frame
+        for el in [h,d] { XCTAssertTrue(el.exists && !el.frame.isEmpty && viewport.contains(el.frame),el.debugDescription) }
+        XCTAssertFalse(h.frame.intersects(d.frame))
+        for id in ["orbit.follow","orbit.fit"] {
+            let b=app.buttons[id]; XCTAssertTrue(b.isHittable,b.debugDescription)
+            XCTAssertFalse(h.frame.intersects(b.frame)); XCTAssertFalse(d.frame.intersects(b.frame))
+        }
+        let t=app.staticTexts["orbit.count.triangles"],p=app.staticTexts["orbit.count.points"]
+        let positive=NSPredicate(format:"value MATCHES %@",".*[1-9].*")
+        for el in [t,p] {
+            XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:positive,object:el)],timeout:12),.completed,el.debugDescription)
+            XCTAssertTrue(el.isHittable && !el.frame.isEmpty && viewport.contains(el.frame),el.debugDescription)
+            XCTAssertFalse(el.frame.intersects(bar.frame))
+        }
+        XCTAssertFalse(t.frame.intersects(p.frame)); XCTAssertFalse(app.staticTexts["orbit.count.fps"].exists)
+        XCTAssertTrue(bar.isHittable && viewport.contains(bar.frame))
+        let evidence=XCTAttachment(screenshot:app.screenshot())
+        evidence.name="Orbit heading, independent geometry, and controls - "+language+(compact ? " landscape AX" : "")
+        evidence.lifetime = .keepAlways; add(evidence)
+        bar.tap()
+        XCTAssertTrue(app.staticTexts[zh ? "轨迹三角面" : "Route Triangles"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts[zh ? "点云点数" : "Cloud Points"].exists)
+    }
+}

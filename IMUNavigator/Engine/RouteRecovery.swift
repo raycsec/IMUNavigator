@@ -10,6 +10,10 @@ struct RouteRecovery {
     private(set) var target: Vector?
     // Independent from the next turn/look-ahead waypoint.
     var destination: Vector? { path.first }
+    var activeSegment:(from:Vector,to:Vector)? {
+        guard let next=path.last else { return nil }
+        return (passed ?? next,next)
+    }
 
     static func manualPath(_ original: [Vector], facing degrees: Double) -> [Vector]? {
         guard original.count>=2, let end = original.last,

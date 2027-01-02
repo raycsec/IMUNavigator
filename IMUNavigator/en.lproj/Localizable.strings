@@ -641,4 +641,14 @@
 "未找到可信的当前匹配，自动回溯已暂停" = "No reliable current match. Automatic retrace paused.";
 "已匹配所选历史路线" = "Selected historical route matched";
 "正在等待原场景匹配" = "Waiting for the original scene match";
-"匹配位置：原始记录 #%lld" = "Matched checkpoint: original record #%lld";
+"上次可信匹配附近：原始记录 #%lld" = "Near record #%lld at the last verified match";
+"显示三维帧率" = "Show 3D Frame Rate";
+"点数是当前视图实际载入的点，三角面数仅统计轨迹网格。" = "Points count the samples loaded in this view. Triangles count only the route mesh.";
+"历史地图特征点 %lld" = "Saved Map Features: %lld";
+"仅轨迹：无可用历史点云" = "Route only: no saved cloud available";
+"请留在原地，正在复核刚才的匹配" = "Stay in place: verifying the matched scene";
+"请留在原地，正在扫描地图 %lld/%lld" = "Stay in place: scanning map %lld/%lld";
+"自动匹配会使用前台相机；请留在原地，缓慢环扫同一处固定场景。" = "Matching uses the foreground camera. Stay in place and slowly scan the same stationary surroundings.";
+"无法核验原始记录点，自动回溯不可用。" = "Original records cannot be checked. Automatic retracing is unavailable.";
+"优先扫描的沿途场景" = "Choose which saved scene to scan first";
+"独立定位点仅用于原保存点附近。要从途中自动匹配，请打开对应行程。" = "Standalone checkpoints are for the saved location only. Open the corresponding trip to match an interior position.";

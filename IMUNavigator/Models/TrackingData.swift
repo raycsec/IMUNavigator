@@ -61,6 +61,9 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
     
     var recoveredDistance: Double?
     var gapSeconds: Double?
+    // Coordinate seam, not a fabricated duration of missing sensor input.
+    var coordinateBreak:Bool? = nil
+    var startsNewSegment:Bool { coordinateBreak==true || (gapSeconds ?? 0)>0 || (recoveredDistance ?? 0)>0 }
     var resX: Double?
     var resY: Double?
     
