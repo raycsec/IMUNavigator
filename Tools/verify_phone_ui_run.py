@@ -31,6 +31,17 @@ def check_summary(summary: dict, expected: int) -> None:
                        "skippedTests": 0, "expectedFailures": 0}.items():
         if type(summary.get(key)) is not int or summary[key] != value:
             raise ValueError(f"native gate: {key}={summary.get(key)!r}, expected {value}")
+    devices = summary.get("devicesAndConfigurations")
+    if not isinstance(devices, list) or len(devices) != 1:
+        raise ValueError("native gate requires one simulator configuration")
+    run = devices[0]
+    if not isinstance(run, dict) or not isinstance(run.get("device"), dict):
+        raise ValueError("native gate is missing destination metadata")
+    if (run["device"].get("platform") != "iOS Simulator"
+            or not run["device"].get("osVersion")
+            or run.get("passedTests") != expected
+            or any(run.get(k) != 0 for k in ("failedTests", "skippedTests", "expectedFailures"))):
+        raise ValueError("native gate did not observe the full suite on the iOS simulator")
     if summary.get("result") != "Passed" or summary.get("testFailures") != []:
         raise ValueError("native gate requires a passed result and no failure records")
 
