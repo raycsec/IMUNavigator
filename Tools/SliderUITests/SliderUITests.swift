@@ -16,7 +16,15 @@ final class SliderUITests: XCTestCase {
         let control=app.buttons["camera.focusControl"]
         XCTAssertTrue(app.buttons["navigation.readings"].waitForExistence(timeout:15),
                       "Seeded trip did not enter the navigation dashboard: "+app.debugDescription)
-        XCTAssertTrue(control.waitForExistence(timeout:15),app.debugDescription)
+        let camera=app.segmentedControls.buttons["Camera Fusion"]
+        XCTAssertTrue(camera.waitForExistence(timeout:5) && camera.isSelected,"Camera mode is not selected")
+        guard control.waitForExistence(timeout:15) else {
+            let shot=XCTAttachment(screenshot:app.screenshot());shot.name="Camera surface without focus control"
+            shot.lifetime = .keepAlways;add(shot)
+            XCTFail("Focus control missing from selected camera surface: "+app.debugDescription)
+            return
+        }
+        XCTAssertTrue(control.isHittable,"Focus control exists but does not accept input")
         let status=app.staticTexts["Cannot set a focus area right now"]
         let point=control.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).withOffset(CGVector(dx:8,dy:59))
         point.tap(); XCTAssertFalse(status.exists,"Ordinary preview touches must not request focus.")
@@ -24,6 +32,9 @@ final class SliderUITests: XCTestCase {
         XCTAssertEqual(control.label,"Restore Original Focus Area")
         point.tap(); XCTAssertTrue(status.waitForExistence(timeout:6))
         XCTAssertFalse(app.staticTexts["Autofocus requested here"].exists)
+        let proof=XCTAttachment(screenshot:app.screenshot())
+        proof.name="Visible camera focus control and unavailable-hardware notice"
+        proof.lifetime = .keepAlways;add(proof)
         control.tap(); XCTAssertEqual(control.label,"Choose Camera Focus Point"); XCTAssertFalse(status.exists)
     }
 

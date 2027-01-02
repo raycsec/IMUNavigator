@@ -67,3 +67,54 @@ nonisolated final class CameraPointFocus: @unchecked Sendable {
         }
     }
 }
+
+/// User-visible metering state. An accepted request is not a focus lock or a
+/// sharpness measurement. Older asynchronous callbacks must never resurrect an
+/// abandoned selection or paint a marker over a newer frame.
+nonisolated struct FocusSelectionState: Sendable {
+    enum Phase: Equatable, Sendable {
+        case idle, armed, pending(CGPoint), requested(CGPoint), unavailable, restoreFailed
+    }
+    private(set) var phase: Phase = .idle
+    private(set) var generation: UInt64 = 0
+    var armed: Bool {
+        switch phase {
+        case .idle,.restoreFailed: false
+        default: true
+        }
+    }
+    var marker: CGPoint? {
+        if case let .requested(point) = phase { point } else { nil }
+    }
+    var noticeKey: String? {
+        switch phase {
+        case .idle: nil
+        case .armed: "停车后轻点画面，选择对焦区域"
+        case .pending: "正在请求对焦区域"
+        case .requested: "已请求此处自动对焦"
+        case .unavailable: "当前无法设置对焦区域"
+        case .restoreFailed: "无法恢复原对焦区域"
+        }
+    }
+
+    mutating func arm() {
+        generation &+= 1;phase = .armed
+    }
+    @discardableResult mutating func clear()->UInt64 {
+        generation &+= 1;phase = .idle
+        return generation
+    }
+    mutating func restoreFailed(_ ticket:UInt64) {
+        if generation==ticket,phase == .idle { phase = .restoreFailed }
+    }
+    mutating func begin(_ point:CGPoint)->UInt64? {
+        guard armed,point.x.isFinite,point.y.isFinite else { return nil }
+        generation &+= 1;phase = .pending(point)
+        return generation
+    }
+    @discardableResult mutating func finish(_ ticket:UInt64,accepted:Bool)->Bool {
+        guard generation==ticket,case let .pending(point)=phase else { return false }
+        phase = accepted ? .requested(point) : .unavailable
+        return true
+    }
+}

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import SceneKit
 import MetalKit
 import ARKit
@@ -16,86 +17,107 @@ private func configureHUD(_ layer: CALayer, enabled: Bool) {
     layer.sublayers?.forEach { configureHUD($0,enabled:enabled) }
 }
 
-struct CameraFeed: UIViewRepresentable {
+// The Metal surface is a renderer, not an accessibility container. Keep the
+// real focus button and status in the SwiftUI scene, as siblings of the pixels.
+// All optical operations still travel through the renderer for this very view.
+@MainActor private final class CameraFocusControls: ObservableObject {
+    @Published private(set) var state = FocusSelectionState()
+    weak var renderer: CameraPixels.Renderer?
+
+    func toggle() {
+        if state.armed {
+            let ticket=state.clear()
+            renderer?.endFocus { [weak self] restored in
+                guard let self,!restored,self.state.generation==ticket else { return }
+                self.state.restoreFailed(ticket)
+            }
+        } else { state.arm() }
+    }
+
+    func select(_ point:CGPoint) {
+        guard let ticket=state.begin(point) else { return }
+        guard let renderer else { state.finish(ticket,accepted:false); return }
+        renderer.requestFocus(at:point) { [weak self] ok in
+            guard let self,self.state.finish(ticket,accepted:ok) else { return }
+            UIAccessibility.post(notification:.announcement,argument:L(self.state.noticeKey ?? "当前无法设置对焦区域"))
+        }
+    }
+
+    // Render size/orientation and lifecycle callbacks can run during a SwiftUI
+    // update. Drop obsolete UI work without publishing recursively in that pass.
+    func surfaceInvalidated(_ source:CameraPixels.Renderer) {
+        guard renderer === source,state.phase != .idle else { return }
+        let ticket=state.generation
+        Task { @MainActor [weak self,weak source] in
+            guard let self,let source,self.renderer === source,self.state.generation==ticket else { return }
+            self.state.clear()
+        }
+    }
+}
+
+struct CameraFeed: View {
+    let session: ARSession
+    let engine: SensorFusionEngine
+    var revision: UInt64 = 0
+    @StateObject private var focus = CameraFocusControls()
+
+    var body: some View {
+        GeometryReader { viewport in
+            ZStack(alignment:.topLeading) {
+                CameraPixels(session:session,engine:engine,revision:revision,focus:focus)
+                    .accessibilityHidden(true)
+                // A plain tap does nothing until the user selects metering.
+                // Space is the exact Metal viewport, including its real crop.
+                if focus.state.armed {
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(SpatialTapGesture().onEnded { tap in focus.select(tap.location) })
+                        .accessibilityHidden(true)
+                }
+                if let point=focus.state.marker {
+                    Image(systemName:"viewfinder").font(.title).foregroundStyle(.yellow)
+                        .position(point).allowsHitTesting(false).accessibilityHidden(true)
+                }
+                HStack(alignment:.top,spacing:5) {
+                    Button { focus.toggle() } label: {
+                        Image(systemName:"viewfinder").frame(width:44,height:44)
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.7),in:Capsule())
+                    .contentShape(Capsule())
+                    .accessibilityLabel(L(focus.state.armed ? "恢复原对焦区域" : "选择相机对焦点"))
+                    .accessibilityHint(L("停车后，可轻点实时画面请求此处自动对焦。"))
+                    .accessibilityAddTraits(focus.state.armed ? .isSelected : [])
+                    .accessibilityIdentifier("camera.focusControl")
+                    .accessibilityActions {
+                        if focus.state.armed {
+                            Button(L("请求画面中央对焦")) {
+                                focus.select(CGPoint(x:viewport.size.width/2,y:viewport.size.height/2))
+                            }
+                        }
+                    }
+                    if let key=focus.state.noticeKey {
+                        Text(verbatim:L(key)).font(.caption).foregroundStyle(.white)
+                            .padding(5).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:6))
+                            .fixedSize(horizontal:false,vertical:true).allowsHitTesting(false)
+                    }
+                }.padding(6)
+            }.frame(width:viewport.size.width,height:viewport.size.height)
+        }
+    }
+}
+
+private struct CameraPixels: UIViewRepresentable {
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     @Environment(\.scenePhase) var phase
     let session: ARSession
     let engine: SensorFusionEngine
-    var revision: UInt64 = 0
+    let revision: UInt64
+    let focus: CameraFocusControls
 
-    final class Surface: UIView, UIGestureRecognizerDelegate {
+    final class Surface: UIView {
         override class var layerClass: AnyClass { CAMetalLayer.self }
         weak var renderer: Renderer?
-        private let button=UIButton(type:.system)
-        private let marker=UIImageView(image:UIImage(systemName:"viewfinder"))
-        private let notice=UILabel()
-        private var armed=false
-
-        override init(frame:CGRect) {
-            super.init(frame:frame)
-            var config=UIButton.Configuration.tinted()
-            config.image=UIImage(systemName:"camera.metering.center.weighted") ?? UIImage(systemName:"viewfinder")
-            config.cornerStyle = .capsule
-            config.baseForegroundColor = .white
-            config.baseBackgroundColor = .black
-            button.configuration=config
-            button.accessibilityIdentifier="camera.focusControl"
-            button.addTarget(self,action:#selector(toggle),for:.touchUpInside)
-            let stack=UIStackView(arrangedSubviews:[button,notice])
-            stack.axis = .horizontal; stack.alignment = .center; stack.spacing=5
-            stack.translatesAutoresizingMaskIntoConstraints=false
-            addSubview(stack)
-            NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:leadingAnchor,constant:6),
-                stack.topAnchor.constraint(equalTo:topAnchor,constant:6),stack.trailingAnchor.constraint(lessThanOrEqualTo:trailingAnchor,constant:-6),
-                button.widthAnchor.constraint(equalToConstant:44),button.heightAnchor.constraint(equalToConstant:44)])
-            notice.font = .preferredFont(forTextStyle:.caption1); notice.adjustsFontForContentSizeCategory=true
-            notice.textColor = .white; notice.backgroundColor = UIColor.black.withAlphaComponent(0.7); notice.numberOfLines=2
-            marker.tintColor = .systemYellow; marker.contentMode = .scaleAspectFit
-            marker.bounds.size=CGSize(width:34,height:34); marker.isUserInteractionEnabled=false
-            marker.isAccessibilityElement=false; addSubview(marker)
-            let tap=UITapGestureRecognizer(target:self,action:#selector(pick(_:))); tap.delegate=self; addGestureRecognizer(tap)
-            clearFocus()
-        }
-        required init?(coder:NSCoder) { nil }
-        fileprivate func clearFocus() {
-            armed=false; marker.isHidden=true; notice.isHidden=true
-            button.accessibilityLabel=L("选择相机对焦点"); button.accessibilityHint=L("停车后，可轻点实时画面请求此处自动对焦。")
-            button.accessibilityTraits.remove(.selected); button.accessibilityCustomActions=nil
-        }
-        @objc private func toggle() {
-            if armed {
-                clearFocus()
-                renderer?.endFocus { [weak self] ok in
-                    guard !ok,let self,!self.armed else { return }
-                    self.setNotice("无法恢复原对焦区域")
-                }
-                return
-            }
-            armed=true; button.accessibilityTraits.insert(.selected)
-            button.accessibilityLabel=L("恢复原对焦区域")
-            button.accessibilityCustomActions=[UIAccessibilityCustomAction(name:L("请求画面中央对焦"),target:self,selector:#selector(centerFocus))]
-            setNotice("停车后轻点画面，选择对焦区域")
-        }
-        private func setNotice(_ key:String) { notice.text=L(key); notice.isHidden=false }
-        @objc private func pick(_ gesture:UITapGestureRecognizer) {
-            select(gesture.location(in:self))
-        }
-        @objc private func centerFocus()->Bool { select(CGPoint(x:bounds.midX,y:bounds.midY)); return armed }
-        private func select(_ p:CGPoint) {
-            guard armed else { return }
-            marker.isHidden=true
-            setNotice("正在请求对焦区域")
-            guard let renderer else { setNotice("当前无法设置对焦区域"); return }
-            renderer.requestFocus(at:p) { [weak self] ok in
-                guard let self,self.armed else { return }
-                self.marker.center=p; self.marker.isHidden = !ok
-                self.setNotice(ok ? "已请求此处自动对焦" : "当前无法设置对焦区域")
-                UIAccessibility.post(notification:.announcement,argument:self.notice.text)
-            }
-        }
-        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
-            armed && touch.view === self
-        }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             renderer?.refresh()
@@ -112,6 +134,8 @@ struct CameraFeed: UIViewRepresentable {
         let view = Surface(frame:.zero)
         view.backgroundColor = .black
         view.renderer = context.coordinator
+        context.coordinator.controls = focus
+        focus.renderer = context.coordinator
         context.coordinator.start(view)
         return view
     }
@@ -146,6 +170,7 @@ struct CameraFeed: UIViewRepresentable {
     }
 
     final class Renderer: NSObject {
+        weak var controls: CameraFocusControls?
         let trail = WorldTrail()
         private let session: ARSession
         private weak var view: Surface?
@@ -207,7 +232,7 @@ struct CameraFeed: UIViewRepresentable {
 
         private func invalidate() {
             worker?.cancel()
-            displayed=nil; pointFocus.reset(); view?.clearFocus()
+            displayed=nil; pointFocus.reset(); controls?.surfaceInvalidated(self)
             trail.display(nil)
             lastStamp = -.infinity
         }

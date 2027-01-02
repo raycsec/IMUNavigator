@@ -49,6 +49,14 @@ private struct NavigationWorkspace: View, Equatable {
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.scenePhase) private var phase
     private var displayActive: Bool { visible && phase == .active && !showDetails && !calibrate && !showControls }
+    // An inactive foreground scene (for example a permission sheet or a
+    // foreground transition) must not replace all camera controls with a
+    // Spacer. Keep their layout alive; CameraPixels/DepthScene separately
+    // suspend rendering when inactive. Background/covered stages still tear down.
+    private var stagePresented: Bool {
+        displayActive || (visible && phase == .inactive && display == .camera &&
+            (camera || previewDepth) && !showDetails && !calibrate && !showControls)
+    }
     private var showMap: Bool { (canMap || recording) && gps }
     private var previewDepth: Bool {
         #if DEBUG && targetEnvironment(simulator)
@@ -72,7 +80,7 @@ private struct NavigationWorkspace: View, Equatable {
                                   controls:$showControls,details:$showDetails,start:begin)
                 } else if vertical == .compact {
                     HStack(spacing:16) {
-                        if displayActive { stage } else { Spacer() }
+                        if stagePresented { stage } else { Spacer() }
                         VStack(spacing:8) {
                             ScrollView {
                                 VStack(spacing:8) { header; readings; guidance }
@@ -84,7 +92,7 @@ private struct NavigationWorkspace: View, Equatable {
                     VStack(spacing:12) {
                         header
                         readings
-                        if displayActive { stage } else { Spacer() }
+                        if stagePresented { stage } else { Spacer() }
                         guidance
                         actions
                     }.padding(.horizontal,16).padding(.top,6).padding(.bottom,12)

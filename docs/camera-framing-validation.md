@@ -13,3 +13,14 @@ A Debug build on a real iOS device can additionally be launched with `--verify-c
 ## Metal row-order regression
 
 A Metal drawable stores visible rows from the top, while `CameraFraming.ciPixels` intentionally produces logical Core Image coordinates from the bottom. The renderer sets [`CIRenderDestination.isFlipped`](https://developer.apple.com/documentation/coreimage/cirenderdestination/isflipped) explicitly on the caller’s command buffer; no focus or depth coordinates are reversed. The Mac test now isolates the CVPixelBuffer source with four 1×1 reads, checks the destination alone using red/green logical CI bands, and compares raw Metal rows and focus picks at all four corners in six layouts. A missing Metal device, encoding error or wrong corner remains a failure.
+
+
+The focus selector and its native status are siblings of the Metal preview, not
+children of its drawable surface. Foreground interruptions pause the renderer
+without removing the camera controls; a covered screen or a background scene
+still tears down the stage. Focus requests continue to use only a fresh
+presented frame and the authorized AR capture device. The simulator UI gate
+checks that the camera segment is selected, that the control is hittable,
+that an ordinary tap does not send a request, and that an armed tap without
+hardware shows an unavailable notice (never a successful focus). An actual
+device is still required to validate optics and handling on a mounted phone.

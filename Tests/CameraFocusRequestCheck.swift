@@ -13,6 +13,22 @@ import Foundation
         func resumeContinuous() { events.append("mode") }
     }
     static func main() async {
+        var ui=FocusSelectionState()
+        let p=CGPoint(x:74,y:109),q=CGPoint(x:22,y:33)
+        precondition(ui.begin(p) == nil && ui.marker == nil)
+        ui.arm()
+        let old=ui.begin(p)!,new=ui.begin(q)!
+        precondition(!ui.finish(old,accepted:true) && ui.marker == nil)
+        precondition(ui.finish(new,accepted:false) && ui.phase == .unavailable && ui.marker == nil)
+        let uiRetry=ui.begin(q)!
+        precondition(ui.finish(uiRetry,accepted:true) && ui.marker==q)
+        let reset=ui.clear()
+        precondition(!ui.finish(uiRetry,accepted:true) && ui.phase == .idle && ui.marker == nil)
+        ui.arm(); ui.restoreFailed(reset)
+        precondition(ui.phase == .armed)
+        let secondReset=ui.clear(); ui.restoreFailed(secondReset)
+        precondition(ui.phase == .restoreFailed && !ui.armed && ui.marker == nil)
+        print("PASS camera focus presentation: opt-in tap, absent lens, marker only on accepted request, stale callback ignored")
         let d=Lens(),worker=CameraPointFocus(authorized:{d.authorized},device:{d.available ? d : nil},now:{d.stamp})
         let transform=CameraFraming(a:0,b:1,c:-1.5,d:0,tx:1.25,ty:0)!, original=d.point
         func target(_ x:Double)->CameraFocusTarget { CameraFocusTarget(tap:.init(x,80),viewport:.init(200,400),framing:transform,stamp:9,now:9.01)! }
