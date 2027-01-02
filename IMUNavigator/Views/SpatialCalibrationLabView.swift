@@ -42,7 +42,7 @@ private struct SpatialLabContent: View, Equatable {
                         }
                         Divider()
                         InspectorSlider(title:"附加偏航角",symbol:"rotate.right",value:$yaw,
-                                        range:-180...180,step:0.1,digits:1,unit:"°",identifier:"alignment.yaw",preview:{ draft.value = $0 })
+                                        range:-180...180,step:0.1,digits:1,unit:"°",identifier:"alignment.yaw",tracksFingerRelease:true,preview:{ draft.value = $0 })
                         Toggle(isOn:$mirrorX) { Label("镜像 X 轴",systemImage:"arrow.left.and.right") }
                         Toggle(isOn:$mirrorY) { Label("镜像 Y 轴",systemImage:"arrow.up.and.down") }
                     }

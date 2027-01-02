@@ -646,7 +646,7 @@ final class SliderUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         let lang = ["-AppleLanguages","(en)","-AppleLocale","en_US"]
-        app.launchArguments = lang
+        app.launchArguments = ["--audit-memory-touch"] + lang
         app.launch()
         defer { app.terminate() }
         let scan = app.sliders["settings.slamMemory"]
@@ -686,7 +686,27 @@ final class SliderUITests: XCTestCase {
             let targets: [Double] = [0.12,0.50,0.88]
             func separation(_ t: Double) -> Double { min(abs(10+110*t-x),abs(10+110*t-y)) }
             let target = try XCTUnwrap(targets.max { separation($0) < separation($1) })
-            control.adjust(toNormalizedSliderPosition:CGFloat(target))
+            // One physical drag, from the rendered thumb to the selected part of its
+            // travel. The debug label reports geometry/events only; it never sets a value.
+            let beforeGeometry = control.label
+            let g = beforeGeometry.split(separator:"|").map(String.init)
+            guard g.count == 7, g[0] == "thumb", let lo = Double(g[1]), let hi = Double(g[2]),
+                  let start = Double(g[3]), let thumbY = Double(g[4]),
+                  [lo,hi,start,thumbY].allSatisfy({ $0.isFinite }), abs(hi-lo) > 100 else {
+                XCTFail("Missing usable native thumb geometry for \(control.identifier): \(beforeGeometry)")
+                return old
+            }
+            let base = app.coordinate(withNormalizedOffset:.zero), frame = app.frame
+            func point(_ x: Double) -> XCUICoordinate {
+                base.withOffset(CGVector(dx:CGFloat(x)-frame.minX,dy:CGFloat(thumbY)-frame.minY))
+            }
+            let end = lo + target * (hi-lo)
+            point(start).press(forDuration:0.15,thenDragTo:point(end))
+            let afterGeometry = control.label
+            let receipt = XCTAttachment(string:"\(control.identifier) start=\(old) target=\(target) endX=\(end)\nbefore=\(beforeGeometry)\nafter=\(afterGeometry)\nvalue=\(String(describing:control.value))")
+            receipt.name = "Memory slider finger drag: "+control.identifier
+            receipt.lifetime = .keepAlways; add(receipt)
+            XCTAssertEqual(afterGeometry.split(separator:"|").last,"ended","Physical memory adjustment did not end normally")
             let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value != %@",old),object:control)
             XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:5),.completed,
                            "No change after user adjustment from "+old+": "+app.debugDescription)

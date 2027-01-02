@@ -52,12 +52,15 @@ private class InspectorTouchSlider: UISlider {
 /// Read-only UI-test telemetry: UIKit's real rendered thumb rectangles in screen points.
 /// No setting, thumb or test-expected value is changed by this observer.
 private final class InspectorAuditSlider: InspectorTouchSlider {
-    private let audit = ProcessInfo.processInfo.arguments.contains("--audit-yaw-touch")
+    private let auditYaw = ProcessInfo.processInfo.arguments.contains("--audit-yaw-touch")
+    private let auditMemory = ProcessInfo.processInfo.arguments.contains("--audit-memory-touch")
     var lastEvent = "idle"
     var pointerAudit = "no physical touch observed"
     override var accessibilityLabel:String? {
         get {
-            guard audit,window != nil,bounds.width>0 else { return super.accessibilityLabel }
+            let memory = accessibilityIdentifier == "settings.slamMemory" || accessibilityIdentifier == "settings.cloudMemory"
+            guard (auditYaw && accessibilityIdentifier == "alignment.yaw") || (auditMemory && memory),
+                  window != nil,bounds.width>0 else { return super.accessibilityLabel }
             let track=trackRect(forBounds:bounds)
             func center(_ v:Float)->CGPoint {
                 let rect=thumbRect(forBounds:bounds,trackRect:track,value:v)
@@ -189,7 +192,7 @@ struct TrackingInspectorSlider: UIViewRepresentable {
         }
         @objc func cancel(_ slider:UISlider) {
             // A scroll/resignation can interrupt a finger halfway across the track.
-            // Cancel is not touch-up. Restore the committed angle, not this draft.
+            // Cancel is not touch-up. Restore the committed value, not this draft.
             touching=false;activeTouch=nil;drag=nil;lastDraft=nil
             let v=owner.value
             lastCommitted=v; slider.setValue(Float(v),animated:false)

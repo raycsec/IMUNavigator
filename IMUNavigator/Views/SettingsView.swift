@@ -25,6 +25,7 @@ struct InspectorSlider: View {
     let digits: Int
     var unit = ""
     var identifier: String? = nil
+    var tracksFingerRelease = false
     var preview: ((Double?) -> Void)? = nil
     var editingChanged: (Bool) -> Void = { _ in }
     @State private var draft: Double?
@@ -42,9 +43,9 @@ struct InspectorSlider: View {
                 Text(text).font(.subheadline.monospacedDigit().weight(.medium)).foregroundStyle(Color.rayAccent)
                     .accessibilityIdentifier((identifier ?? title)+".readout")
             }
-            if identifier == "alignment.yaw" {
+            if tracksFingerRelease {
                 TrackingInspectorSlider(value:value,range:range,step:step,digits:digits,unit:unit,label:L(title),
-                    identifier:"alignment.yaw",began:{ editing=true;editingChanged(true) },changed:{ draft=$0 },
+                    identifier:identifier ?? title,began:{ editing=true;editingChanged(true) },changed:{ draft=$0 },
                     ended:{ final in
                         value=final;draft=nil;preview?(nil)
                         if editing { editing=false;editingChanged(false) }
@@ -63,14 +64,15 @@ struct InspectorSlider: View {
         .padding(.vertical,4)
         .onChange(of:draft) { _,newValue in
             preview?(newValue)
-            if newValue != nil && !editing { finish() }
+            // Only the native touch-up (or a non-touch adjustment) commits a tracked control.
+            if !tracksFingerRelease && newValue != nil && !editing { finish() }
         }
         .onChange(of:phase) { _,next in if next != .active { leave() } }
         .onDisappear { leave() }
     }
 
     private func leave() {
-        if identifier == "alignment.yaw" { discard() } else { finish() }
+        if tracksFingerRelease { discard() } else { finish() }
     }
     private func finish() {
         if let draft, draft != value { value = draft }
@@ -457,10 +459,10 @@ struct DisplaySettings: View {
             }.listRowBackground(Color.rayCard)
             Section("场景记忆") {
                 InspectorSlider(title:"SLAM 环扫",symbol:"viewfinder",value:$slam,range:10...120,
-                                step:1,digits:0,unit:" s",identifier:"settings.slamMemory")
+                                step:1,digits:0,unit:" s",identifier:"settings.slamMemory",tracksFingerRelease:true)
                     .onChange(of:slam) { _,value in engine.applyMemory(slam:value,cloud:cloud) }
                 InspectorSlider(title:"三维点云",symbol:"cube",value:$cloud,range:10...120,
-                                step:1,digits:0,unit:" s",identifier:"settings.cloudMemory")
+                                step:1,digits:0,unit:" s",identifier:"settings.cloudMemory",tracksFingerRelease:true)
                     .onChange(of:cloud) { _,value in engine.applyMemory(slam:slam,cloud:value) }
                 TimelineView(.periodic(from:.now,by:1)) { _ in
                     let snapshot=engine.sceneDisplaySnapshot
