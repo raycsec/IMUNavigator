@@ -1,12 +1,20 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.2.9 候选
+# IMUNavigator · Raysec 4.3.0 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.3.0（430）· 轨迹库删除
+
+在「历史」中左滑轨迹行只露出「导出」和「删除」，即使第一次滑到底也不会删除。点「删除」会在原行展开较长的「确认删除」按钮；点它才删除。已露出操作时，再做一次独立的完整左滑也可直接删除。取消、换行或离开页面会收起待确认状态，不会把之前的选择应用到另一条轨迹。
+
+单行删除不弹窗。详情中的永久删除、移除地图或定位点、清除日志等仍需单独确认的操作使用居中、无箭头的原生警告框，保留取消。系统分享与权限界面仍由 iOS 管理。
+
+候选验收在原 25 项基础上增加 3 项原生交互测试：点击行内确认与取消、切换目标后再次滑动，以及从详情页打开居中警告框并取消。检查总数、重启留存与幸存样本原字节，不只检查按钮是否出现。只有本提交完整编译、28 项全部通过且无跳过、两种未签名 IPA 校验通过后才生成预发布。此处是验收条件，不代表测试已在真机完成。
 
 ## 4.2.9（429）独立候选 · 行程画中画与真实图像、深度、位姿
 

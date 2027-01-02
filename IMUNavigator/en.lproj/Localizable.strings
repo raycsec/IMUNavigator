@@ -752,3 +752,6 @@
 "本帧无有效量程" = "No valid ranges in this frame";
 "暂无新同步帧，显示已保存的行程" = "No new paired frames; showing the saved trip";
 "同步图像与局部深度：无世界位姿" = "Image + local depth; no world pose";
+"确认删除" = "Confirm Delete";
+"轨迹文件已更改，请重新选择。" = "This trip file has changed. Select it again.";
+"显示操作" = "Show Actions";

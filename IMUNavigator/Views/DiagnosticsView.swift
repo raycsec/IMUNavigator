@@ -42,23 +42,24 @@ struct DiagnosticsView: View {
             Section {
                 Button(role:.destructive) { confirm = true } label: {
                     Label("清除诊断日志",systemImage:"trash")
-                }
+                }.accessibilityIdentifier("diagnostics.clear.open")
             }.listRowBackground(Color.rayCard)
         }
         .inspectorStyle().disabled(preparing || clearing)
         .navigationTitle("诊断日志").navigationBarTitleDisplayMode(.inline)
         .task(id:"\(days)-\(megabytes)") { await updateSummary() }
         .refreshable { await updateSummary() }
-        .confirmationDialog("清除全部日志？",isPresented:$confirm,titleVisibility:.visible) {
+        .alert("清除全部日志？",isPresented:$confirm) {
             Button("清除",role:.destructive) {
+                guard !preparing, !clearing else { return }
                 clearing = true
                 Task {
                     summary = await log.summary(clear:true)
                     message = ""
                     clearing = false
                 }
-            }
-            Button("取消",role:.cancel) {}
+            }.accessibilityIdentifier("diagnostics.clear.confirm")
+            Button("取消",role:.cancel) {}.accessibilityIdentifier("diagnostics.clear.cancel")
         } message: { Text("清除日志不影响轨迹。") }
         .sheet(item:$share) { item in LogShare(url:item.url) }
     }

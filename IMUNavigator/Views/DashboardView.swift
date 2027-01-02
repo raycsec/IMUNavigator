@@ -373,11 +373,19 @@ private struct RouteMenu: View {
             }
         } label: { Image(systemName:"ellipsis").frame(width:24,height:32) }
         .raySecondary().accessibilityLabel("定位点与回溯")
-        .confirmationDialog("删除回溯路线？",isPresented:$eraseRoute,titleVisibility:.visible) {
-            Button("删除",role:.destructive) { map.eraseEndpoint() }
+        .alert("删除回溯路线？",isPresented:$eraseRoute) {
+            Button("删除",role:.destructive) {
+                guard !recording, map.endpointAvailable, !map.busy, !map.searching else { return }
+                map.eraseEndpoint()
+            }
+            Button("取消",role:.cancel) {}
         }
-        .confirmationDialog("移除当前定位点？",isPresented:$confirmErase,titleVisibility:.visible) {
-            Button("仅移除当前定位点",role:.destructive) { map.erase() }
+        .alert("移除当前定位点？",isPresented:$confirmErase) {
+            Button("仅移除当前定位点",role:.destructive) {
+                guard map.available, !map.busy, !map.searching else { return }
+                map.erase()
+            }
+            Button("取消",role:.cancel) {}
         } message: {
             Text("历史行程中保留的沿途地图不会被删除。要彻底清理，请在相应的历史记录中移除沿途地图。")
         }

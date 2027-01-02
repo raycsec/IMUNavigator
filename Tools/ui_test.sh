@@ -36,7 +36,7 @@ if (root/"manifest.json").is_file():
     budget=32*1024*1024; selected=[]
     def priority(row):
         title=str(row.get("suggestedHumanReadableName","")).lower()
-        return 0 if "orbit heading" in title or "foreground restored" in title else 1
+        return 0 if any(tag in title for tag in ("orbit heading","foreground restored","history row","disarming first","centered system history")) else 1
     for row in sorted(walk(data),key=priority):
         name=Path(str(row["exportedFileName"])).name
         if Path(name).suffix.lower() not in {".png",".jpeg",".jpg",".txt"}: continue
@@ -48,9 +48,14 @@ if (root/"manifest.json").is_file():
     (out/"attachments.json").write_text(json.dumps(selected,indent=2))
 EXPORT
   fi
+  if [[ "${owns_history_fixtures:-0}" == 1 ]]; then
+    python3 -B Tools/history_delete_fixture.py cleanup "$documents"
+  fi
   exit "$status"
 }
 trap collect_ui_evidence EXIT
+python3 -B Tools/history_delete_fixture.py seed "$documents"
+owns_history_fixtures=1
 xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -scheme SliderUITests -sdk iphonesimulator -configuration Debug \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
@@ -80,10 +85,14 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testHistoryDestinationNoFixAndPerMapRemoval \
   -only-testing:SliderUITests/SliderUITests/testHistoryAlignment \
   -only-testing:SliderUITests/SliderUITests/testModeSwitchPreservesRetrace \
+  -only-testing:SliderUITests/SliderUITests/testHistoryInlineConfirmAndPersistence \
+  -only-testing:SliderUITests/SliderUITests/testHistorySecondSwipeAndRowIsolation \
+  -only-testing:SliderUITests/SliderUITests/testHistoryDetailCenteredConfirmationAndCancel \
   CODE_SIGN_IDENTITY=-
 # xcodebuild may exit cleanly for a partial selection. Never release such a run.
 xcrun xcresulttool get test-results summary --path "$results/Slider.xcresult" > "$results/strict-summary.json"
 python3 -B Tools/verify_phone_ui_run.py "$results/strict-summary.json"
+python3 -B Tools/history_delete_fixture.py verify "$documents"
 updates=$(cat "$counter")
 [[ "$updates" =~ ^[0-9]+$ && "$updates" -gt 0 ]]
 echo "PASS high-rate engine notifications during slider test ($updates updates)"

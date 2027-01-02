@@ -19,55 +19,6 @@ struct HistoryView: View {
     }
 }
 
-private nonisolated struct ArchiveFile: Identifiable, Sendable {
-    let id: URL
-    let date: Date
-    let size: Int
-    let name: String?
-    var format: String { id.pathExtension == "sqlite" ? "SQLite" : "JSON" }
-
-    static func legacyPartial(_ url:URL)->Bool {
-        guard url.pathExtension=="partial" else { return false }
-        let base=url.deletingPathExtension()
-        return base.pathExtension=="json" && title(base)==nil
-    }
-
-    static func title(_ url:URL) -> String? {
-        let stem = url.deletingPathExtension().lastPathComponent
-        let fields = stem.split(separator:"_")
-        guard fields.count == 3,fields[0] == "INS",Int(fields[1]) != nil,
-              UUID(uuidString:String(fields[2])) != nil else { return stem }
-        return nil
-    }
-
-    static func delete(_ url:URL) async throws {
-        try await Task.detached(priority:.utility) {
-            let id = SessionWriter.archiveID(at:url)
-            try FileManager.default.removeItem(at:url)
-            if let id, Relocalization.hasEndpoint(id) || Relocalization.hasWaypoint(id) {
-                let others = try ArchiveFile.read()
-                if !others.contains(where:{ SessionWriter.archiveID(at:$0.id)==id }) {
-                    Relocalization.removeEndpoint(id)
-                    try Relocalization.removeWaypoint(id)
-                }
-            }
-        }.value
-    }
-
-    static func read() throws -> [Self] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey,.fileSizeKey,.creationDateKey,.contentModificationDateKey]
-        let urls = try FileManager.default.contentsOfDirectory(at:.documentsDirectory,
-                                                              includingPropertiesForKeys:Array(keys),
-                                                              options:.skipsHiddenFiles)
-        return urls.compactMap { url -> Self? in
-            guard ["sqlite","json"].contains(url.pathExtension) || legacyPartial(url),
-                  let info = try? url.resourceValues(forKeys:keys),info.isRegularFile == true else { return nil }
-            return Self(id:url,date:info.creationDate ?? info.contentModificationDate ?? .distantPast,
-                        size:info.fileSize ?? 0,name:title(url))
-        }.sorted { $0.date > $1.date }
-    }
-}
-
 private struct ArchiveList: View, Equatable {
     let engine: SensorFusionEngine
     let recording: Bool
@@ -75,9 +26,17 @@ private struct ArchiveList: View, Equatable {
     let finishing: Set<URL>
     let onNavigate: (() -> Void)?
     @State private var files = [ArchiveFile]()
-    @State private var pendingDelete: ArchiveFile?
+    @State private var actions = ArchiveDeleteInteraction<URL>()
+    @State private var path = [URL]()
+    @State private var listWidth: CGFloat = 0
+    @State private var scrolling = false
+    @AccessibilityFocusState private var confirmationFocus: URL?
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var refresh = 0
     @State private var ready = false
+    @State private var loadGeneration: UInt64 = 0
     @State private var failure = ""
     @State private var query = ""
 
@@ -91,7 +50,7 @@ private struct ArchiveList: View, Equatable {
 
     var body: some View {
         let visible = files.filter { !reserved($0.id) }
-        NavigationStack {
+        NavigationStack(path:$path) {
             Group {
                 if !ready { ProgressView("正在加载…") }
                 else if visible.isEmpty { empty }
@@ -101,26 +60,20 @@ private struct ArchiveList: View, Equatable {
             .background(InspectorBackground()).tint(Color.rayAccent)
             .navigationTitle("轨迹库")
             .task(id:refresh) { await load() }
-            .onChange(of:recording) { _,_ in refresh += 1 }
-            .onChange(of:finishing) { _,_ in refresh += 1 }
+            .navigationDestination(for:URL.self) { url in
+                SessionDetailView(fileURL:url,onDeleted:{ refresh += 1 },onNavigate:onNavigate)
+            }
+            .onChange(of:recording) { _,_ in actions.reset(); refresh += 1 }
+            .onChange(of:finishing) { _,_ in actions.reset(); refresh += 1 }
+            .onChange(of:current) { _,_ in actions.reset() }
+            .onChange(of:query) { _,_ in actions.reset() }
+            .onChange(of:path) { _,_ in actions.reset() }
+            .onChange(of:scene) { _,phase in if phase != .active { actions.reset() } }
+            .onDisappear { actions.reset() }
             .alert("操作失败",isPresented:Binding(get:{ !failure.isEmpty },set:{ if !$0 { failure = "" } })) {
                 Button("知道了",role:.cancel) {}
             } message: { Text(failure) }
-            .confirmationDialog("永久删除这条轨迹？",isPresented:Binding(
-                get:{ pendingDelete != nil },set:{ if !$0 { pendingDelete = nil } }
-            ),titleVisibility:.visible,presenting:pendingDelete) { file in
-                Button("删除",role:.destructive) {
-                    guard !reserved(file.id) else { return }
-                    let url = file.id
-                    Task {
-                        do {
-                            try await ArchiveFile.delete(url)
-                            refresh += 1
-                        } catch { failure = error.localizedDescription }
-                    }
-                }
-                Button("取消",role:.cancel) {}
-            }
+
         }
     }
 
@@ -157,8 +110,16 @@ private struct ArchiveList: View, Equatable {
             Section {
                 HStack {
                     Label(visible.count == 1 ? L("1 条轨迹") : LF("%lld 条轨迹",Int64(visible.count)),systemImage:"map").foregroundStyle(Color.rayAccent)
+                        .accessibilityIdentifier("history.library.count")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .accessibilityValue(Text(verbatim:String(visible.count)))
+                        #endif
                     Spacer()
                     Text(ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)).monospacedDigit()
+                        .accessibilityIdentifier("history.library.bytes")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .accessibilityValue(Text(verbatim:String(bytes)))
+                        #endif
                 }.font(.headline)
                 if recording || !finishing.isEmpty {
                     Label(L(recording ? "正在记录" : "正在保存"),systemImage:"clock")
@@ -170,28 +131,118 @@ private struct ArchiveList: View, Equatable {
                 ContentUnavailableView.search(text:query)
             } else {
                 Section {
-                    ForEach(matching) { file in
-                        NavigationLink {
-                            SessionDetailView(fileURL:file.id,onDeleted:{ refresh += 1 },onNavigate:onNavigate)
-                        } label: {
-                            archiveRow(file)
-                        }
-                        #if DEBUG && targetEnvironment(simulator)
-                        .accessibilityIdentifier("history.archive."+file.id.lastPathComponent)
-                        #endif
-                        .swipeActions(allowsFullSwipe:false) {
-                            Button(role:.destructive) { pendingDelete = file } label: {
-                                Label("删除",systemImage:"trash")
-                            }
-                            ShareLink(item:file.id) { Label("导出",systemImage:"square.and.arrow.up") }.tint(Color.rayAccent)
-                        }
-                    }
+                    ForEach(matching) { file in interactiveRow(file) }
                 }.listRowBackground(Color.rayCard)
             }
         }
         .scrollContentBackground(.hidden)
+        .onGeometryChange(for:CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+        .onScrollPhaseChange { _,phase in
+            scrolling = phase == .interacting || phase == .decelerating || phase == .animating
+        }
+        .onScrollGeometryChange(for:CGFloat.self) { $0.contentOffset.y } action: { previous, next in
+            if scrolling, previous != next, actions.phase != .closed { actions.reset() }
+        }
         .searchable(text:$query,prompt:"搜索名称、日期或格式")
         .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private func interactiveRow(_ file:ArchiveFile) -> some View {
+        let id = file.id
+        let armed = actions.phase == .confirming(id)
+        HStack(spacing:8) {
+            if !armed {
+                Button {
+                    if actions.phase != .closed { actions.reset() }
+                    else { path.append(id) }
+                } label: {
+                    HStack {
+                        archiveRow(file)
+                        Spacer(minLength:0)
+                        if !actions.active(id) {
+                            Image(systemName:"chevron.forward").font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary).accessibilityHidden(true)
+                        }
+                    }
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("history.archive."+id.lastPathComponent)
+                .accessibilityAction(named:Text("显示操作")) { actions.reveal(id) }
+                .accessibilityAction(named:Text("删除")) { actions.arm(id) }
+                .onKeyPress(.delete) { actions.arm(id); return .handled }
+            }
+            if armed {
+                Button(role:.destructive) {
+                    if actions.confirm(id) != nil { deleteClaimed(file) }
+                } label: {
+                    Label("确认删除",systemImage:"trash").font(.body.weight(.semibold))
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }
+                .buttonStyle(.borderedProminent).tint(.red)
+                .accessibilityHint(Text(verbatim:(file.name ?? file.date.formatted(date:.numeric,time:.standard))+" · "+L("永久删除这条轨迹？")))
+                .accessibilityFocused($confirmationFocus,equals:id)
+                .onAppear { confirmationFocus = id }
+                .accessibilityIdentifier("history.row.confirmDelete")
+                Button("取消",role:.cancel) { actions.reset() }
+                    .buttonStyle(.bordered).frame(minHeight:44)
+                    .accessibilityIdentifier("history.row.cancelDelete")
+            } else if actions.phase == .revealed(id) {
+                ShareLink(item:id) {
+                    trayLabel("导出",symbol:"square.and.arrow.up",color:.rayAccent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("导出")).accessibilityIdentifier("history.row.export")
+                Button(role:.destructive) { if actions.phase == .revealed(id) { actions.arm(id) } } label: {
+                    trayLabel("删除",symbol:"trash",color:.red)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("删除")).accessibilityIdentifier("history.row.delete")
+            }
+        }
+        .frame(maxWidth:.infinity,minHeight:52)
+        .disabled(actions.inFlight.contains(id))
+        .contentShape(Rectangle())
+        .gesture(ArchiveSwipeGesture(id:id,width:Double(listWidth),isRTL:direction == .rightToLeft,begin:{ actions.begin(id) },ended:{ touch,dx,dy,width in
+            if actions.end(touch,id:id,leading:dx,cross:dy,width:width) != nil { deleteClaimed(file) }
+        }))
+        .animation(reduceMotion ? nil : .easeOut(duration:0.16),value:actions.phase)
+        .onKeyPress(.escape) {
+            guard actions.active(id) else { return .ignored }
+            actions.reset(); return .handled
+        }
+        .onDisappear { if actions.active(id) { actions.reset() } }
+    }
+
+    private func trayLabel(_ title:LocalizedStringKey,symbol:String,color:Color) -> some View {
+        VStack(spacing:2) {
+            Image(systemName:symbol).font(.body.weight(.semibold))
+                .frame(minWidth:36,minHeight:36).background(color.opacity(0.16),in:Circle())
+            Text(title).font(.caption2).lineLimit(1)
+        }
+        .foregroundStyle(color).frame(minWidth:44,minHeight:48)
+        .contentShape(Rectangle())
+    }
+
+    /// Called exclusively after the state machine has consumed this exact row.
+    private func deleteClaimed(_ file:ArchiveFile) {
+        guard actions.inFlight.contains(file.id) else { return }
+        let id = file.id
+        guard scene == .active, files.contains(file), !reserved(id),
+              engine.currentArchive?.lastPathComponent != id.lastPathComponent,
+              !engine.finishingArchives.contains(where:{ $0.lastPathComponent == id.lastPathComponent }) else {
+            actions.finish(id); return
+        }
+        loadGeneration &+= 1
+        Task { @MainActor in
+            defer { actions.finish(id); refresh += 1 }
+            do {
+                try await ArchiveFile.delete(id,expected:file)
+                files.removeAll { $0.id == id }
+            } catch { failure = error.localizedDescription }
+        }
     }
 
     private func archiveRow(_ file:ArchiveFile) -> some View {
@@ -210,16 +261,20 @@ private struct ArchiveList: View, Equatable {
     }
 
     private func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        actions.reset()
         do {
             let (updated,unreadable) = try await Task.detached(priority:.utility) {
                 let failed = try SessionWriter.recoverArchives(in:.documentsDirectory)
-                return (try ArchiveFile.read(),failed)
+                return (try ArchiveFile.read(in:.documentsDirectory),failed)
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            if updated != files { actions.reset() }
             files = updated
             if unreadable>0 { failure=L("部分未完成的记录无法恢复，原文件已保留。") }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             failure = error.localizedDescription
         }
         ready = true
@@ -252,7 +307,6 @@ struct SessionDetailView: View {
     @EnvironmentObject private var engine: SensorFusionEngine
     let onNavigate: (() -> Void)?
     @State private var slots = [Int]()
-    @State private var removeSlot = 0
     @State private var goalSamples = PersonalRouteSamples([])
     @State private var goalIndex:Int?
     @State private var showGoal = false
@@ -260,8 +314,6 @@ struct SessionDetailView: View {
     @State private var mapStored = false
     @State private var archiveID: UUID?
     @State private var confirmAlignment = false
-    @State private var deleteWaypoint = false
-    @State private var deleteMap = false
     @State private var currentURL: URL
     let onDeleted: () -> Void
     @State private var display = 0
@@ -291,7 +343,20 @@ struct SessionDetailView: View {
     @State private var requested = false
     @State private var exportOnly = false
     @State private var showRenameAlert = false
-    @State private var showDeleteAlert = false
+    private enum Removal {
+        case archive(URL)
+        case waypoint(UUID, Int)
+        case endpoint(UUID)
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .archive: "永久删除这条轨迹？"
+            case .waypoint: "移除沿途定位点？"
+            case .endpoint: "删除终点地图？"
+            }
+        }
+    }
+    @State private var removal: Removal?
     @State private var showCharts = false
     @State private var showReplay = false
     @State private var newName = ""
@@ -372,17 +437,10 @@ struct SessionDetailView: View {
             Button("取消",role:.cancel) {}
             Button("保存") { rename() }
         }
-        .confirmationDialog("永久删除这条轨迹？",isPresented:$showDeleteAlert,titleVisibility:.visible) {
-            Button("删除",role:.destructive) {
-                let url = currentURL
-                Task {
-                    do {
-                        try await ArchiveFile.delete(url)
-                        dismiss()
-                        onDeleted()
-                    } catch { failure = error.localizedDescription }
-                }
-            }
+        .alert(removal?.title ?? "删除",isPresented:Binding(
+            get:{ removal != nil },set:{ if !$0 { removal = nil } }
+        ),presenting:removal) { target in
+            Button("删除",role:.destructive) { remove(target) }
             Button("取消",role:.cancel) {}
         }
         .alert("操作失败",isPresented:Binding(get:{ !failure.isEmpty },set:{ if !$0 { failure = "" } })) {
@@ -396,19 +454,32 @@ struct SessionDetailView: View {
             Button("取消",role:.cancel) {}
             Button("已对准，开始") { retrace(manual:true) }
         } message: { Text("站在这条轨迹的终点，将手机朝向返程第一段。位置和方向为估算值。") }
-        .confirmationDialog("移除沿途定位点？",isPresented:$deleteWaypoint,titleVisibility:.visible) {
-            Button("删除",role:.destructive) {
-                guard let id = archiveID,!engine.isRecording else { return }
-                do { try Relocalization.removeWaypoint(id,slot:removeSlot); slots = Relocalization.waypointSlots(id) }
-                catch { failure = error.localizedDescription }
+    }
+
+    /// Menu commands snapshot the indicated target; never infer it from a newer selection.
+    private func remove(_ target: Removal) {
+        switch target {
+        case .archive(let url):
+            guard url == currentURL,
+                  engine.currentArchive?.lastPathComponent != url.lastPathComponent,
+                  !engine.finishingArchives.contains(where:{ $0.lastPathComponent == url.lastPathComponent }) else { return }
+            Task {
+                do {
+                    try await ArchiveFile.delete(url)
+                    dismiss()
+                    onDeleted()
+                } catch { failure = error.localizedDescription }
             }
-        }
-        .confirmationDialog("删除终点地图？",isPresented:$deleteMap,titleVisibility:.visible) {
-            Button("删除",role:.destructive) {
-                guard let id = archiveID,!engine.isRecording else { return }
-                Relocalization.removeEndpoint(id)
-                mapStored = Relocalization.hasEndpoint(id)
-            }
+        case let .waypoint(id,slot):
+            guard archiveID == id, slots.contains(slot), !engine.isRecording else { return }
+            do {
+                try Relocalization.removeWaypoint(id,slot:slot)
+                slots = Relocalization.waypointSlots(id)
+            } catch { failure = error.localizedDescription }
+        case .endpoint(let id):
+            guard archiveID == id, mapStored, !engine.isRecording else { return }
+            Relocalization.removeEndpoint(id)
+            mapStored = Relocalization.hasEndpoint(id)
         }
     }
 
@@ -451,7 +522,9 @@ struct SessionDetailView: View {
             Button("历史回放",systemImage:"play.rectangle") { showReplay = true }
                 .disabled((session?.points.count ?? 0)<2).accessibilityIdentifier("history.movie.open")
             ForEach(slots,id:\.self) { slot in
-                Button(role:.destructive) { removeSlot=slot; deleteWaypoint=true } label:{
+                Button(role:.destructive) {
+                    if let id = archiveID { removal = .waypoint(id,slot) }
+                } label:{
                     Label(LF("移除沿途定位点 %d",Int32(slot+1)),systemImage:"trash")
                 }.disabled(engine.isRecording)
             }
@@ -460,7 +533,9 @@ struct SessionDetailView: View {
                     Button("手动对齐终点",systemImage:"scope") { confirmAlignment = true }
                         .disabled(engine.isRecording || engine.transit || goalIndex != nil)
                 }
-                Button("删除终点地图",systemImage:"trash",role:.destructive) { deleteMap = true }
+                Button("删除终点地图",systemImage:"trash",role:.destructive) {
+                    if let id = archiveID { removal = .endpoint(id) }
+                }
                     .disabled(engine.isRecording)
             }
             Button {
@@ -468,7 +543,7 @@ struct SessionDetailView: View {
                 showRenameAlert = true
             } label: { Label("重命名",systemImage:"pencil") }.disabled(ArchiveFile.legacyPartial(currentURL))
             ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
-            Button(role:.destructive) { showDeleteAlert = true } label: { Label("删除",systemImage:"trash") }
+            Button(role:.destructive) { removal = .archive(currentURL) } label: { Label("删除",systemImage:"trash") }
         } label: {
             Image(systemName:"ellipsis.circle")
         }.disabled(isLoading).accessibilityLabel("管理轨迹").accessibilityIdentifier("history.manage")
