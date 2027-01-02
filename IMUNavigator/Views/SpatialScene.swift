@@ -333,10 +333,11 @@ struct SpatialScene: UIViewRepresentable {
     var statistics: OrbitMeter? = nil
     var following: Binding<Bool>? = nil
     var fitRequest: UInt64 = 0
+    var singleFingerOrbits = false
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     @Environment(\.scenePhase) var phase
 
-    final class State: NSObject {
+    final class State: NSObject, UIGestureRecognizerDelegate {
         private let camera = SCNNode()
         private let grid = SCNNode()
         private let cloud = SCNNode()
@@ -364,8 +365,10 @@ struct SpatialScene: UIViewRepresentable {
         private var follows:Binding<Bool>?
         private var followMode=false
         private var lastFit:UInt64=0
-        private var target=SIMD3<Float>.zero
-        private var distance:Float=3.05, yaw:Float=0.65, pitch:Float=0.49
+        private var pose=OrbitUserCamera()
+        private var manualPose=false
+        var singleFingerOrbits=false
+        private var activePanTouches=0
         private var insetView=false
         private var animationRefresh=false
         private var last: ([Vector],Bool)?
@@ -394,8 +397,9 @@ struct SpatialScene: UIViewRepresentable {
         private func gridLayer(major: Bool) -> SCNNode {
             let node = SCNNode()
             var lines = [SCNVector3]()
-            for i in -16...16 where (i%4==0) == major {
-                let t = Float(i)/16
+            let divisions = OrbitUserCamera.halfGridDivisions
+            for i in -divisions...divisions where (i%4==0) == major {
+                let t = Float(i)/Float(divisions)
                 lines.append(SCNVector3(t,0,-1))
                 lines.append(SCNVector3(t,0,1))
                 lines.append(SCNVector3(-1,0,t))
@@ -437,23 +441,49 @@ struct SpatialScene: UIViewRepresentable {
             insetView=inset
             view.allowsCameraControl=false
             setCamera()
-            for n in 1...2 {
-                let pan=UIPanGestureRecognizer(target:self,action:#selector(drag(_:)))
-                pan.minimumNumberOfTouches=n; pan.maximumNumberOfTouches=n
-                view.addGestureRecognizer(pan)
-            }
-            view.addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(zoom(_:))))
+            // Insets are passive; the full scene alone owns direct manipulation.
+            guard !inset else { return }
+            // One recognizer owns both pan modes. A second finger arriving
+            // during a drag must not lose a race between two exclusive pans.
+            let pan=UIPanGestureRecognizer(target:self,action:#selector(drag(_:)))
+            pan.minimumNumberOfTouches=1; pan.maximumNumberOfTouches=2
+            pan.delegate=self; view.addGestureRecognizer(pan)
+            let pinch=UIPinchGestureRecognizer(target:self,action:#selector(zoom(_:)))
+            let turn=UIRotationGestureRecognizer(target:self,action:#selector(twist(_:)))
+            pinch.delegate=self; turn.delegate=self
+            view.addGestureRecognizer(pinch); view.addGestureRecognizer(turn)
             view.isAccessibilityElement=true
             view.accessibilityIdentifier="orbit.viewport"
             view.accessibilityLabel=L("三维轨迹，蓝灰色起点，白色当前位置")
-            view.accessibilityHint=L("单指平移，双指拖动旋转，捏合缩放")
+            view.accessibilityHint=L("单指平移或环绕，双指旋转，捏合缩放")
+        }
+
+        func gestureRecognizer(_ first:UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer)->Bool {
+            guard let v=viewport,first.view === v,other.view === v,
+                  first.delegate === self,other.delegate === self else {return false}
+            // Pinch, twist and centroid drag have independent camera axes.
+            return true
         }
 
         private func setCamera() {
-            let c=cos(pitch)
-            let arm=SIMD3<Float>(sin(yaw)*c,sin(pitch),cos(yaw)*c)
-            camera.simdPosition=target+arm*distance
-            camera.look(at:SCNVector3(target.x,target.y,target.z))
+            let b=pose.basis, eye=pose.eye
+            SCNTransaction.begin()
+            SCNTransaction.disableActions=true
+            camera.simdTransform=simd_float4x4(columns:(SIMD4(b.right,0),SIMD4(b.up,0),SIMD4(b.back,0),SIMD4(eye,1)))
+            SCNTransaction.commit()
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--audit-orbit-camera") {
+                // Observe the actual renderer's point-of-view matrix, not an
+                // action count or a copy of the requested pose.
+                if let m=viewport?.pointOfView?.simdWorldTransform {
+                    let values = [m.columns.3.x,m.columns.3.y,m.columns.3.z,
+                                  m.columns.2.x,m.columns.2.y,m.columns.2.z,
+                                  m.columns.0.x,m.columns.0.y,m.columns.0.z]
+                    viewport?.accessibilityValue=values.map { String($0) }.joined(separator:";")
+                }
+            }
+            #endif
         }
         func controls(_ binding:Binding<Bool>?, fitToken:UInt64) {
             follows=binding
@@ -461,33 +491,44 @@ struct SpatialScene: UIViewRepresentable {
             let fit=fitToken != lastFit
             guard next != followMode || fit else { return }
             followMode=next; lastFit=fitToken
-            if fit { target = .zero; distance=3.05; yaw=0.65; pitch=0.49 }
-            else if next { target=installed?.end ?? .zero }
+            if fit { manualPose=false; pose=OrbitUserCamera() }
+            else if next { manualPose=false; pose.target=installed?.end ?? .zero }
             cameraChanged()
         }
         private func manual() {
+            manualPose=true
             if followMode { followMode=false; follows?.wrappedValue=false }
         }
         @objc private func drag(_ pan:UIPanGestureRecognizer) {
-            guard let v=viewport, pan.state == .began || pan.state == .changed else { return }
-            manual()
+            guard let v=viewport else {return}
+            if pan.state == .cancelled || pan.state == .failed {activePanTouches=0;return}
+            guard pan.state == .began || pan.state == .changed || pan.state == .ended else {return}
+            let touches=pan.numberOfTouches>0 ? pan.numberOfTouches : activePanTouches
             let d=pan.translation(in:v); pan.setTranslation(.zero,in:v)
-            if pan.minimumNumberOfTouches==2 {
-                yaw-=Float(d.x)*0.008
-                pitch=min(1.47,max(-1.47,pitch+Float(d.y)*0.008))
+            let switched=activePanTouches != 0 && touches != activePanTouches
+            activePanTouches = pan.state == .ended ? 0 : touches
+            // Avoid jumping when UIKit changes the centroid on a finger change.
+            guard !switched,touches>0,d != .zero else {return}
+            manual()
+            let side=Float(min(v.bounds.width,v.bounds.height))
+            if touches>=2 || singleFingerOrbits {
+                pose.orbit(dx:Float(d.x),dy:Float(d.y),shortSide:side)
             } else {
-                let t=camera.simdWorldTransform
-                let unit=2*distance*tan(21*Float.pi/180)/Float(max(1,min(v.bounds.width,v.bounds.height)))
-                target += SIMD3(t.columns.1.x,t.columns.1.y,t.columns.1.z)*Float(d.y)*unit -
-                          SIMD3(t.columns.0.x,t.columns.0.y,t.columns.0.z)*Float(d.x)*unit
+                pose.pan(dx:Float(d.x),dy:Float(d.y),shortSide:side)
             }
             cameraChanged()
         }
         @objc private func zoom(_ pinch:UIPinchGestureRecognizer) {
-            guard pinch.state == .began || pinch.state == .changed else { return }
-            manual()
-            distance=min(128,max(0.012,distance/Float(max(0.1,pinch.scale))))
-            pinch.scale=1; cameraChanged()
+            guard pinch.state == .began || pinch.state == .changed || pinch.state == .ended else {return}
+            let delta=Float(pinch.scale); pinch.scale=1
+            guard delta.isFinite,delta>0,delta != 1 else {return}
+            manual(); pose.zoom(delta); cameraChanged()
+        }
+        @objc private func twist(_ turn:UIRotationGestureRecognizer) {
+            guard turn.state == .began || turn.state == .changed || turn.state == .ended else {return}
+            let delta=Float(turn.rotation); turn.rotation=0
+            guard delta.isFinite,delta != 0 else {return}
+            manual(); pose.twist(delta); cameraChanged()
         }
         private func cameraChanged() {
             setCamera(); viewport?.setNeedsDisplay()
@@ -526,14 +567,14 @@ struct SpatialScene: UIViewRepresentable {
             clearCloud()
             last = nil; latest=nil; requestedView=nil; installedView=nil; lastPathView=nil
             installed = nil
-            meter?.setTriangles(0)
+            meter?.setMesh(triangles:0,scale:nil)
             meter = nil
         }
 
         func setMeter(_ value: OrbitMeter?) {
             guard meter !== value else { return }
             meter = value
-            value?.setTriangles((installed?.faces.count ?? 0)/12)
+            value?.setMesh(triangles:(installed?.faces.count ?? 0)/12,scale:installed?.scale)
             value?.setPoints(pointCount)
         }
 
@@ -632,8 +673,12 @@ struct SpatialScene: UIViewRepresentable {
                     if let mesh {
                         self.install(mesh,indices:indices)
                         self.last = (path,inset); self.lastPathView=view
-                        if self.followMode, mesh.end != self.target {
-                            self.target=mesh.end; self.cameraChanged()
+                        if self.followMode, mesh.end != self.pose.target {
+                            self.pose.target=mesh.end; self.cameraChanged()
+                        } else if self.manualPose,let priorMesh=previousMesh,
+                                  priorMesh.center != mesh.center || priorMesh.scale != mesh.scale {
+                            self.pose.rebase(from:priorMesh.center,scale:priorMesh.scale,to:mesh.center,scale:mesh.scale)
+                            self.cameraChanged()
                         }
                     }
                     let current = key == self.requestedCloud
@@ -692,7 +737,7 @@ struct SpatialScene: UIViewRepresentable {
             SCNTransaction.disableActions = true
             defer { SCNTransaction.commit() }
             installed = mesh
-            meter?.setTriangles(mesh.faces.count/12)
+            meter?.setMesh(triangles:mesh.faces.count/12,scale:mesh.scale)
             let offset = mesh.center * (-mesh.scale)
             cloud.simdScale = SIMD3(repeating:Float(mesh.scale))
             cloud.simdPosition = SIMD3(Float(offset.x),Float(offset.z),Float(-offset.y))
@@ -740,6 +785,7 @@ struct SpatialScene: UIViewRepresentable {
         view.state = context.coordinator
         view.backgroundColor = .clear
         view.isOpaque = false
+        view.clipsToBounds = true
         view.antialiasingMode = inset ? .none : .multisampling4X
         view.rendersContinuously = false
         view.preferredFramesPerSecond = inset ? 30 : 60
@@ -747,10 +793,18 @@ struct SpatialScene: UIViewRepresentable {
         return view
     }
 
+    // SCNView has no useful SwiftUI ideal size: never let a previous full
+    // screen drawable reclaim the measured HUD/footer space on rotation.
+    func sizeThatFits(_ proposal:ProposedViewSize,uiView:SCNView,context:Context)->CGSize? {
+        guard let w=proposal.width,let h=proposal.height,w.isFinite,h.isFinite else {return nil}
+        return CGSize(width:max(0,w),height:max(0,h))
+    }
+
     func updateUIView(_ view: SCNView,context:Context) {
         configureHUD(view.layer,enabled:nativeHUD && !inset)
         view.delegate = hud ? statistics : nil
         context.coordinator.setMeter(statistics)
+        context.coordinator.singleFingerOrbits=singleFingerOrbits
         context.coordinator.controls(following,fitToken:fitRequest)
         view.isPlaying = false
         let info = ProcessInfo.processInfo

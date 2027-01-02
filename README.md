@@ -137,3 +137,9 @@ swiftc -O IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
 ## 支持
 
 保留原项目的[开发者赞赏入口](IMUNavigator/Assets.xcassets/SponsorCode.imageset/sponsor.jpg)。
+
+### 3D viewport interaction (428 candidate)
+
+Heading/distance and camera controls occupy separate layout rows outside the SceneKit surface; the numerical heading remains present with performance metrics on or off (an unavailable heading is shown as “—”). Performance settings retain their previous defaults. Grid spacing in the statistics detail is the display reference-grid interval in metres, **not** reconstructed LiDAR triangles; the route-mesh triangle count and loaded point count retain their existing meanings.
+
+Drag to translate the view in its camera plane; tap the gesture-mode button to orbit with one finger instead. Two-finger drag orbits, a two-finger twist rolls the view, and pinch dollies in/out. Direct manipulation exits Follow; Follow centres on the latest route point; Fit restores the full route view. Inspection is kept in the same world coordinates when live route bounds change. These are view operations only: they do not modify navigation, stored samples, or sensor alignment.

@@ -718,3 +718,9 @@
 "等待带方向的地速观测" = "Waiting for speed and course";
 "先做静止校准" = "Calibrate while stationary first";
 "直接开始无相机记录" = "Start camera-free recording now";
+"单指平移" = "Drag to pan";
+"单指旋转" = "Drag to orbit";
+"切换单指手势" = "Switch one-finger gesture";
+"单指平移或环绕，双指旋转，捏合缩放" = "Drag to pan or orbit. Twist with two fingers to rotate. Pinch to zoom.";
+"参考网格间距" = "Reference grid spacing";
+"%.3f 米" = "%.3f m";

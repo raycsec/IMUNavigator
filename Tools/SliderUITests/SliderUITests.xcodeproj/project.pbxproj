@@ -4,6 +4,16 @@
     classes = {};
     objectVersion = 56;
     objects = {
+        428000000000000000000101 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = OrbitCameraUITests.swift;
+            sourceTree = "<group>";
+        };
+        428000000000000000000102 = {
+            isa = PBXBuildFile;
+            fileRef = 428000000000000000000101;
+        };
         120000000000000000000014 = {
             isa = PBXFileReference;
             lastKnownFileType = sourcecode.swift;
@@ -29,7 +39,7 @@
         };
         120000000000000000000002 = {
             isa = PBXGroup;
-            children = (120000000000000000000014, 120000000000000000000005, 120000000000000000000010, 120000000000000000000003);
+            children = (428000000000000000000101, 120000000000000000000014, 120000000000000000000005, 120000000000000000000010, 120000000000000000000003);
             sourceTree = "<group>";
         };
         120000000000000000000003 = {
@@ -90,7 +100,7 @@
         12000000000000000000000A = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (120000000000000000000015, 120000000000000000000007,120000000000000000000011);
+            files = (428000000000000000000102, 120000000000000000000015, 120000000000000000000007,120000000000000000000011);
             runOnlyForDeploymentPostprocessing = 0;
         };
         12000000000000000000000B = {

@@ -67,6 +67,8 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testCameraFocusControlWithoutHardware \
   -only-testing:SliderUITests/SliderUITests/testHistoryReadsCommittedTripAfterProcessTermination \
   -only-testing:SliderUITests/SliderUITests/testMemoryAndStatistics \
+  -only-testing:SliderUITests/SliderUITests/testOrbitActualCameraMotion \
+  -only-testing:SliderUITests/SliderUITests/testOrbitHUDCanCoexistWithHeadingInLandscape \
   -only-testing:SliderUITests/SliderUITests/testOrbitGeometryWithoutFPS \
   -only-testing:SliderUITests/SliderUITests/testOrbitHeaderLargerText \
   -only-testing:SliderUITests/SliderUITests/testOrbitCompactHeightAndAccessibilityText \

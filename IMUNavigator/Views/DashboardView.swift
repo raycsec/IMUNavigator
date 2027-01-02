@@ -451,13 +451,10 @@ private struct NavigationStage: View {
                                              previous:engine.priorTrace,heading:engine.currentPoint?.displayedHeading,usesLiveHeading:true,
                                              northAngle:engine.geoReference?.sessionYaw ?? 0,destination:goal)
                         } else {
-                            VStack(spacing:0) {
-                                if let p = engine.currentPoint, !cameraMode {
-                                    OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0,localHeading:engine.historyGuidanceRequested ? engine.selectedGoalHeading : p.displayedHeading)
-                                        .fixedSize(horizontal:false,vertical:true)
-                                }
-                                OrbitPanel(path:engine.trace,hud:statistics,destination:goal,memory:memory)
-                            }
+                            OrbitPanel(path:engine.trace,hud:statistics,destination:goal,memory:memory,
+                                       showNavigationReadout:!cameraMode,routePoint:engine.currentPoint,
+                                       north:engine.geoReference?.sessionYaw ?? 0,
+                                       localHeading:engine.historyGuidanceRequested ? engine.selectedGoalHeading : engine.currentPoint?.displayedHeading)
                         }
                     }
                 }.frame(width:geo.size.width,height:geo.size.height)
@@ -505,8 +502,8 @@ private struct NavigationStage: View {
     }
 }
 
-private struct OrbitLegend: View {
-    let point: TrackingPoint
+struct OrbitLegend: View {
+    let point: TrackingPoint?
     let north: Double
     let localHeading: Double?
     var body: some View {
@@ -526,7 +523,7 @@ private struct OrbitLegend: View {
         HStack(spacing:5) {
             Image(systemName:"flag.fill").foregroundStyle(Color.rayAccent).accessibilityHidden(true)
             Text("距起点")
-            Text(verbatim:NavigationReadout.range(point.distanceFromStart)).foregroundStyle(.white)
+            Text(verbatim:point.map { NavigationReadout.range($0.distanceFromStart) } ?? "—").foregroundStyle(.white)
         }.accessibilityElement(children:.combine).accessibilityIdentifier("orbit.distance")
     }
     private func direction(_ heading:Double?) -> some View {

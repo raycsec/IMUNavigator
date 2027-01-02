@@ -9,6 +9,7 @@ nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, @uncheck
         let fps: Int
         let triangles: Int
         let points: Int
+        let gridStep: Double?
     }
 
     private struct Window: Sendable {
@@ -16,6 +17,7 @@ nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, @uncheck
         var cursor = 0
         var triangles = 0
         var points = 0
+        var gridStep:Double?
     }
 
     private let window = OSAllocatedUnfairLock(initialState:Window())
@@ -27,14 +29,17 @@ nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, @uncheck
         }
     }
 
-    func setTriangles(_ count: Int) { window.withLock { $0.triangles = count } }
+    func setMesh(triangles: Int,scale: Double?) {
+        let metres=scale.flatMap { OrbitUserCamera.gridMetres(sceneScale:$0) }
+        window.withLock { $0.triangles=triangles; $0.gridStep=metres }
+    }
     func setPoints(_ count: Int) { window.withLock { $0.points = count } }
 
     func reading(includeFPS: Bool) -> Reading {
         window.withLock { state in
             let cutoff = CACurrentMediaTime()-1
             let fps = includeFPS ? state.times.reduce(0) { $0 + ($1>cutoff ? 1 : 0) } : 0
-            return Reading(fps:fps,triangles:state.triangles,points:state.points)
+            return Reading(fps:fps,triangles:state.triangles,points:state.points,gridStep:state.gridStep)
         }
     }
 }
@@ -50,6 +55,11 @@ struct OrbitPanel: View {
     let hud: Bool
     var destination: Vector? = nil
     var memory: CloudSnapshot? = nil
+    var showNavigationReadout=false
+    var routePoint:TrackingPoint?=nil
+    var north:Double=0
+    var localHeading:Double?=nil
+    @State private var oneFingerOrbit=false
     @StateObject private var holder = OrbitMeterHolder()
     @State private var follows = false
     @State private var fitRequest:UInt64 = 0
@@ -73,22 +83,46 @@ struct OrbitPanel: View {
     }
 
     var body: some View {
+        // Three independently measured bands. Neither the SceneKit drawable,
+        // Metal's optional developer HUD nor the glass button hit targets can
+        // paint or receive a touch in the heading/statistics bands.
         VStack(spacing:0) {
-            SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:holder.meter,
-                         following:$follows,fitRequest:fitRequest)
-                .frame(maxWidth:.infinity,maxHeight:.infinity)
-                .overlay(alignment:.topTrailing) {
-                    HStack(spacing:4) {
-                        Button { follows.toggle() } label: {
-                            Image(systemName:follows ? "location.fill" : "location").frame(width:36,height:36)
-                        }.accessibilityLabel("跟随当前位置").accessibilityValue(L(follows ? "跟随中" : "自由视角"))
-                         .accessibilityIdentifier("orbit.follow")
-                        Button { follows=false; fitRequest &+= 1 } label: {
-                            Image(systemName:"viewfinder").frame(width:36,height:36)
-                        }.accessibilityLabel("显示整条轨迹").accessibilityIdentifier("orbit.fit")
-                    }.buttonStyle(.glass).padding(6)
+            VStack(spacing:0) {
+                if showNavigationReadout {
+                    OrbitLegend(point:routePoint,north:north,localHeading:localHeading)
+                        .fixedSize(horizontal:false,vertical:true)
                 }
-            OrbitReadings(meter:holder.meter,showFPS:hud,sampleProvenance:sampleProvenance).layoutPriority(1)
+                HStack(spacing:6) {
+                    Button {
+                        oneFingerOrbit.toggle()
+                    } label: {
+                        Label(L(oneFingerOrbit ? "单指旋转" : "单指平移"),
+                              systemImage:oneFingerOrbit ? "rotate.3d" : "hand.draw")
+                            .font(.caption.weight(.semibold)).lineLimit(1)
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(L("切换单指手势"))
+                     .accessibilityValue(L(oneFingerOrbit ? "单指旋转" : "单指平移"))
+                     .accessibilityIdentifier("orbit.dragMode")
+                    Spacer(minLength:2)
+                    Button { follows.toggle() } label: {
+                        Image(systemName:follows ? "location.fill" : "location").frame(width:44,height:44)
+                    }.accessibilityLabel("跟随当前位置").accessibilityValue(L(follows ? "跟随中" : "自由视角"))
+                     .accessibilityIdentifier("orbit.follow")
+                    Button { follows=false; fitRequest &+= 1 } label: {
+                        Image(systemName:"viewfinder").frame(width:44,height:44)
+                    }.accessibilityLabel("显示整条轨迹").accessibilityIdentifier("orbit.fit")
+                }.buttonStyle(.borderless).padding(.horizontal,12)
+            }
+            .fixedSize(horizontal:false,vertical:true).layoutPriority(2)
+            .frame(maxWidth:.infinity).background(Color.rayCard)
+            GeometryReader { geometry in
+                SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:holder.meter,
+                             following:$follows,fitRequest:fitRequest,singleFingerOrbits:oneFingerOrbit)
+                    .frame(width:geometry.size.width,height:geometry.size.height)
+            }.clipped()
+            OrbitReadings(meter:holder.meter,showFPS:hud,sampleProvenance:sampleProvenance)
+                .fixedSize(horizontal:false,vertical:true).layoutPriority(1)
+                .background(Color.rayCard)
         }
     }
 }
@@ -137,6 +171,9 @@ private struct OrbitReadings: View {
                     List {
                         Section {
                             if showFPS { detail("渲染帧率",symbol:"speedometer",value:"\(data.fps) FPS") }
+                            detail("参考网格间距",symbol:"grid",value:data.gridStep.map {
+                                LF("%.3f 米", $0)
+                            } ?? "—")
                             detail("轨迹三角面",symbol:"triangle",value:data.triangles.formatted())
                             detail("点云点数",symbol:"circle.grid.3x3",value:data.points.formatted())
                         } footer: {

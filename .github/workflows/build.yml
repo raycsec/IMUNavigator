@@ -98,6 +98,8 @@ jobs:
           /tmp/plotgeometry
           swiftc -Onone IMUNavigator/Engine/PresentationPolicy.swift Tests/PresentationCheck.swift -o /tmp/presentation
           /tmp/presentation
+          swiftc -Onone IMUNavigator/Views/OrbitUserCamera.swift Tests/OrbitUserCameraCheck.swift -o /tmp/orbit-actual-camera
+          /tmp/orbit-actual-camera
           swiftc -Onone IMUNavigator/Views/RouteMesh.swift Tests/RouteMeshCheck.swift -o /tmp/mesh
           /tmp/mesh
           swiftc -O IMUNavigator/Engine/SceneMemory.swift IMUNavigator/Views/RouteMesh.swift IMUNavigator/Views/SceneDisplayLOD.swift Tests/SceneDisplayLODCheck.swift -o /tmp/scene-display-lod
