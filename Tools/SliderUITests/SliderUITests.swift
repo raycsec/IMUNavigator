@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import Foundation
 import CoreGraphics
 
@@ -28,31 +29,78 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
-    private func drag(_ slider: XCUIElement, from: Double, to: Double) throws -> Double {
-        let w = slider.frame.width
-        XCTAssertGreaterThan(w,100)
-        // Use XCUITest's native thumb-drag action. A fixed 15-point inset
-        // guesses Apple's thumb geometry and is incorrect on some OS themes.
-        // The unchanged checks below still require two large movements, the
-        // requested actual values, persistence and real concurrent engine load.
-        slider.adjust(toNormalizedSliderPosition:to)
+    private func drag(_ slider: XCUIElement, app:XCUIApplication, from: Double, to: Double) throws -> Double {
+        // Apple's adjust(toNormalizedSliderPosition:) is a best-effort convenience.
+        // Drag the real thumb with a finger, to a screen position derived from UIKit's
+        // min/max thumb centers. Do not guess banner bounds, track insets or RTL.
+        let geometry=slider.label.split(separator:"|").map(String.init)
+        guard geometry.count==6,geometry.first=="thumb",let lo=Double(geometry[1]),let hi=Double(geometry[2]),
+              let start=Double(geometry[3]),let y=Double(geometry[4]),[lo,hi,start,y].allSatisfy({ $0.isFinite }) else {
+            let tree=XCTAttachment(string:"Slider geometry: "+slider.label+"\n"+app.debugDescription)
+            tree.name="Missing native thumb geometry";tree.lifetime = .keepAlways;add(tree)
+            let shot=XCTAttachment(screenshot:app.screenshot());shot.lifetime = .keepAlways;add(shot)
+            XCTFail("Native thumb geometry unavailable");return .nan
+        }
+        XCTAssertGreaterThan(abs(hi-lo),100)
+        let end=lo+(hi-lo)*to
+        let base=app.coordinate(withNormalizedOffset:.zero), frame=app.frame
+        func at(_ x:Double)->XCUICoordinate {
+            base.withOffset(CGVector(dx:CGFloat(x)-frame.minX,dy:CGFloat(y)-frame.minY))
+        }
+        let before="native normalized=\(slider.normalizedSliderPosition), "+slider.debugDescription
+        at(start).press(forDuration:0.15,thenDragTo:at(end))
+        // A separate, visible angle readout comes from the view's draft / saved
+        // angle, NOT the diagnostic thumb rectangles or the finger destination.
+        let angle=app.staticTexts["alignment.yaw.readout"]
+        let text=angle.label.replacingOccurrences(of:"−",with:"-").replacingOccurrences(of:",",with:".")
+        let degrees=Double(text.trimmingCharacters(in:CharacterSet(charactersIn:"° ")))
+        let after="native normalized=\(slider.normalizedSliderPosition), "+slider.debugDescription
+        let report=XCTAttachment(string:"from=\(from) target=\(to) lo=\(lo) hi=\(hi) start=(\(start),\(y)) end=(\(end),\(y)) display=\(text)\n"+before+"\n"+after+"\n"+app.debugDescription)
+        report.name="Yaw finger drag and native state"; report.lifetime = .keepAlways; add(report)
+        let shot=XCTAttachment(screenshot:app.screenshot())
+        shot.name="Yaw after finger drag";shot.lifetime = .keepAlways;add(shot)
         let value = try fraction(slider)
+        let rendered=(try XCTUnwrap(degrees,"Missing visible degree readout: "+text)+180)/360
+        XCTAssertEqual(rendered,value,accuracy:0.001,"Visible angle disagrees with native slider")
+        XCTAssertEqual(slider.label.split(separator:"|").last,"ended","Physical drag did not end normally")
         XCTAssertEqual(value,to,accuracy:0.10,"Thumb failed to follow the drag")
         XCTAssertGreaterThan(abs(value-from),0.15,"Slider snapped back")
         return value
     }
 
+    // Exercise precisely the real control's target wiring. Synthetic cancellation
+    // is a separate check from the two XCUITest finger drags on the user's screen.
+    @MainActor
+    private func checkNativeCancelAndRetry() {
+        var committed=0.0, draft:Double?, commits=0, cancellations=0
+        let bridge=TrackingInspectorSlider(value:committed,range:-180...180,step:0.1,digits:1,unit:"°",
+                    label:"Yaw",identifier:"yaw.cancellation",began:{},changed:{ draft=$0 },
+                    ended:{ committed=$0; commits+=1;draft=nil },cancelled:{ draft=nil;cancellations+=1 })
+        let core=bridge.makeCoordinator(), control=bridge.control(coordinator:core)
+        control.sendActions(for:.touchDown);control.setValue(-22.7,animated:false);control.sendActions(for:.valueChanged)
+        XCTAssertEqual(draft ?? .nan,-22.7,accuracy:0.001)
+        XCTAssertEqual(committed,0)
+        control.sendActions(for:.touchCancel)
+        XCTAssertEqual(commits,0);XCTAssertEqual(cancellations,1);XCTAssertNil(draft)
+        XCTAssertEqual(Double(control.value),0,accuracy:0.001)
+        control.sendActions(for:.touchDown);control.setValue(108,animated:false);control.sendActions(for:.valueChanged)
+        control.sendActions(for:.touchUpInside)
+        XCTAssertEqual(commits,1);XCTAssertEqual(committed,108,accuracy:0.001);XCTAssertNil(draft)
+        withExtendedLifetime(core) {}
+    }
+
     @MainActor
     func testYawUnderEngineUpdates() throws {
         continueAfterFailure = false
+        checkNativeCancelAndRetry()
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
-        app.launchArguments = ["--preview-settings","--stress-ui"]
+        app.launchArguments = ["--preview-settings","--stress-ui","--audit-yaw-touch"]
         app.launch()
         let slider = openInspector(app)
         let start = try fraction(slider)
         let target = start<0.5 ? 0.80 : 0.20
-        let first = try drag(slider,from:start,to:target)
-        let second = try drag(slider,from:first,to:1-target)
+        let first = try drag(slider,app:app,from:start,to:target)
+        let second = try drag(slider,app:app,from:first,to:1-target)
         XCTAssertGreaterThan(abs(first-second),0.40)
         let done = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@", "alignment.done", "完成")).firstMatch
         XCTAssertTrue(done.waitForExistence(timeout:5))
