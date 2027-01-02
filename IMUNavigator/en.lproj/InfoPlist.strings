@@ -1,5 +1,5 @@
 "NSBluetoothAlwaysUsageDescription" = "Record nearby Bluetooth beacons.";
-"NSCameraUsageDescription" = "Use the camera for positioning and recognizing saved endpoints.";
+"NSCameraUsageDescription" = "Use the camera for navigation and recognizing saved places. During trip Picture in Picture, an authorized camera may continue reading images and local depth on compatible devices. Closing Picture in Picture stops this capture.";
 "NSLocationAlwaysAndWhenInUseUsageDescription" = "Correct the track using location in the foreground and background.";
 "NSLocationWhenInUseUsageDescription" = "Correct the track using satellite position and speed.";
 "NSMotionUsageDescription" = "Estimate movement using motion sensors and steps.";

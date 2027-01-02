@@ -16,11 +16,12 @@ import SwiftUI
     func open(source:SensorFusionEngine,player:TripPiPPlayer) {
         close();self.source=source;self.player=player
         source.tripMediaDidChange = { [weak self] in self?.refresh(force:false) }
+        source.tripCaptureStatusDidChange = { [weak self] in self?.refresh(force:true) }
         player.requestOverview = { [weak self] in self?.refresh(force:true) }
         refresh(force:true)
     }
     func close() {
-        source?.tripMediaDidChange=nil;player?.requestOverview=nil;player?.clearOverview()
+        source?.tripMediaDidChange=nil;source?.tripCaptureStatusDidChange=nil;player?.requestOverview=nil;player?.clearOverview()
         source=nil;player=nil;previous=nil;queued=nil
         generation &+= 1;worker?.cancel();worker=nil;nextOpportunity = -.infinity
     }
@@ -60,7 +61,7 @@ import SwiftUI
         let camera=source.cameraFeedPresentation
         let cameraNote = (camera == .interrupted || camera == .paused || camera == .idle) ? L(camera.titleKey) : L("后台路线 · 点云已暂停")
         let frame=TripPiPFrame(path:path,cloud:points,caption:L("最近快照")+" · "+countText,clock:stamp,
-                               canvasWidth:width,fusionReadout:cameraNote)
+                               canvasWidth:width,fusionReadout:source.capturePiPNote ?? cameraNote)
         guard frame.hasContent else {
             generation &+= 1;worker?.cancel();worker=nil;previous=nil;queued=nil;player.clearOverview();return
         }
@@ -119,6 +120,14 @@ struct TripSystemPlayerHost: ViewModifier {
         return ""
     }
     private func configure(_ live:Bool) {
+        let source=engine
+        player.captureEvent={ [weak source] event in
+            switch event {
+            case .willStart: source?.tripPiPCaptureWillStart()
+            case .didStart: source?.tripPiPCaptureDidStart()
+            case .ended: source?.tripPiPCaptureEnded()
+            }
+        }
         player.configure(enabled:enabled,recording:live,navigation:selection==0)
         let selected=$selection
         player.restoreNavigation={ selected.wrappedValue=0 }
@@ -143,7 +152,7 @@ struct TripAutoPiPSetting: View {
     private var note:String {
         guard enabled else {return L("已关闭自动画中画，使用常规后台导航")}
         guard TripPiPPlayer.supported else {return L("此设备不支持系统画中画")}
-        return presentation ?? L("在实时三维或相机导航中离开应用时由系统决定是否显示；不增加后台采集权限。")
+        return presentation ?? L("记录中离开实时三维或相机导航时，系统决定是否显示。仅在系统允许且相机已获授权时继续读取图像与深度；关闭小窗即停止。")
     }
 }
 private struct TripPiPReceiptKey:EnvironmentKey {static let defaultValue=""}

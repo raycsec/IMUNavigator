@@ -29,6 +29,12 @@ jobs:
         id: replay
         if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         run: |
+          swiftc -O IMUNavigator/Engine/TripCaptureHandoff.swift Tests/TripCaptureHandoffCheck.swift -o /tmp/imu-trip-rgbd
+          /tmp/imu-trip-rgbd
+          swiftc -O -default-isolation MainActor IMUNavigator/Engine/TripRGBDPolicy.swift Tests/TripRGBDPairsCheck.swift -o /tmp/imu-native-rgbd
+          /tmp/imu-native-rgbd
+          bash Tools/verify_trip_rgbd_apple.sh
+          python3 Tests/TripRGBDReceiptToolCheck.py
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/Replay.swift -o /tmp/replay
           /tmp/replay
           swiftc -Onone -g IMUNavigator/Engine/SceneMemory.swift Tests/SceneMemoryCheck.swift -o /tmp/memory

@@ -108,7 +108,7 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     }
 
     enum CameraFeed: String, Codable, Hashable, Sendable {
-        case idle, paused, interrupted, waiting, receiving
+        case idle, paused, interrupted, waiting, receiving, receivedLocalPair
         static func state(recording: Bool, foreground: Bool, camera: Bool, interrupted: Bool,
                           lastFrame: Double, now: Double) -> Self {
             guard recording else { return .idle }
@@ -125,6 +125,7 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
             case .interrupted: "相机采集中断，未采集新帧"
             case .waiting: "等待新的相机帧"
             case .receiving: "前台已收到相机帧"
+            case .receivedLocalPair: "上次收到同步图像与局部深度，无配准位姿"
             }
         }
     }

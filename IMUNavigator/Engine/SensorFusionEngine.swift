@@ -8,6 +8,8 @@ import simd
 import Combine
 import SwiftUI
 import AVFoundation
+import CoreMedia
+import CoreVideo
 
 public struct RenderBounds {
     var center: CGPoint = .zero
@@ -208,9 +210,154 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     var worldYaw: Double { bridge.cameraYaw }
     private let scene = SceneStore()
     var lastPresentationSampleDate: Date? { lastFrameDate }
+    private var captureHandoff=TripCaptureHandoff()
+    private var nativeRGBD:TripSynchronizedCamera?
+    private var pendingARResume:(()->Void)?
+    private var rgbd=TripCameraReceipt()
+    private var captureReasonKey="尚未获取同步相机数据"
+    private var lastRGBDLog = -Double.infinity
+    private var cameraWasRunningAtResignation=false
+    private var systemPiPConfirmed=false
+
+    private var captureHostNow:Double {CMClockGetTime(CMClockGetHostTimeClock()).seconds}
+    private var captureNow:Double {rgbd.source == .avLocal ? captureHostNow : ProcessInfo.processInfo.systemUptime}
+    var captureSummary:String {
+        guard isRecording else {return L("未在记录")}
+        guard rgbd.source != .none else {return L(captureReasonKey)}
+        let now=captureNow
+        let color=TripCameraReceipt.fresh(rgbd.rgb,now:now,limit:1)
+        let depth=TripCameraReceipt.fresh(rgbd.depth,now:now,limit:1)
+        let pose=TripCameraReceipt.fresh(rgbd.pose,now:now,limit:1)
+        func flag(_ v:Bool)->String {L(v ? "新鲜" : "暂无新观测")}
+        let source=L(rgbd.source == .avLocal ? "相机局部（未配准）" : "AR 同帧")
+        let status=LF("%@ · RGB %@ · 深度 %@ · 配准位姿 %@",source,flag(color),flag(depth),flag(pose))
+        guard rgbd.source == .avLocal,color,depth,let n=rgbd.validDepthSamples else {return status}
+        if let d=rgbd.localMedianMeters {return status+" · "+LF("局部深度中位数 %.2f 米，%lld 个有效取样",Double(d),Int64(n))}
+        return status+" · "+L("本帧无有效量程")
+    }
+    var capturePiPNote:String? {
+        guard isRecording else {return nil}
+        if rgbd.source == .avLocal {
+            guard TripCameraReceipt.fresh(rgbd.rgb,now:captureHostNow,limit:1),
+                  TripCameraReceipt.fresh(rgbd.depth,now:captureHostNow,limit:1) else {return L("暂无新同步帧，显示已保存的行程")}
+            return L("同步图像与局部深度：无世界位姿")
+        }
+        return captureHandoff.phase != .idle || backgroundMode ? L(captureReasonKey) : nil
+    }
+    private func captureReceiptEvent(_ name:String,force:Bool=false) {
+        guard isRecording else {return}
+        let throttle=ProcessInfo.processInfo.systemUptime
+        guard force || throttle-lastRGBDLog>=8 else {return}
+        lastRGBDLog=throttle
+        let now=captureNow
+        let phase=UIApplication.shared.applicationState
+        var fields=["capture_trip":epoch.uuidString,"system_pip_confirmed":String(systemPiPConfirmed),
+                    "app_state":phase == .background ? "background" : phase == .inactive ? "inactive" : "active",
+                    "source":rgbd.source.rawValue,"reason":captureReasonKey,
+                    "rgb_count":String(rgbd.rgbCount),"depth_count":String(rgbd.depthCount),"registered_pose_count":String(rgbd.poseCount)]
+        for (label,t) in [("rgb",rgbd.rgb),("depth",rgbd.depth),("registered_pose",rgbd.pose)] {
+            fields[label+"_fresh"]=String(TripCameraReceipt.fresh(t,now:now,limit:1))
+            if let t {fields[label+"_monotonic_s"]=String(format:"%.6f",t)}
+        }
+        if let n=rgbd.validDepthSamples {fields["valid_local_depth_samples"]=String(n)}
+        if let d=rgbd.localMedianMeters {fields["local_median_m"]=String(format:"%.3f",d)}
+        if name.hasPrefix("capture.native."),let nativeRGBD {fields["native_detail"]=String(nativeRGBD.lastDiagnostic.prefix(256))}
+        Diagnostics.shared.event(name,fields)
+    }
+    // The player's *native* transition is necessary. A switch, an iOS scene
+    // event, or the existence of a camera device never authorizes acquisition.
+    func tripPiPCaptureWillStart() {
+        guard isRecording,AppSettings.shared.enableBackgroundRecording,
+              (cameraActive || cameraWasRunningAtResignation),
+              (usingReturnCamera || AppSettings.shared.coreNavMode == .fusion) else {return}
+        captureHandoff.willStart()
+        attemptTripCapture()
+    }
+    func tripPiPCaptureDidStart() {
+        systemPiPConfirmed=true;captureHandoff.didStart()
+        captureReceiptEvent("capture.system_pip_did_start",force:true)
+    }
+    func tripPiPCaptureEnded() {
+        systemPiPConfirmed=false;captureReceiptEvent("capture.system_pip_handoff_ended",force:true)
+        endTripPiPCapture()
+    }
+    private func attemptTripCapture() {
+        guard captureHandoff.phase == .requested else {return}
+        let background=UIApplication.shared.applicationState == .background || backgroundMode
+        let allowed=isRecording && AppSettings.shared.enableBackgroundRecording &&
+            AVCaptureDevice.authorizationStatus(for:.video) == .authorized && UIApplication.shared.isProtectedDataAvailable
+        guard let token=captureHandoff.acquire(permitted:allowed,inBackground:background,arPaused:!cameraActive && cameraWasRunningAtResignation) else {
+            if captureHandoff.phase == .idle {
+                captureReasonKey=background ? "退到后台后不新开相机，保留行程快照" : "没有可用的摄像头授权，保留行程快照"
+                captureReceiptEvent("capture.handoff_unavailable",force:true)
+            }
+            return
+        }
+        let service=nativeRGBD ?? TripSynchronizedCamera(); nativeRGBD=service
+        let trip=epoch
+        service.startIfEligible(arKitPaused:true,onState:{ [weak self] state in
+            guard let self,self.isRecording,self.epoch==trip,self.captureHandoff.accepts(token) else {return}
+            self.acceptNativeState(state)
+        },onObservation:{ [weak self] frame in
+            guard let self,self.isRecording,self.epoch==trip,self.captureHandoff.acceptsMeasurement(token),
+                  UIApplication.shared.isProtectedDataAvailable else {return}
+            let firstPair=self.rgbd.source != .avLocal || self.rgbd.rgb == nil
+            if self.rgbd.source != .avLocal {self.rgbd.begin(.avLocal)}
+            guard self.rgbd.acceptAV(color:frame.colorTime,depth:frame.depthTime,valid:frame.validDepthSamples,
+                                     range:frame.medianRange,now:self.captureHostNow) else {return}
+            self.captureReasonKey="已收到真实同步帧，无世界配准位姿"
+            self.captureReceiptEvent("capture.rgbd",force:firstPair)
+            if firstPair {self.updateLiveActivity();self.tripCaptureStatusDidChange?()}
+            else {self.tripMediaDidChange?()}
+        })
+    }
+    private func acceptNativeState(_ state:TripRGBDCaptureState) {
+        switch state {
+        case .starting,.awaitingFrames,.receiving:
+            // Even an AVFoundation running notification is not a measurement.
+            if rgbd.source != .avLocal {captureReasonKey="等待真实同步图像与深度帧"}
+        case .unsupported: captureReasonKey="系统未允许当前相机多任务采集，保留行程快照"
+        case .unauthorized: captureReasonKey="没有可用的摄像头授权，保留行程快照"
+        case .unprepared: captureReasonKey="无法安全交接摄像头，保留行程快照"
+        case .interrupted: captureReasonKey="同步相机已中断，保留行程快照"
+        case .failed: captureReasonKey="同步相机不可用，保留行程快照"
+        case .stopped: captureReasonKey="同步相机已停止，保留行程快照"
+        }
+        captureReceiptEvent("capture.native."+state.rawValue,force:true)
+        tripCaptureStatusDidChange?()
+        switch state {
+        case .starting,.awaitingFrames,.receiving: break
+        default: endTripPiPCapture(preserveReason:true)
+        }
+    }
+    func endTripPiPCapture(preserveReason:Bool=false) {
+        let wasActive=captureHandoff.phase == .trying || captureHandoff.phase == .requested
+        guard let fence=captureHandoff.release() else {return}
+        if wasActive && !preserveReason {captureReasonKey="同步相机已停止，保留行程快照"}
+        captureReceiptEvent("capture.release",force:true)
+        if rgbd.source == .avLocal {rgbd.begin(.none);updateLiveActivity()}
+        let trip=epoch
+        nativeRGBD?.stop { [weak self] in
+            guard let self,self.captureHandoff.released(fence) else {return}
+            if self.isRecording,self.epoch==trip {self.captureReceiptEvent("capture.hardware_released",force:true)}
+            let resume=self.pendingARResume; self.pendingARResume=nil
+            resume?()
+        }
+        tripCaptureStatusDidChange?()
+    }
+    private func afterNativeRelease(_ resume:@escaping ()->Void)->Bool {
+        guard captureHandoff.phase == .trying || captureHandoff.phase == .releasing else {return false}
+        pendingARResume=resume
+        endTripPiPCapture()
+        return true
+    }
+    @objc private func cameraDataProtected() {endTripPiPCapture()}
+
     private var cameraFeedUptime = -Double.infinity
     var cameraFeedPresentation: NavigationReadout.CameraFeed {
-        NavigationReadout.CameraFeed.state(recording:isRecording,foreground:awake && !backgroundMode,
+        if isRecording,rgbd.source == .avLocal,TripCameraReceipt.fresh(rgbd.rgb,now:captureHostNow,limit:1),
+           TripCameraReceipt.fresh(rgbd.depth,now:captureHostNow,limit:1) {return .receivedLocalPair}
+        return NavigationReadout.CameraFeed.state(recording:isRecording,foreground:awake && !backgroundMode,
             camera:cameraActive,interrupted:confidence=="Interrupted",lastFrame:cameraFeedUptime,
             now:ProcessInfo.processInfo.systemUptime)
     }
@@ -305,6 +452,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     // Passive video display hook only. No effect on sensor configuration or scheduling.
     var tripMediaDidChange:(() -> Void)?
+    var tripCaptureStatusDidChange:(() -> Void)?
 
     private func publish(_ output: PresentationPolicy.Output) {
         tripMediaDidChange?()
@@ -641,6 +789,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         location.pausesLocationUpdatesAutomatically = false
         let center = NotificationCenter.default
         center.addObserver(self, selector:#selector(resignActive), name:UIApplication.willResignActiveNotification, object:nil)
+        center.addObserver(self, selector:#selector(cameraDataProtected), name:UIApplication.protectedDataWillBecomeUnavailableNotification, object:nil)
         center.addObserver(self, selector:#selector(background), name:UIApplication.didEnterBackgroundNotification, object:nil)
         center.addObserver(self, selector:#selector(resume), name:UIApplication.didBecomeActiveNotification, object:nil)
         for orphan in Activity<INSActivityAttributes>.activities {
@@ -820,6 +969,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func startRecording(returning: Bool = false, historyID: UUID? = nil, waypoint: Bool = false, slot:Int = 0, goal:PersonalRouteGoal? = nil, maps:[TripAutomaticReturn.Map] = [], selectedPoint:Bool = false, manualPath: [Vector]? = nil) {
         guard !isRecording, motion.isDeviceMotionAvailable else { return }
+        pendingARResume=nil;cameraWasRunningAtResignation=false;systemPiPConfirmed=false;rgbd=TripCameraReceipt();lastRGBDLog = -.infinity
+        captureReasonKey="尚未获取同步相机数据"
         UIApplication.shared.isIdleTimerDisabled = true
         let s = AppSettings.shared
         config = SamplingPolicy()
@@ -1078,6 +1229,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         closeStepInterval()
         let end = closingAt ?? Date()
         closingAt = nil
+        pendingARResume=nil;cameraWasRunningAtResignation=false;endTripPiPCapture()
+        captureReceiptEvent("capture.trip_end",force:true);rgbd.begin(.none)
         scene.clearAll() // A stopped trip may only be restored from explicitly saved local maps.
         recordTransition("record.stop")
         finishHistoryReturn()
@@ -1322,9 +1475,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard isRecording else { return }
         drainMotion()
         writer?.flush(nav.distance)
+        if cameraActive {cameraWasRunningAtResignation=true}
         resumePausedSession = cameraActive && !localization.searching
         scene.sealForReview()
         suspendCamera()
+        attemptTripCapture()
     }
 
     private func suspendCamera() {
@@ -1332,6 +1487,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         localization.cancel()
         let wasActive=cameraActive
         cameraActive=false
+        if rgbd.source == .arScene {
+            captureReceiptEvent("capture.ar_pausing",force:true);rgbd.begin(.none)
+            captureReasonKey="相机已暂停，未采集新帧"
+        }
         if isRecording && wasActive { drainMotion() }
         cameraFeedUptime = -.infinity
         arSession.pause()
@@ -1360,6 +1519,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         setModelContext(.inactive)
         scene.sealForReview() // Also handles transitions with no prior resignation callback.
         if cameraActive { suspendCamera() }
+        if captureHandoff.phase == .requested {
+            // If AVKit delivered no foreground handoff, background entry isn't
+            // a second opportunity to open hardware.
+            _=captureHandoff.acquire(permitted:false,inBackground:true,arPaused:!cameraActive)
+            captureReasonKey="退到后台后不新开相机，保留行程快照"
+            captureReceiptEvent("capture.handoff_unavailable",force:true)
+        }
         drainMotion()
         if !AppSettings.shared.enableBackgroundRecording { stopRecording(); return }
         let task: UIBackgroundTaskIdentifier = writer == nil ? .invalid : UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
@@ -1383,6 +1549,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         refreshMeasurementClock(uptime:ProcessInfo.processInfo.systemUptime,wall:Date(),refreshSession:true)
         drainMotion()
         let wasBackground = backgroundMode
+        cameraWasRunningAtResignation=false;endTripPiPCapture()
         backgroundMode = false
         scene.refresh(at:ProcessInfo.processInfo.systemUptime)
         configureBeaconObservation()
@@ -1403,7 +1570,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func runCamera(reset: Bool) {
-        guard isRecording, !backgroundMode, UIApplication.shared.applicationState == .active else { return }
+        guard isRecording, (usingReturnCamera || AppSettings.shared.coreNavMode == .fusion),
+              !backgroundMode, UIApplication.shared.applicationState == .active else { return }
+        let trip=epoch
+        if afterNativeRelease({[weak self] in guard let self,self.epoch==trip else {return}; self.runCamera(reset:reset)}) {return}
+        rgbd.begin(.arScene)
+        captureReasonKey="等待真实同步图像与深度帧"
         releaseVisual()
         cameraActive = true
         cameraFeedUptime = -.infinity
@@ -1424,6 +1596,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
             if AppSettings.shared.coreNavMode == .pureIMU {
                 usingReturnCamera=false;cameraActive=false;cameraFeedUptime = -.infinity;arSession.pause()
+                rgbd.begin(.none);captureReasonKey="相机已暂停，未采集新帧"
                 confidence="Paused";releaseVisual();statusText="INS"
             } else { runCamera(reset:true) }
             // Keep the explicit selection awaiting a real match. Never silently
@@ -1446,13 +1619,19 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func restoreCamera() {
-        guard !localization.busy,!localization.searching else { return }
+        guard isRecording,!backgroundMode,UIApplication.shared.applicationState == .active,
+              (usingReturnCamera || AppSettings.shared.coreNavMode == .fusion),
+              !localization.busy,!localization.searching else { return }
+        let trip=epoch
+        if afterNativeRelease({[weak self] in guard let self,self.epoch==trip else {return}; self.restoreCamera()}) {return}
+
         if historyGuidanceRequested,mapSearch?.current==nil {
             guard !retryRequired else { return }
             resetHistoryPass()
         }
         if historyGuidanceRequested && unsafeForWalkingMap { localization.message="未找到可信的当前匹配，自动回溯已暂停";return }
         releaseVisual()
+        rgbd.begin(.arScene);captureReasonKey="等待真实同步图像与深度帧"
         cameraActive = true
         cameraFeedUptime = -.infinity
         cameraStart = ProcessInfo.processInfo.systemUptime
@@ -1477,6 +1656,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func switchNavMode(to mode: CoreNavMode) {
         AppSettings.shared.coreNavMode = mode
+        if mode == .pureIMU {pendingARResume=nil;cameraWasRunningAtResignation=false;endTripPiPCapture()}
         movingCalibration.reset()
         guard isRecording else { return }
         usingReturnCamera = false
@@ -1509,6 +1689,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if historyGuidanceRequested { resetHistoryPass() }
         releaseVisual()
         cameraFeedUptime = -.infinity
+        if rgbd.source == .arScene {captureReceiptEvent("capture.ar_interrupted",force:true);rgbd.begin(.none)}
+        captureReasonKey="同步相机已中断，保留行程快照"
         confidence = "Interrupted"
         updateLiveActivity()
     }
@@ -1531,8 +1713,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard closingAt == nil,cameraActive,isRecording,frame.timestamp>=cameraStart,frame.timestamp>nav.visualTime,
-              abs(ProcessInfo.processInfo.systemUptime-frame.timestamp)<0.25 else { return }
+        let now=ProcessInfo.processInfo.systemUptime
+        guard closingAt == nil,cameraActive,isRecording,awake,!backgroundMode,
+              frame.timestamp>=cameraStart,frame.timestamp>nav.visualTime,rgbd.source == .arScene else {return}
+        let image=frame.capturedImage,depth=frame.sceneDepth?.depthMap
+        guard rgbd.acceptAR(time:frame.timestamp,now:now,
+               hasRGB:CVPixelBufferGetWidth(image)>0 && CVPixelBufferGetHeight(image)>0,
+               hasDepth:depth.map {CVPixelBufferGetWidth($0)>0 && CVPixelBufferGetHeight($0)>0} ?? false) else {return}
+        defer {captureReceiptEvent("capture.ar")}
         cameraFeedUptime = frame.timestamp
         let settings = AppSettings.shared
         // Local depth display is independent of world tracking. Vehicle/interior
@@ -1712,6 +1900,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let footFrame = pedestrianFrame(at:frame.timestamp)
         let crediblePose = accepted && confidence=="Normal" && bridge.ready && rotationSpeed<1.6 &&
             !localization.searching && !waitingForEndpoint && abs(bridge.yawResidual ?? 0)<0.22
+        if crediblePose {rgbd.registeredARPose(time:frame.timestamp)}
         if !footFrame || !crediblePose { sceneSpeed = PhoneSceneSpeed(); footStopWitness = FootSceneStopWitness() }
         else if sceneSpeed.wantsFrame(frame.timestamp) {
             let pose = PhoneSceneSpeed.Pose(time:frame.timestamp,point:arPosition,

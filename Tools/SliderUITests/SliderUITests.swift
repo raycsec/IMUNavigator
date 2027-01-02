@@ -276,6 +276,20 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
+    func testNoTripCameraReceiptDoesNotInventRGBDepthOrPose() {
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments=["--preview-settings","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch();defer{app.terminate()}
+        let privacy=app.buttons["settings.privacy"]
+        XCTAssertTrue(privacy.waitForExistence(timeout:12),app.debugDescription);privacy.tap()
+        let receipt=app.descendants(matching:.any).matching(identifier:"privacy.camera.rgbd").firstMatch
+        for _ in 0..<6 where !receipt.exists {app.swipeUp()}
+        XCTAssertTrue(receipt.waitForExistence(timeout:5),app.debugDescription)
+        XCTAssertTrue(receipt.label.contains("Not recording"),receipt.debugDescription)
+        XCTAssertFalse(app.buttons["trip.overview.close"].exists)
+    }
+
+    @MainActor
     func testSingleAutomaticPiPSettingAndNoForegroundMini() {
         let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         app.launchArguments=["--preview-settings","--preview-route","--audit-system-pip",

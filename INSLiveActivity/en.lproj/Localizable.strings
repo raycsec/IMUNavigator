@@ -50,3 +50,4 @@
 "前台已收到相机帧" = "Camera frames received in foreground";
 "上次测速" = "Last speed reading";
 "等待更新" = "Awaiting update";
+"上次收到同步图像与局部深度，无配准位姿" = "Last image and local depth received; no registered pose";

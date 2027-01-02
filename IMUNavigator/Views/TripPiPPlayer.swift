@@ -35,6 +35,14 @@ extension EnvironmentValues {
     private var summaryEpoch:UInt64=0, lastShownEpoch:UInt64?
     var requestOverview: (() -> Void)?
     var restoreNavigation: (() -> Void)?
+    enum CaptureEvent { case willStart, didStart, ended }
+    var captureEvent:((CaptureEvent)->Void)?
+    private var captureHandoffOpen=false
+    private var suspensionObservation:NSKeyValueObservation?
+    private func closeCaptureHandoff() {
+        guard captureHandoffOpen else {return}
+        captureHandoffOpen=false;captureEvent?(.ended)
+    }
     private var lifecycle = TripPiPLifecycle()
     private var enabled = false, navigation = false, background = false
     private var started = false, starting = false, restoring = false, manualPause = false
@@ -98,6 +106,12 @@ extension EnvironmentValues {
             controller.delegate=self; controller.requiresLinearPlayback=true
             controller.canStartPictureInPictureAutomaticallyFromInline=false
             pip=controller
+            suspensionObservation=controller.observe(\.isPictureInPictureSuspended,options:[.new]) { [weak self,weak controller] _,_ in
+                Task { @MainActor in
+                    guard let self,let controller,self.pip===controller,controller.isPictureInPictureSuspended else {return}
+                    self.closeCaptureHandoff()
+                }
+            }
             observation=controller.observe(\.isPictureInPicturePossible,options:[.initial,.new]) { [weak self,weak controller] _,_ in
                 Task { @MainActor in
                     guard let self, let controller,self.pip === controller else {return}
@@ -250,6 +264,7 @@ extension EnvironmentValues {
         try? a.setCategory(old.0,mode:old.1,options:old.2)
     }
     func tearDown() {
+        closeCaptureHandoff();suspensionObservation?.invalidate();suspensionObservation=nil
         timeout?.cancel();timeout=nil
         freshness?.cancel();freshness=nil;lastFresh = -.infinity
         observation?.invalidate();observation=nil
@@ -264,6 +279,7 @@ extension EnvironmentValues {
     }
     func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
         guard pip===c else {return}
+        if !captureHandoffOpen {captureHandoffOpen=true;captureEvent?(.willStart)}
         starting=true;acceptsOverview=true;presentStagedOverview();requestOverview?()
     }
     func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {
@@ -273,6 +289,7 @@ extension EnvironmentValues {
         #if DEBUG
         actualStarts += 1
         #endif
+        if captureHandoffOpen {captureEvent?(.didStart)}
         lifecycle.didStart();status = .active;lastOutcomeReason=nil;acceptsOverview=true;presentStagedOverview();requestOverview?()
         if !background && UIApplication.shared.applicationState == .active {restoring=true;c.stopPictureInPicture()}
     }
@@ -303,6 +320,7 @@ extension EnvironmentValues {
     }
     func pictureInPictureController(_ c: AVPictureInPictureController,setPlaying playing:Bool) {
         guard pip===c else {return};manualPause = !playing
+        if !playing {closeCaptureHandoff()}
         c.invalidatePlaybackState();if playing {requestOverview?()}
     }
     func pictureInPictureControllerTimeRangeForPlayback(_ c:AVPictureInPictureController)->CMTimeRange {

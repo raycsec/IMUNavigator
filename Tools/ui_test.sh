@@ -59,6 +59,7 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testCameraFreeStartCalibrationChoices \
   -only-testing:SliderUITests/SliderUITests/testYawUnderEngineUpdates \
   -only-testing:SliderUITests/SliderUITests/testRealLocationPrivacyDecisionAndReturn \
+  -only-testing:SliderUITests/SliderUITests/testNoTripCameraReceiptDoesNotInventRGBDepthOrPose \
   -only-testing:SliderUITests/SliderUITests/testSingleAutomaticPiPSettingAndNoForegroundMini \
   -only-testing:SliderUITests/SliderUITests/testAutomaticPiPHomeAndRestoreNoForegroundMini \
   -only-testing:SliderUITests/SliderUITests/testFiniteHistoryMovieAtSystemPlayerEntry \
