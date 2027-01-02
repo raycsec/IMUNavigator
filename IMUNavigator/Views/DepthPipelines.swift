@@ -233,6 +233,7 @@ nonisolated final class DepthRenderer: @unchecked Sendable {
                     let name = ok ? "depth.ready" : "depth.error"
                     let value = ok ? "ready" : (completed.error?.localizedDescription ?? "Metal command incomplete")
                     try? value.write(to:URL.documentsDirectory.appendingPathComponent(name),atomically:true,encoding:.utf8)
+                    SimulatorPreviewAudit.note(ok ? (historyCount>0 ? "gpu-history-complete" : "gpu-live-only") : "gpu-error")
                 }
                 #endif
                 DispatchQueue.main.async { completion(ok ? nil : "点云渲染中断",ok ? historyCount : 0) }
