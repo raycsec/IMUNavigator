@@ -13,6 +13,10 @@
 | The orbit camera evidence was empty before a gesture. | Read the actual active renderer’s POV on demand in simulator diagnostics. Missing data still fails. |
 | Cloud restore did not reach a verified background state in 430. | Keep default PiP behavior unchanged; require actual OS background/suspended, foreground, the same scene and process, and compact points without new frames. |
 
+## Equal-title archive checks
+
+The locally executed production reducer/filesystem test uses two synthetic originals, a valid SQLite file and a JSON file with the same displayed stem but different paths, archive UUIDs and SHA-256 identities. A canceled button activation cannot borrow a newer confirmation, even on the same URL. Only a newly armed B is removed; A is reread and compared by exact bytes. Both library rows and detail commands capture a file revision before removal. The native test extends an existing case to scroll, switch rows, filter and confirm through accessible row controls; it has not been rerun in the candidate. A normal focusable ellipsis replaces a trailing chevron, never deletes by itself, and uses the same reducer as swipe/keyboard/VoiceOver actions. Physical assistive hardware is not part of this local proof.
+
 ## CI evidence & release conditions
 
 Use one standard runner and one simulator UI invocation. Application-level supervision interrupts at 48 minutes, with a 55-minute UI step and 105-minute job deadline to leave time for evidence. This is not an unbounded retry. On a nonzero test result or internal deadline the run fails. Console case observations and synthetic-fixture SHA-256 receipts aid diagnosis, never acceptance. A killed host may still lose partial artifacts.
