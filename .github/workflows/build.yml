@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/phone-navigation-b428]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/phone-navigation-b428, feature/phone-navigation-b429]
   workflow_dispatch:
 permissions:
   contents: read
@@ -270,6 +270,11 @@ jobs:
           name: phone-native-ui-evidence
           if-no-files-found: warn
           path: ${{ runner.temp }}/imu-ui-evidence
+      - name: Pin the complete 429 UI acceptance gate
+        if: ${{ success() && github.ref == 'refs/heads/feature/phone-navigation-b429' }}
+        run: |
+          set -euo pipefail
+          python3 -B Tools/verify_phone_ui_run.py --require-count 25 "$RUNNER_TEMP/imu-ui-evidence/summary.json"
       - name: Verify and package unsigned IPA
         id: package
         run: |
@@ -282,6 +287,13 @@ jobs:
           python3 Tools/verify_ipa.py IMUNavigator_Feather_STORE.ipa --require-iphone-landscape
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/IMUNavigator.app/Info.plist)
           [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" ]]; then
+            test "$VERSION" = "4.2.9"
+            for info in Payload/IMUNavigator.app/Info.plist Payload/IMUNavigator.app/PlugIns/INSLiveActivityExtension.appex/Info.plist; do
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "4.2.9"
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "429"
+            done
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           shasum -a 256 IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -293,7 +305,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/phone-navigation-b428') && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/phone-navigation-b428' || github.ref == 'refs/heads/feature/phone-navigation-b429') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -313,6 +325,7 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/fix/3d-hud-b426" ]]; then TAG="v4.2.6-b426-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/fix/phone-navigation-b427" ]]; then TAG="v4.2.7-b427-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b428" ]]; then TAG="v4.2.8-b428-beta.1"; fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" ]]; then TAG="v4.2.9-b429-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
@@ -329,7 +342,17 @@ jobs:
           Commit ${GITHUB_SHA}
           [GitHub Actions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
           EOF
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" ]]; then
+            cat >> notes.md <<'EOF'
+
+          429：系统画中画复用原行程小窗的 SceneKit 场景，前台不另开小窗。离开实时相机/三维导航后是否进入画中画由 iOS 决定。系统允许时尝试交接已授权的摄像头，真实的同步 RGB/局部深度观察与世界配准位姿分开记录。普通 iPhone 可能不具备相机多任务资格；侧载不改变系统权限。
+          The complete 25-case iOS Simulator UI suite is a required gate. Passing it is not physical evidence of cross-app PiP or continued camera/LiDAR acquisition.
+          EOF
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" ]]; then
+              test "$(gh release view "$TAG" --json isPrerelease -q .isPrerelease)" = true
+            fi
             test "$(gh release view "$TAG" --json targetCommitish -q .targetCommitish)" = "$GITHUB_SHA"
             gh release download "$TAG" --dir existing
             cmp existing/IMUNavigator_Unsigned.ipa IMUNavigator_Unsigned.ipa

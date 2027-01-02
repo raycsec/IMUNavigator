@@ -49,8 +49,11 @@ def check_summary(summary: dict, expected: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("summary", nargs="?", type=Path)
+    parser.add_argument("--require-count", type=int, help="also pin the declared suite size for a release")
     args = parser.parse_args()
     names = declared_cases(ROOT)
+    if args.require_count is not None and len(names) != args.require_count:
+        raise ValueError(f"native gate: {len(names)} declared, expected {args.require_count}")
     if args.summary:
         check_summary(json.loads(args.summary.read_text(encoding="utf-8")), len(names))
         print(f"PASS native UI evidence: {len(names)} passed, zero failed/skipped/expected failures")

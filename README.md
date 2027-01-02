@@ -12,6 +12,8 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 [自动画中画、可选的 AVFoundation 同步采集和真机验收](docs/Camera-handoff-429.md)：原行程的记录和前台 ARKit 保留。系统允许才尝试继续图像/深度采集，侧载不改变资格。确有系统窗口和同步采样回调才记为获取；相机局部深度不等于后台 SLAM。未发布、未做真机跨 App 验收。[原行程小窗的实体 SceneKit 组件及后台轻量回退](docs/Trip-inset-429.md)。
 
+[429 独立分支验收记录](https://github.com/raycsec/IMUNavigator/actions/workflows/build.yml?query=branch%3Afeature%2Fphone-navigation-b429)：必须通过回放、模型、签名策略审计、Apple 设备编译、模拟器检查及 **25 项界面测试（零失败、零跳过）**，才发布 `v4.2.9-b429-beta.1` 为预发布，不改变 Latest。预发布资产是普通未签名 IPA、内容相同的 Feather STORE 未签名 IPA 及 SHA-256，不包含证书。工作流绿灯不能替代实体 iPhone 上的跨 App 小窗或连续同步图像/深度测试。
+
 ## 4.2.8（428）· 途中校准、三维交互与自动画中画
 
 - **途中启动：** 无相机导航可以跳过静止采样直接记录；行进中校准是独立选项。只有时间匹配且一致的地面观测才会校正水平偏差；没有参考时不会补造速度或航向。[校准方式与验收](docs/NoCameraMoving-428.zh-CN.md)
