@@ -1,12 +1,20 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.3.3 候选
+# IMUNavigator · Raysec 4.3.4 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.3.4（434）· 修复 Apple 验收的两个编译阻断
+
+[433 的 Apple 构建记录](https://github.com/raycsec/IMUNavigator/actions/runs/53294873106)：设备版和模拟器版编译、表示层与实时活动、路线与归档、模型与诊断、配对 Core ML 均通过。独立回放缺少 CoreGraphics 导入；界面测试附件用了新版 SDK 已移除的坐标格式化函数，**28 个界面用例实际运行了 0 个**。433 没有生成 IPA。
+
+434 为独立回放显式导入 CoreGraphics，历史记录侧滑附件用 Swift 字符串记录实际起止坐标。手势、断言、28 个用例、逐文件核验、发布条件均不变；这些是测试编译修正，不是真机行为已通过的证明。
+
+**English:** Build 433 did not reach any of its 28 native UI cases. Build 434 keeps the same interaction and release gates. An unsigned prerelease requires all gates to pass on this commit.
 
 ## 4.3.3（433）· 历史记录和画中画开关
 

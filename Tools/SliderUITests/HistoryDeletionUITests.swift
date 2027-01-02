@@ -44,7 +44,7 @@ extension SliderUITests {
             root.withOffset(CGVector(dx:p.x-origin.x,dy:p.y-origin.y))
         }
         let trace=XCTAttachment(string:"URL control: "+row.identifier+"; window/body: "+native.record +
-            "; from: "+NSStringFromCGPoint(points.from)+"; to: "+NSStringFromCGPoint(points.to))
+            "; from: \(points.from); to: \(points.to)")
         trace.name="Measured archive swipe"; trace.lifetime = .keepAlways; add(trace)
         at(points.from).press(forDuration:0.08,thenDragTo:at(points.to))
         return points.from.y
