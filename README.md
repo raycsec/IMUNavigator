@@ -1,12 +1,22 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.3.0 候选
+# IMUNavigator · Raysec 4.3.1 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.3.1（431）· 轨迹库、画中画与原生验证
+
+「历史」仍然在行内确认删除，不会因为第一次完整左滑就删除文件。详情和诊断中的独立危险操作仍需点居中系统弹窗确认。画中画继续使用单一系统设置；前台不增加小窗，不会因模拟器显示一个开关就把后台摄像或 LiDAR 记作实际发生。
+
+[430 的 iOS 原生运行](https://github.com/raycsec/IMUNavigator/actions/runs/53262832509) 在 30 分钟步骤上限终止。控制台可核实 16 项通过、8 项失败：行内确认、取消、重启，以及切换目标后再滑动的两项通过；详情弹窗测试在进入详情前失败，没有验证到弹窗位置。其余 4 项无终态，其中 1 项已开始。没有可据以宣称全部成功的 XCResult。
+
+431 合入[画中画设置与真实系统转场](docs/Trip-PiP-settings-and-home.md)、[相机状态朗读与当前渲染器矩阵](docs/Orbit-and-camera-accessibility-430.md)修订。验收仍要求本提交的 28 项全部通过，零失败、零跳过；每个为测试创建的文件另按实际字节核对。CI 只使用一次有界的模拟器 UI 运行：实际测试最多 48 分钟，预留终止和导出证据的时间。中断时保留已观测到的用例与样本 SHA；这些诊断记录不替代 XCResult，也不允许发布。候选在新一轮 Apple 测试前尚非可安装预发布。
+
+**English:** Inline confirmation and centered alerts are distinct. Partial simulator logs and fixture digests help diagnose failures, but an interrupted run cannot release an IPA. Physical-device PiP and background RGB-D still require authorized device testing.
 
 ## 4.3.0（430）· 轨迹库删除
 
