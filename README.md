@@ -8,15 +8,13 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
 
-## 4.2.8（428）· 无相机导航途中启动
+## 4.2.8（428）· 途中校准、三维交互与自动画中画
 
-无相机模式可一键开始记录，不再强制先停下五秒。「先做静止校准」是可选项；「行进中校准」也可单独关闭。启用时只在有足够时间对齐的运动和地面参考证据后校正水平偏差；没有参考时照常记录，但不会凭空产生可靠速度/方向。详见[工作方式、限制与验收](docs/NoCameraMoving-428.zh-CN.md)。这是独立候选，不代表已通过 iPhone 真机测试或已经发布。
+- **途中启动：** 无相机导航可以跳过静止采样直接记录；行进中校准是独立选项。只有时间匹配且一致的地面观测才会校正水平偏差；没有参考时不会补造速度或航向。[校准方式与验收](docs/NoCameraMoving-428.zh-CN.md)
+- **三维视图：** 航向与按钮各占一行，不因开关渲染统计而消失。可平移、旋转、缩放或重新跟随；手动查看不会改变已记录的坐标。网格间距、轨迹三角面与点云有不同含义。[手势与统计说明](#3d-viewport-interaction-428-candidate)
+- **系统画中画：** “设置 → 显示与实时活动 → 后台自动画中画”是唯一开关。记录中从实时三维或相机导航画面切走时，由 iOS 决定是否弹出；前台没有额外小窗。地图、平面视图或系统不允许时，改用已授权的常规后台导航。历史行程仍可播放、导出，实时活动独立运行。下文 425 的手动入口仅指旧版。[支持范围与真机测试步骤](docs/System-PiP-428.md)
 
-**English:** Start a camera-free trip without waiting for stationary calibration. Stationary sampling and in-motion learning are independent choices. Only consistent, time-aligned ground references can support horizontal correction; unobserved speed and direction remain unknown.
-
-## 428 候选 · 自动系统画中画（未验收发布）
-
-行程记录中，打开“设置 → 显示与实时活动 → 后台自动画中画”，从有实时画面的三维或相机导航退到后台时，iOS 可以显示系统画中画。前台没有额外小窗，也不用点播放按钮。下文 425 的手动入口仅指旧版。[支持范围、设备测试步骤与 Apple API](docs/System-PiP-428.md)。
+**English:** Start and calibrate in motion when trustworthy references exist. Inspect the 3D route without moving the recorded path; heading remains independent of statistics. One setting enables automatic system PiP from eligible visible navigation video, with no foreground miniature. Candidate status does not imply physical-device validation.
 
 ## 4.2.7（427）· 速度校准、双轨地图与记录恢复
 
