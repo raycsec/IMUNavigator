@@ -276,13 +276,7 @@ private struct DisplayModeButton: UIViewRepresentable {
                 guard ProcessInfo.processInfo.arguments.contains("--audit-display-hit-target") else {
                     return super.accessibilityValue
                 }
-                guard let window, window.isKeyWindow, let scene = window.windowScene,
-                      scene.activationState == .foregroundActive else { return nil }
-                let rect = convert(bounds,to:window)
-                guard let hit = window.hitTest(CGPoint(x:rect.midX,y:rect.midY),with:nil),
-                      hit === self || hit.isDescendant(of:self) else { return nil }
-                let r = window.convert(rect,to:scene.screen.coordinateSpace)
-                return [r.minX,r.minY,r.width,r.height].map { String(Double($0)) }.joined(separator:";")
+                return activeScreenTarget()?.record
             }
             set { super.accessibilityValue = newValue }
         }
