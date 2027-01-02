@@ -153,18 +153,11 @@ private struct ArchiveList: View, Equatable {
         let confirmation = actions.confirmation(for:id)
         HStack(spacing:8) {
             if confirmation == nil {
-                Button {
+                ArchiveOpenControl(file:file,activate:{
                     if actions.phase != .closed { actions.reset() }
                     else { path.append(id) }
-                } label: {
-                    archiveRow(file)
-                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("history.archive."+id.lastPathComponent)
-                .accessibilityAction(named:Text("显示操作")) { actions.reveal(id) }
-                .accessibilityAction(named:Text("删除")) { actions.arm(id) }
+                },reveal:{ actions.reveal(id) },arm:{ actions.arm(id) })
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .onKeyPress(.delete) { actions.arm(id); return .handled }
             }
             if let confirmation {
@@ -251,21 +244,6 @@ private struct ArchiveList: View, Equatable {
                 files.removeAll { $0.id == id }
             } catch { failure = error.localizedDescription }
         }
-    }
-
-    private func archiveRow(_ file:ArchiveFile) -> some View {
-        let date = file.date.formatted(date:.numeric,time:.standard)
-        return HStack(spacing:12) {
-            Image(systemName:file.format == "SQLite" ? "externaldrive.fill" : "doc.text.fill")
-                .font(.body).foregroundStyle(Color.rayAccent).frame(width:36,height:36)
-                .background(Color.rayInset,in:.rect(cornerRadius:11))
-            VStack(alignment:.leading,spacing:5) {
-                Text(file.name ?? date).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                let size = ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)
-                Text([file.name == nil ? nil : date,file.format,size].compactMap { $0 }.joined(separator:" · "))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }.padding(.vertical,5)
     }
 
     private func load() async {
@@ -625,6 +603,10 @@ struct SessionDetailView: View {
             if data.endTime==nil {
                 Text(LF("无结束时间 · %lld 个原始记录点",Int64(goalSamples.count)))
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("history.noEnd")
+                    #if DEBUG && targetEnvironment(simulator)
+                    // The UUID decoded from the reopened archive (not its name).
+                    .accessibilityValue(Text(verbatim:data.id.uuidString))
+                    #endif
             }
             if !compact {
                 HStack {

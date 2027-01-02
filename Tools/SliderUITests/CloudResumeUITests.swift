@@ -105,15 +105,17 @@ extension SliderUITests {
         app.terminate()
         XCTAssertEqual(app.state,.notRunning)
         // Different process with no motion fixture and no test-only recovery call.
-        app.launchArguments=options
+        app.launchArguments=options+["--audit-archive-hit-target"]
         app.launch()
         let row=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND identifier ENDSWITH %@",
             "history.archive.INS_","_"+id+".json")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:20),app.debugDescription)
-        row.tap()
+        requireInteractiveForeground(app)
+        tapNativeTarget(row,in:app)
         let summary=app.staticTexts["history.noEnd"]
         XCTAssertTrue(summary.waitForExistence(timeout:15),app.debugDescription)
         XCTAssertEqual(summary.label,"No end time · "+String(count)+" original samples")
+        XCTAssertEqual(summary.value as? String,id,"History must decode this interrupted trip, not another row")
         XCTAssertTrue(app.staticTexts["1.0 m"].exists,app.debugDescription)
         let evidence=XCTAttachment(screenshot:app.screenshot())
         evidence.name="Recovered interrupted trip · second process"; evidence.lifetime = .keepAlways; add(evidence)

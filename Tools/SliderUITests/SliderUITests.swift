@@ -39,7 +39,7 @@ final class SliderUITests: XCTestCase {
 
     /// Only geometry comes from the app. Deliver one physical tap, then the
     /// independent visible-state assertions must prove the intended transition.
-    @MainActor private func tapNativeTarget(_ control: XCUIElement, in app: XCUIApplication) {
+    @MainActor func tapNativeTarget(_ control: XCUIElement, in app: XCUIApplication) {
         func read() -> NativeHitTarget? {
             guard let s = control.value as? String else { return nil }
             return NativeHitTarget(record:s)
