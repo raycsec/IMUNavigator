@@ -37,6 +37,35 @@ final class SliderUITests: XCTestCase {
         return start
     }
 
+    /// Only geometry comes from the app. Deliver one physical tap, then the
+    /// independent visible-state assertions must prove the intended transition.
+    @MainActor private func tapNativeTarget(_ control: XCUIElement, in app: XCUIApplication) {
+        func read() -> NativeHitTarget? {
+            guard let s = control.value as? String else { return nil }
+            return NativeHitTarget(record:s)
+        }
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in read() != nil },object:control)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:8),.completed,
+                       "The control must own a visible 44pt hit region in the foreground key window")
+        guard app.state == .runningForeground, control.exists, let target = read() else {
+            XCTFail("Missing foreground measured target: "+control.debugDescription); return
+        }
+        let ax = control.frame
+        let report = XCTAttachment(string:"UIKit window/control="+target.record+"; AX="+control.debugDescription)
+        report.name = "Native hit before " + control.label
+        report.lifetime = .keepAlways
+        add(report)
+        if abs(ax.midX-target.center.x) < 1 && abs(ax.midY-target.center.y) < 1 && control.isHittable {
+            control.tap()
+        } else {
+            // Use actual window/screen points. Never assume a scale factor,
+            // activate a selector, retry the tap, or transform app state.
+            let root = app.coordinate(withNormalizedOffset:.zero)
+            let base = root.screenPoint
+            root.withOffset(CGVector(dx:target.center.x-base.x,dy:target.center.y-base.y)).tap()
+        }
+    }
+
     /// Real departure, settings switch and skip button. A simulator without
     /// factory motion sensors must refuse to fabricate a recording. The
     /// portable replay exercises the numerical acquisition path separately.
@@ -44,15 +73,18 @@ final class SliderUITests: XCTestCase {
     func testCameraFreeStartCalibrationChoices() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
-        app.launchArguments=["-coreNavMode","Blind Mode","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launchArguments=["--audit-display-hit-target","-coreNavMode","Blind Mode","-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch(); defer { app.terminate() }
         _ = departureScreen(app)
         let staticOption = app.buttons["departure.static"]
-        XCTAssertTrue(staticOption.exists && staticOption.isHittable,app.debugDescription); staticOption.tap()
+        XCTAssertTrue(staticOption.exists && staticOption.isHittable,app.debugDescription)
+        XCTAssertEqual(staticOption.label,"Calibrate while stationary first")
+        tapNativeTarget(staticOption,in:app)
         let skip = app.buttons["calibration.skipStatic"]
         let toggle = app.switches["calibration.online"]
         XCTAssertTrue(skip.waitForExistence(timeout:10),app.debugDescription)
-        XCTAssertTrue(toggle.exists)
+        XCTAssertTrue(toggle.exists && toggle.isHittable)
+        XCTAssertEqual(toggle.label,"Calibrate while moving")
         XCTAssertTrue(app.buttons["calibration.static"].exists)
         let initial = toggle.value as? String
         XCTAssertTrue(initial=="0" || initial=="1")

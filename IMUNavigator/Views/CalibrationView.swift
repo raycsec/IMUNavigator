@@ -28,9 +28,8 @@ private struct CalibrationSheet: View, Equatable {
                 VStack(spacing:20) {
                     if let onDone {
                         VStack(alignment:.leading,spacing:12) {
-                            Toggle(isOn:$moving) {
-                                Label("行进中校准",systemImage:"figure.walk")
-                            }.accessibilityIdentifier("calibration.online")
+                            NativeSettingToggle("行进中校准",systemImage:"figure.walk",isOn:$moving,
+                                                identifier:"calibration.online")
                             Text("仅在运动传感器和可靠地速观测吻合时校准；没有参考时仍可记录。")
                                 .font(.footnote).foregroundStyle(.secondary)
                             Button {

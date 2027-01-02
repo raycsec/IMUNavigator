@@ -25,6 +25,17 @@ private enum Display: Int, Hashable {
     }
 }
 
+private enum WorkspaceSheet: Int, Identifiable {
+    case controls, details, calibration
+    var id: Self { self }
+    static var initial: Self? {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--preview-controls") { return .controls }
+        #endif
+        return nil
+    }
+}
+
 private struct NavigationWorkspace: View, Equatable {
     let engine: SensorFusionEngine
     let visible: Bool
@@ -34,13 +45,7 @@ private struct NavigationWorkspace: View, Equatable {
     let vehicle: Bool
     let hasPath: Bool
     @State private var display = Display.initial
-    @State private var showDetails = false
-    #if DEBUG && targetEnvironment(simulator)
-    @State private var showControls = ProcessInfo.processInfo.arguments.contains("--preview-controls")
-    #else
-    @State private var showControls = false
-    #endif
-    @State private var calibrate = false
+    @State private var sheet = WorkspaceSheet.initial
     @State private var expandDepth = false
     @State private var sensorAlert = false
     @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
@@ -49,8 +54,8 @@ private struct NavigationWorkspace: View, Equatable {
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.scenePhase) private var phase
     @AppStorage("tripAutoSystemPiP") private var autoPiP = true
-    private var retainMediaStage: Bool { autoPiP && visible && recording && !showDetails && !calibrate && !showControls && (display == .orbit || display == .camera) && phase != .active }
-    private var displayActive: Bool { visible && phase == .active && !showDetails && !calibrate && !showControls }
+    private var retainMediaStage: Bool { autoPiP && visible && recording && sheet == nil && (display == .orbit || display == .camera) && phase != .active }
+    private var displayActive: Bool { visible && phase == .active && sheet == nil }
     // An inactive foreground scene (for example a permission sheet or a
     // foreground transition) must not replace all camera controls with a
     // Spacer. Keep their layout alive; CameraPixels/DepthScene separately
@@ -58,7 +63,7 @@ private struct NavigationWorkspace: View, Equatable {
     // media source across a possible system PiP transition, not a parallel visible HUD.
     private var stagePresented: Bool {
         displayActive || retainMediaStage || (visible && phase == .inactive && display == .camera &&
-            (camera || previewDepth) && !showDetails && !calibrate && !showControls)
+            (camera || previewDepth) && sheet == nil)
     }
     private var showMap: Bool { (canMap || recording) && gps }
     private var previewDepth: Bool {
@@ -80,7 +85,8 @@ private struct NavigationWorkspace: View, Equatable {
             if visible {
                 if !recording && !hasPath {
                     DepartureView(engine:engine,map:engine.localization,display:$display,
-                                  controls:$showControls,details:$showDetails,start:begin,calibrate:{ calibrate = true })
+                                  controls:{ sheet = .controls },details:{ sheet = .details },
+                                  start:begin,calibrate:{ sheet = .calibration }))
                 } else if vertical == .compact {
                     HStack(spacing:16) {
                         if stagePresented { stage } else { Spacer() }
@@ -119,20 +125,21 @@ private struct NavigationWorkspace: View, Equatable {
         .onChange(of:mode) { _,next in
             if next == .pureIMU && display == .camera { display = .orbit }
         }
-        .sheet(isPresented:$showControls) {
-            NavigationControls(engine:engine)
-                .presentationDetents([.large]).presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented:$showDetails) {
-            NavigationStack {
-                DebugPanelView(engine:engine,initialTab:hasPath ? 3 : 0)
-                    .toolbar {
-                        ToolbarItem(placement:.confirmationAction) { Button("完成") { showDetails = false } }
-                    }
-            }.presentationDetents([.large])
-        }
-        .sheet(isPresented:$calibrate) {
-            CalibrationView(onCalibrationDone:{ engine.startRecording() }).environmentObject(engine)
+        .sheet(item:$sheet) { target in
+            switch target {
+            case .controls:
+                NavigationControls(engine:engine)
+                    .presentationDetents([.large]).presentationDragIndicator(.visible)
+            case .details:
+                NavigationStack {
+                    DebugPanelView(engine:engine,initialTab:hasPath ? 3 : 0)
+                        .toolbar {
+                            ToolbarItem(placement:.confirmationAction) { Button("完成") { sheet = nil } }
+                        }
+                }.presentationDetents([.large])
+            case .calibration:
+                CalibrationView(onCalibrationDone:{ engine.startRecording() }).environmentObject(engine)
+            }
         }
         .alert("无法开始记录",isPresented:$sensorAlert) {
             Button("知道了",role:.cancel) {}
@@ -141,7 +148,7 @@ private struct NavigationWorkspace: View, Equatable {
 
     private var header: some View {
         HStack(spacing:9) {
-            Button { showControls = true } label: {
+            Button { sheet = .controls } label: {
                 SignalStatus(engine:engine)
             }.buttonStyle(.plain).accessibilityLabel("导航设置").accessibilityIdentifier("navigation.controls")
                 .modifier(TripInsetDiagnosticReceipt())
@@ -149,7 +156,7 @@ private struct NavigationWorkspace: View, Equatable {
             if recording && hasPath && !vehicle {
                 ReturnControl(engine:engine,map:engine.localization)
             }
-            Button { showDetails = true } label: {
+            Button { sheet = .details } label: {
                 Image(systemName:"waveform.path").frame(width:24,height:32)
             }.raySecondary().accessibilityLabel("传感器、模型与曲线")
             RouteMenu(engine:engine,map:engine.localization,recording:recording,camera:camera,vehicle:vehicle,
@@ -159,7 +166,7 @@ private struct NavigationWorkspace: View, Equatable {
 
     private var readings: some View {
         VStack(alignment:.leading,spacing:3) {
-            Button { showDetails = true } label: { Readings(engine:engine) }
+            Button { sheet = .details } label: { Readings(engine:engine) }
                 .buttonStyle(.plain).accessibilityHint("轻点查看完整数据").accessibilityIdentifier("navigation.readings")
             if recording && mode == .pureIMU {
                 TimelineView(.periodic(from:.now,by:1)) { _ in
@@ -530,8 +537,8 @@ private struct DepartureView: View {
     let engine: SensorFusionEngine
     @ObservedObject var map: Relocalization
     @Binding var display: Display
-    @Binding var controls: Bool
-    @Binding var details: Bool
+    let controls: () -> Void
+    let details: () -> Void
     let start: () -> Void
     let calibrate: () -> Void
     @AppStorage("cameraFreeMovingCalibration") private var moving = true
@@ -544,7 +551,7 @@ private struct DepartureView: View {
                 HStack {
                     Text("导航").font(.largeTitle.bold())
                     Spacer()
-                    Button { details = true } label: {
+                    Button(action:details) {
                         Image(systemName:"waveform.path").frame(width:24,height:32)
                     }.raySecondary().accessibilityLabel("传感器、模型与曲线")
                     RouteMenu(engine:engine,map:map,recording:false,camera:false,vehicle:engine.transit,
@@ -567,10 +574,10 @@ private struct DepartureView: View {
                         }.labelsHidden().pickerStyle(.menu)
                     }
                     if mode == .pureIMU {
-                        Toggle(isOn:$moving) { Label("行进中校准",systemImage:"figure.walk") }
-                            .accessibilityIdentifier("departure.online")
-                        Button(action:calibrate) { Label("先做静止校准",systemImage:"timer") }
-                            .accessibilityIdentifier("departure.static")
+                        NativeSettingToggle("行进中校准",systemImage:"figure.walk",isOn:$moving,
+                                            identifier:"departure.online")
+                        StationaryCalibrationControl(action:calibrate)
+                            .frame(maxWidth:.infinity,minHeight:44)
                     }
                     Button(action:start) {
                         Label(L(mode == .pureIMU ? "直接开始无相机记录" : "开始导航"),systemImage:"location.fill")
@@ -589,7 +596,7 @@ private struct DepartureView: View {
                         Label("后台记录",systemImage:"clock")
                     }.frame(minHeight:54)
                     Divider()
-                    Button { controls = true } label: {
+                    Button(action:controls) {
                         HStack {
                             Label("导航设置",systemImage:"slider.horizontal.3")
                             Spacer()
