@@ -34,7 +34,7 @@ final class SliderUITests: XCTestCase {
         // Drag the real thumb with a finger, to a screen position derived from UIKit's
         // min/max thumb centers. Do not guess banner bounds, track insets or RTL.
         let geometry=slider.label.split(separator:"|").map(String.init)
-        guard geometry.count==6,geometry.first=="thumb",let lo=Double(geometry[1]),let hi=Double(geometry[2]),
+        guard geometry.count==7,geometry.first=="thumb",let lo=Double(geometry[1]),let hi=Double(geometry[2]),
               let start=Double(geometry[3]),let y=Double(geometry[4]),[lo,hi,start,y].allSatisfy({ $0.isFinite }) else {
             let tree=XCTAttachment(string:"Slider geometry: "+slider.label+"\n"+app.debugDescription)
             tree.name="Missing native thumb geometry";tree.lifetime = .keepAlways;add(tree)
@@ -92,6 +92,21 @@ final class SliderUITests: XCTestCase {
     @MainActor
     func testYawUnderEngineUpdates() throws {
         continueAfterFailure = false
+        // Captured iPhone 17 Pro track geometry. The old intermediate native
+        // thumb x (186.5) cannot substitute for the finger-up coordinate (110.7).
+        let dragMap = try XCTUnwrap(InspectorThumbProjection(minimumX:50.5, maximumX:351.5,
+                                                            thumbX:201.5, fingerX:201.5, thumbWidth:37))
+        XCTAssertEqual(try XCTUnwrap(dragMap.fraction(at:110.7)), 0.2, accuracy:0.001)
+        let reverse = try XCTUnwrap(InspectorThumbProjection(minimumX:351.5, maximumX:50.5,
+                                                            thumbX:201.5, fingerX:207.5, thumbWidth:37))
+        XCTAssertEqual(try XCTUnwrap(reverse.fraction(at:116.7)), 0.8, accuracy:0.001)
+        let trackPress = try XCTUnwrap(InspectorThumbProjection(minimumX:50.5, maximumX:351.5,
+                                                                thumbX:201.5, fingerX:115, thumbWidth:37))
+        XCTAssertEqual(try XCTUnwrap(trackPress.fraction(at:110.7)), 0.2, accuracy:0.001)
+        XCTAssertEqual(reverse.fraction(at:-100), 1)
+        XCTAssertEqual(reverse.fraction(at:1000), 0)
+        XCTAssertNil(dragMap.fraction(at:.nan))
+        XCTAssertNil(InspectorThumbProjection(minimumX:0, maximumX:0, thumbX:0, fingerX:0, thumbWidth:37))
         checkNativeCancelAndRetry()
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         app.launchArguments = ["--preview-settings","--stress-ui","--audit-yaw-touch"]
