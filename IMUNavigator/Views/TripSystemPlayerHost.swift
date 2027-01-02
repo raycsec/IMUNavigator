@@ -178,13 +178,33 @@ struct TripAutoPiPSetting: View {
     // The Settings tab may also be presented alone in preview/test hosts.
     @Environment(\.tripPiPStatusKey) private var presentation
     @Environment(\.tripPiPReceipt) private var receipt
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var probe = SettingTouchProbe()
+    private var auditTouch: Bool { ProcessInfo.processInfo.arguments.contains("--audit-pip-switch-touch") }
+    #endif
     var body:some View {
         Section {
             NativeSettingToggle("后台自动画中画", systemImage: "pip", isOn: $enabled, identifier: "settings.tripAutoPiP")
+                #if DEBUG && targetEnvironment(simulator)
+                .environment(\.settingTouchProbe, auditTouch ? probe : nil)
+                #endif
         } footer: {
-            Text(verbatim:note)
-                .accessibilityIdentifier("settings.tripAutoPiP.note").accessibilityValue(Text(verbatim:receipt))
+            #if DEBUG && targetEnvironment(simulator)
+            if auditTouch {
+                // Only this footer refreshes; the switch's real accessibility
+                // name, value, frame, focus and gesture path are untouched.
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    footer([receipt, probe.record].filter { !$0.isEmpty }.joined(separator: "; "))
+                }
+            } else { footer(receipt) }
+            #else
+            footer(receipt)
+            #endif
         }
+    }
+    private func footer(_ value: String) -> some View {
+        Text(verbatim:note).accessibilityIdentifier("settings.tripAutoPiP.note")
+            .accessibilityValue(Text(verbatim:value))
     }
     private var note:String {
         guard enabled else {return L("已关闭自动画中画，使用常规后台导航")}

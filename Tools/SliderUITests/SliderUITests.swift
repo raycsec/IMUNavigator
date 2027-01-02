@@ -383,7 +383,7 @@ final class SliderUITests: XCTestCase {
         let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         // A -tripAutoSystemPiP override would reside in NSArgumentDomain
         // ahead of the app's writable defaults for this entire process.
-        app.launchArguments=["--preview-settings","--audit-system-pip",
+        app.launchArguments=["--preview-settings","--audit-system-pip","--audit-pip-switch-touch",
                              "-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch();defer{app.terminate()}
         func openDisplay() {
@@ -391,12 +391,50 @@ final class SliderUITests: XCTestCase {
             XCTAssertTrue(display.waitForExistence(timeout:15),app.debugDescription);display.tap()
         }
         openDisplay()
-        let switches=app.switches.matching(identifier:"settings.tripAutoPiP")
-        let control=switches.firstMatch, note=app.staticTexts["settings.tripAutoPiP.note"]
+        // Resolve fresh elements against the current process after every launch.
+        var switches: XCUIElementQuery { app.switches.matching(identifier:"settings.tripAutoPiP") }
+        var control: XCUIElement { switches.firstMatch }
+        var note: XCUIElement { app.staticTexts["settings.tripAutoPiP.note"] }
         func waitForValue(_ desired:String,file:StaticString = #filePath,line:UInt = #line) {
             let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",desired),object:control)
             XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:6),.completed,
                            "Expected native switch value "+desired+": "+app.debugDescription,file:file,line:line)
+        }
+        typealias Measurement = (point: CGPoint, count: Int, pid: Int, raw: String)
+        func measurement() -> Measurement? {
+            guard let raw = note.value as? String else { return nil }
+            let fields = Self.piPReceipt(raw)
+            guard let x = Double(fields["hitX"] ?? ""), x.isFinite,
+                  let y = Double(fields["hitY"] ?? ""), y.isFinite,
+                  let events = Int(fields["valueChanges"] ?? ""), events >= 0,
+                  let pid = Int(fields["pid"] ?? ""), pid > 0 else { return nil }
+            return (CGPoint(x:CGFloat(x),y:CGFloat(y)), events, pid, raw)
+        }
+        func measuredTap(to desired: String, file: StaticString = #filePath, line: UInt = #line) {
+            guard app.state == .runningForeground, control.isHittable else {
+                XCTFail("Switch does not own an interactive screen: "+app.debugDescription,file:file,line:line); return
+            }
+            let ready = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in measurement() != nil },object:note)
+            guard XCTWaiter.wait(for:[ready],timeout:6) == .completed, let before = measurement() else {
+                XCTFail("Switch center did not hit this UISwitch in the active key window: "+note.debugDescription,
+                        file:file,line:line); return
+            }
+            XCTAssertEqual(control.value as? String,desired == "1" ? "0" : "1",file:file,line:line)
+            let face = control.frame
+            let evidence = XCTAttachment(string:"Switch before tap to "+desired+"; AX=\(face); "+before.raw)
+            evidence.name="Physical PiP switch target"; evidence.lifetime = .keepAlways; add(evidence)
+            let root = app.coordinate(withNormalizedOffset:.zero), origin = root.screenPoint
+            // Even if the cached AX ancestors are empty or the framework
+            // chooses another activation point, deliver exactly one real tap.
+            root.withOffset(CGVector(dx:before.point.x-origin.x,dy:before.point.y-origin.y)).tap()
+            waitForValue(desired,file:file,line:line)
+            let changed = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                guard let after = measurement() else { return false }
+                return after.pid == before.pid && after.count == before.count + 1
+            },object:note)
+            XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:6),.completed,
+                           "Expected exactly one native valueChanged. Before: "+before.raw+"; after: "+(note.value as? String ?? "none"),
+                           file:file,line:line)
         }
         // Establish the starting position through the same public control,
         // not a launch argument, a debug reset, or a write to simulator files.
@@ -406,9 +444,9 @@ final class SliderUITests: XCTestCase {
         XCTAssertEqual(control.descendants(matching:.switch).count,0,
                        "The identified target must be the switch itself, not a row around another switch")
         let old=control.value as? String;XCTAssertTrue(old=="0" || old=="1")
-        if old=="0" {control.tap()}
+        if old=="0" {measuredTap(to:"1")}
         waitForValue("1")
-        control.tap();waitForValue("0")
+        measuredTap(to:"0")
         XCTAssertTrue(note.label.contains("off"),note.label)
         XCTAssertFalse(app.buttons["trip.pip.open"].exists)
         XCTAssertFalse(app.buttons["trip.overview.close"].exists)
@@ -420,9 +458,13 @@ final class SliderUITests: XCTestCase {
         let restored=XCTAttachment(screenshot:app.screenshot())
         restored.name="Native PiP switch and off explanation after relaunch"
         restored.lifetime = .keepAlways;add(restored)
-        control.tap();waitForValue("1")
+        measuredTap(to:"1")
         XCTAssertFalse(note.label.contains("off"),note.label)
-        if old=="0" {control.tap();waitForValue("0")}
+        // Prove that enabling, not only disabling, survives process death.
+        app.terminate();XCTAssertEqual(app.state,.notRunning);app.launch();openDisplay()
+        XCTAssertTrue(control.waitForExistence(timeout:8));waitForValue("1")
+        XCTAssertFalse(note.label.contains("off"),note.label)
+        if old=="0" {measuredTap(to:"0")}
     }
 
     @MainActor
