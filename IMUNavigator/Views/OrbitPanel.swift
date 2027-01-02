@@ -1,9 +1,10 @@
 import SwiftUI
+import Combine
 import SceneKit
 import QuartzCore
 import os
 
-nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, ObservableObject, @unchecked Sendable {
+nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
     struct Reading: Sendable {
         let fps: Int
         let triangles: Int
@@ -38,12 +39,18 @@ nonisolated final class OrbitMeter: NSObject, SCNSceneRendererDelegate, Observab
     }
 }
 
+// SwiftUI owns the sampler; SceneKit callbacks never publish view changes.
+@MainActor private final class OrbitMeterHolder: ObservableObject {
+    let objectWillChange = ObservableObjectPublisher()
+    let meter = OrbitMeter()
+}
+
 struct OrbitPanel: View {
     let path: [Vector]
     let hud: Bool
     var destination: Vector? = nil
     var memory: CloudSnapshot? = nil
-    @StateObject private var meter = OrbitMeter()
+    @StateObject private var holder = OrbitMeterHolder()
     @State private var follows = false
     @State private var fitRequest:UInt64 = 0
     @Environment(\.dynamicTypeSize) private var textSize
@@ -67,7 +74,7 @@ struct OrbitPanel: View {
 
     var body: some View {
         VStack(spacing:0) {
-            SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:meter,
+            SpatialScene(path:path,hud:hud,destination:destination,memory:memory,statistics:holder.meter,
                          following:$follows,fitRequest:fitRequest)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
                 .overlay(alignment:.topTrailing) {
@@ -81,7 +88,7 @@ struct OrbitPanel: View {
                         }.accessibilityLabel("显示整条轨迹").accessibilityIdentifier("orbit.fit")
                     }.buttonStyle(.glass).padding(6)
                 }
-            OrbitReadings(meter:meter,showFPS:hud,sampleProvenance:sampleProvenance).layoutPriority(1)
+            OrbitReadings(meter:holder.meter,showFPS:hud,sampleProvenance:sampleProvenance).layoutPriority(1)
         }
     }
 }
