@@ -108,6 +108,7 @@ struct CameraFeed: View {
 }
 
 private struct CameraPixels: UIViewRepresentable {
+    @Environment(\.tripPiPSource) var tripPlayer
     @AppStorage("MetalForceHudEnabled") var nativeHUD = ProcessInfo.processInfo.environment["MTL_HUD_ENABLED"] == "1"
     @Environment(\.scenePhase) var phase
     let session: ARSession
@@ -143,6 +144,7 @@ private struct CameraPixels: UIViewRepresentable {
     func updateUIView(_ view: Surface,context:Context) {
         configureHUD(view.layer,enabled:nativeHUD)
         let renderer = context.coordinator
+        renderer.setTripPlayer(tripPlayer)
         renderer.active = phase == .active
         renderer.refresh()
         let trail = renderer.trail
@@ -175,6 +177,19 @@ private struct CameraPixels: UIViewRepresentable {
         private let session: ARSession
         private weak var view: Surface?
         private var worker: CameraFrameQueue?
+        private var media: TripPrimaryVideo?
+        private var mediaContext: CIContext?
+        private let mediaColor = CGColorSpaceCreateDeviceRGB()
+        func setTripPlayer(_ sink:TripPiPPlayer?) {
+            if media?.sink === sink {return}
+            if let view {media?.sink?.detached(view)}
+            media?.cancel();media=nil;mediaContext=nil
+            if let sink,sink.wantsSource,let device=(view?.layer as? CAMetalLayer)?.device,
+               let producer=TripPrimaryVideo(device:device,sink:sink) {
+                media=producer;mediaContext=CIContext(mtlDevice:device,options:[.cacheIntermediates:false])
+                worker?.cancel()
+            }
+        }
         private var link: CADisplayLink?
         private var maxPixels: CGFloat = 1600
         private var lastStamp = -Double.infinity
@@ -223,6 +238,7 @@ private struct CameraPixels: UIViewRepresentable {
         }
 
         func stop() {
+            setTripPlayer(nil)
             link?.invalidate()
             link = nil
             invalidate()
@@ -231,7 +247,7 @@ private struct CameraPixels: UIViewRepresentable {
         }
 
         private func invalidate() {
-            worker?.cancel()
+            media?.cancel(); worker?.cancel()
             displayed=nil; pointFocus.reset(); controls?.surfaceInvalidated(self)
             trail.display(nil)
             lastStamp = -.infinity
@@ -260,6 +276,7 @@ private struct CameraPixels: UIViewRepresentable {
             let scale = min(view.traitCollection.displayScale,maxPixels/max(bounds.width,bounds.height))
             let size = CGSize(width:(bounds.width*scale).rounded(),height:(bounds.height*scale).rounded())
             let screen = view.window?.windowScene?.effectiveGeometry.interfaceOrientation
+            media?.sink?.layoutPrimary(on:view)
             if layer.drawableSize != size || orientation != screen || viewport != bounds {
                 viewport=bounds
                 invalidate()
@@ -291,6 +308,19 @@ private struct CameraPixels: UIViewRepresentable {
                 guard let self,self.active,self.view?.window != nil else { return }
                 self.displayed=shown ? (framing,stamp) : nil
                 self.trail.display(self.trail.origin == nil ? nil : result)
+            }
+            if let media,let mediaContext,!media.invalid,media.sink?.wantsSource==true,
+               let layer=view.layer as? CAMetalLayer {
+                let finished=packet.completion
+                _=media.draw(on:view,size:layer.drawableSize,needsDepth:false,encode:{ color,_,command in
+                    CameraPreviewPixels.render(packet.pixels,framing:framing,context:mediaContext,texture:color,command:command,rgb:mediaColor)
+                },completed:{ [weak self] shown in
+                    guard let self,self.active else {return}
+                    let valid=shown && abs(ProcessInfo.processInfo.systemUptime-stamp)<0.3
+                    finished(valid,valid ? projection?.render() : nil)
+                })
+                if !media.invalid {return}
+                setTripPlayer(nil)
             }
             worker.submit(packet)
         }
@@ -325,6 +355,7 @@ private nonisolated struct OrbitCloud: Sendable {
 }
 
 struct SpatialScene: UIViewRepresentable {
+    @Environment(\.tripPiPSource) var tripPlayer
     let path: [Vector]
     let hud: Bool
     var inset = false
@@ -476,7 +507,7 @@ struct SpatialScene: UIViewRepresentable {
             if ProcessInfo.processInfo.arguments.contains("--audit-orbit-camera") {
                 // Observe the actual renderer's point-of-view matrix, not an
                 // action count or a copy of the requested pose.
-                if let m=viewport?.pointOfView?.simdWorldTransform {
+                if let m=((viewport as? RouteSceneView)?.renderedPointOfView ?? viewport?.pointOfView)?.simdWorldTransform {
                     let values = [m.columns.3.x,m.columns.3.y,m.columns.3.z,
                                   m.columns.2.x,m.columns.2.y,m.columns.2.z,
                                   m.columns.0.x,m.columns.0.y,m.columns.0.z]
@@ -697,7 +728,7 @@ struct SpatialScene: UIViewRepresentable {
         private func redraw(hasRoute: Bool) {
             guard let viewport, visible, active else { return }
             viewport.setNeedsDisplay()
-            guard needsFirstFrame, hasRoute else { return }
+            guard needsFirstFrame, hasRoute,(viewport as? RouteSceneView)?.consumesPrimaryFrames != true else { return }
             needsFirstFrame = false
             viewport.rendersContinuously = true
             DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak viewport] in
@@ -765,15 +796,44 @@ struct SpatialScene: UIViewRepresentable {
         }
     }
 
-    private final class RouteSceneView: SCNView {
+    private final class RouteSceneView: SCNView, TripPrimaryPresentationOwner {
         weak var state: State?
+        private var video:TripOrbitVideo?
+        private weak var source:TripPiPPlayer?
+        func setPrimary(_ sink:TripPiPPlayer?) {
+            if source !== sink || (sink?.wantsSource != true && video != nil) {
+                let old=video;video=nil;source=nil;old?.restore()
+            }
+            source=sink
+            guard let sink,sink.wantsSource,window?.windowScene?.activationState == .foregroundActive else {return}
+            if video==nil {
+                let bridge=TripOrbitVideo(view:self,sink:sink);video=bridge
+                bridge?.onFailure={ [weak self] in self?.restoreDirectRendering() }
+                bridge?.draw()
+            }
+        }
+        private func restoreDirectRendering() {
+            let old=video;video=nil;old?.restore();super.setNeedsDisplay()
+        }
+        func tripMediaWasRemoved() { restoreDirectRendering() }
+        var consumesPrimaryFrames:Bool { video?.presenting==true }
+        var renderedPointOfView: SCNNode? {
+            if let video,video.presenting { return video.rendererPointOfView }
+            return pointOfView
+        }
+        override func setNeedsDisplay() {
+            video?.draw()
+            if !consumesPrimaryFrames {super.setNeedsDisplay()}
+        }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             state?.setVisible(window != nil)
+            setPrimary(source)
         }
         override func layoutSubviews() {
             super.layoutSubviews()
             state?.fit(bounds.size)
+            source?.layoutPrimary(on:self)
             if window != nil { setNeedsDisplay() }
         }
     }
@@ -801,6 +861,7 @@ struct SpatialScene: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView,context:Context) {
+        (view as? RouteSceneView)?.setPrimary(inset ? nil : tripPlayer)
         configureHUD(view.layer,enabled:nativeHUD && !inset)
         view.delegate = hud ? statistics : nil
         context.coordinator.setMeter(statistics)
@@ -819,6 +880,7 @@ struct SpatialScene: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: SCNView,coordinator:State) {
+        (view as? RouteSceneView)?.setPrimary(nil)
         view.delegate = nil
         coordinator.detach()
         view.scene = nil

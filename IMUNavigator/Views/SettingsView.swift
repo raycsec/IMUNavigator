@@ -435,7 +435,6 @@ private struct RecordingSettings: View {
 }
 
 struct DisplaySettings: View {
-    @AppStorage("tripOverviewVisible") private var tripOverview = false
     @AppStorage("slamMemorySeconds") private var slam = 20.0
     @AppStorage("cloudMemorySeconds") private var cloud = 20.0
     let engine: SensorFusionEngine
@@ -450,20 +449,9 @@ struct DisplaySettings: View {
     var body: some View {
         Form {
             Section {
-                TripSystemPlayerButton()
+                TripAutoPiPSetting()
                 Toggle(isOn:$liveEnabled) { Label("实时活动与灵动岛",systemImage:"rectangle") }
                     .onChange(of:liveEnabled) { _,on in engine.setActivityEnabled(on) }
-                HStack(spacing:12) {
-                    // The title and the native switch are separate real hit targets.
-                    // A wide SwiftUI Form row must not masquerade as the switch itself.
-                    Button { tripOverview.toggle() } label: {
-                        Label("行程小窗",systemImage:"rectangle.inset.filled")
-                            .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-                    }.buttonStyle(.borderless).accessibilityIdentifier("settings.tripOverview.title")
-                    Toggle("行程小窗",isOn:$tripOverview)
-                        .toggleStyle(.switch).labelsHidden().fixedSize()
-                        .accessibilityIdentifier("settings.tripOverview")
-                }.accessibilityElement(children:.contain)
                 Toggle(isOn:$depth) { Label("LiDAR 深度小窗",systemImage:"cube") }
                 Toggle(isOn:$rotate) { Label("平面轨迹航向朝上",systemImage:"location.north.line") }
             }.listRowBackground(Color.rayCard)

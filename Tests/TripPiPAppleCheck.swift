@@ -22,15 +22,15 @@ import CryptoKit
             CVPixelBufferLockBaseAddress(image,.readOnly);defer { CVPixelBufferUnlockBaseAddress(image,.readOnly) }
             let ptr=CVPixelBufferGetBaseAddress(image)!.assumingMemoryBound(to:UInt8.self)
             let row=CVPixelBufferGetBytesPerRow(image)
-            var countGold=0,countBlue=0
+            var countRoute=0,countBlue=0
             for y in 0..<360 {
                 for x in 0..<640 {
                     let j=y*row+x*4
-                    if ptr[j+2]>190 && Int(ptr[j+2])>Int(ptr[j])+90 { countGold+=1 }
+                    if (58..<300).contains(y),ptr[j+2]>200 && ptr[j+1]>210 && ptr[j]>220 { countRoute+=1 }
                     if ptr[j]>100 && Int(ptr[j])>Int(ptr[j+2])+50 { countBlue+=1 }
                 }
             }
-            return (SHA256.hash(data:Data(bytes:ptr,count:row*360)),countGold,countBlue)
+            return (SHA256.hash(data:Data(bytes:ptr,count:row*360)),countRoute,countBlue)
         }
         let a=read(first,0),b=read(second,1),c=read(stopped,2)
         precondition(a.0 != b.0 && b.0 != c.0 && a.1>35 && a.2>64 && b.1>35 && b.2>64)

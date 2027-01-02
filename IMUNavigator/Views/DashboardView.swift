@@ -48,13 +48,16 @@ private struct NavigationWorkspace: View, Equatable {
     @AppStorage("showDepthInset") private var showDepth = true
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.scenePhase) private var phase
+    @AppStorage("tripAutoSystemPiP") private var autoPiP = true
+    private var retainMediaStage: Bool { autoPiP && visible && recording && !showDetails && !calibrate && !showControls && (display == .orbit || display == .camera) && phase != .active }
     private var displayActive: Bool { visible && phase == .active && !showDetails && !calibrate && !showControls }
     // An inactive foreground scene (for example a permission sheet or a
     // foreground transition) must not replace all camera controls with a
     // Spacer. Keep their layout alive; CameraPixels/DepthScene separately
-    // suspend rendering when inactive. Background/covered stages still tear down.
+    // suspend actual camera capture when inactive. Only retain an existing full-sized
+    // media source across a possible system PiP transition, not a parallel visible HUD.
     private var stagePresented: Bool {
-        displayActive || (visible && phase == .inactive && display == .camera &&
+        displayActive || retainMediaStage || (visible && phase == .inactive && display == .camera &&
             (camera || previewDepth) && !showDetails && !calibrate && !showControls)
     }
     private var showMap: Bool { (canMap || recording) && gps }
@@ -323,7 +326,6 @@ private struct RouteMenu: View {
     let hasPath: Bool
     @Binding var display: Display
     @AppStorage("showDepthInset") private var depth = true
-    @AppStorage("tripOverviewVisible") private var tripOverview = false
     @AppStorage("sceneHUD") private var hud = false
     @AppStorage("retainJourneyWaypoints") private var retainWaypoints = false
     @State private var confirmErase = false
@@ -333,9 +335,6 @@ private struct RouteMenu: View {
         Menu {
             Section("导航") {
                 TravelPicker(engine:engine)
-                TripSystemPlayerButton()
-                Toggle(isOn:$tripOverview) { Label("行程小窗",systemImage:"rectangle.inset.filled") }
-                    .accessibilityIdentifier("trip.overview.enable")
                 Toggle(isOn:$depth) { Label("深度场景小窗",systemImage:"cube") }
                 Toggle(isOn:$retainWaypoints) { Label("自动保留沿途定位点（最多三处）",systemImage:"mappin.and.ellipse") }
                 Toggle(isOn:$hud) { Label("显示三维帧率",systemImage:"speedometer") }
@@ -394,7 +393,6 @@ private struct NavigationStage: View {
     let previewDepth: Bool
     @Binding var expandDepth: Bool
     @AppStorage("sceneHUD") private var hud = false
-    @AppStorage("tripOverviewVisible") private var tripOverview = false
     private var movingVehicle: Bool { engine.transit || engine.motionStateStr == "Transit" }
     private var depth: Bool { previewDepth || (camera && engine.hasSceneDepth && showDepth) }
     private var showCameraBackdrop:Bool {
@@ -476,30 +474,13 @@ private struct NavigationStage: View {
                             .clipShape(.rect(cornerRadius:22))
                             .overlay { RoundedRectangle(cornerRadius:22).stroke(.white.opacity(0.2),lineWidth:1) }
                             .padding(expanded ? 0 : 9)
-                    } else if hasPath && !tripOverview {
-                        routeOverview(goal:goal,size:geo.size)
-                    }
-                    if movingVehicle && hasPath && depth && !expandDepth && !tripOverview {
-                        routeOverview(goal:goal,size:geo.size)
-                            .frame(maxWidth:.infinity,alignment:.leading)
                     }
                 }
             }
         }
     }
 
-    private func routeOverview(goal:Vector?,size:CGSize) -> some View {
-        VStack(alignment:.leading,spacing:2) {
-            Label("路线概览",systemImage:"map").font(.caption2.weight(.semibold))
-                .padding(.leading,10).padding(.top,5)
-            SpatialScene(path:engine.trace,hud:false,inset:true,destination:goal,
-                         memory:!movingVehicle && showDepth ? memory : nil)
-        }
-        .frame(width:min(200,max(60,(size.width-36)*0.44)),height:min(150,size.height*0.40))
-        .background(.black.opacity(0.66),in:.rect(cornerRadius:18))
-        .clipShape(.rect(cornerRadius:18)).padding(9)
-        .accessibilityIdentifier("navigation.routeOverview")
-    }
+
 }
 
 struct OrbitLegend: View {

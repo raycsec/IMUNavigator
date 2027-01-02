@@ -276,76 +276,51 @@ final class SliderUITests: XCTestCase {
     }
 
     @MainActor
-    func testSystemTripPiPFromDisplaySettings() {
-        continueAfterFailure = false
+    func testSingleAutomaticPiPSettingAndNoForegroundMini() {
         let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
-        app.launchArguments=["--preview-settings","--preview-route","-AppleLanguages","(en)","-AppleLocale","en_US"]
-        app.launch();defer {app.terminate()}
+        app.launchArguments=["--preview-settings","--preview-route","--audit-system-pip",
+                             "-tripAutoSystemPiP","YES","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch();defer{app.terminate()}
         let display=app.buttons["Display & Live Activities"]
-        XCTAssertTrue(display.waitForExistence(timeout:15),app.debugDescription);display.tap()
-        let open=app.buttons["trip.pip.open"]
-        XCTAssertTrue(open.waitForExistence(timeout:8),app.debugDescription);open.tap()
-        let start=app.buttons["trip.pip.start"], state=app.staticTexts["trip.pip.state"]
-        XCTAssertTrue(start.waitForExistence(timeout:6),app.debugDescription)
-        let ready=NSPredicate(format:"value MATCHES %@", ".*frames=[1-9][0-9]*;.*")
-        let loaded=XCTNSPredicateExpectation(predicate:ready,object:state)
-        XCTAssertEqual(XCTWaiter.wait(for:[loaded],timeout:8),.completed,app.debugDescription)
-        let before = (state.value as? String) ?? ""
-        XCTAssertTrue(before.contains("active=false"),before)
-        // A frozen sample never produces a stream of fabricated sensor/picture frames.
-        let observation=app.staticTexts["trip.pip.observation"]
-        XCTAssertTrue(observation.exists)
-        let capture=XCTAttachment(screenshot:app.screenshot())
-        capture.name="Real route sample and system PiP control";capture.lifetime = .keepAlways; add(capture)
-        if start.isEnabled {
-            start.tap()
-            let stop=app.buttons["trip.pip.stop"]
-            if stop.waitForExistence(timeout:7) {
-                XCTAssertTrue((state.value as? String)?.contains("active=true")==true)
-                print("SYSTEM_PIP_OUTCOME=didStart_active"); stop.tap()
-            } else {
-                XCTAssertTrue(state.exists,app.debugDescription)
-                XCTAssertFalse((state.value as? String)?.contains("active=true")==true)
-                XCTAssertFalse(state.label.isEmpty)
-                print("SYSTEM_PIP_OUTCOME=not_active_or_system_refused",state.label)
-            }
-        } else { print("SYSTEM_PIP_OUTCOME=unavailable_on_test_device",state.label) }
-        let close=app.buttons["trip.pip.close"]
-        if close.waitForExistence(timeout:2) { close.tap() }
-        XCTAssertTrue(close.waitForNonExistence(timeout:5))
-        XCTAssertTrue(open.exists)
+        XCTAssertTrue(display.waitForExistence(timeout:15));display.tap()
+        let control=app.switches["settings.tripAutoPiP"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertEqual(control.value as? String,"1")
+        control.coordinate(withNormalizedOffset:.init(dx:0.9,dy:0.5)).tap()
+        XCTAssertEqual(control.value as? String,"0")
+        XCTAssertTrue(app.staticTexts["settings.tripAutoPiP.note"].label.contains("off"))
+        XCTAssertFalse(app.buttons["trip.pip.open"].exists)
+        XCTAssertFalse(app.buttons["trip.overview.close"].exists)
+        XCTAssertFalse(app.switches["settings.tripOverview"].exists)
+        control.coordinate(withNormalizedOffset:.init(dx:0.9,dy:0.5)).tap()
+        XCTAssertEqual(control.value as? String,"1")
     }
 
     @MainActor
-    func testTripOverviewFollowsTabs() {
-        continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
-        app.launchArguments = ["--preview-settings","--preview-route",
-                               "-AppleLanguages","(en)","-AppleLocale","en_US"]
-        app.launch()
-        if app.buttons["trip.overview.close"].exists { app.buttons["trip.overview.close"].tap() }
-        let display = app.buttons.matching(NSPredicate(format:"label == %@", "Display & Live Activities")).firstMatch
-        XCTAssertTrue(display.waitForExistence(timeout:15),app.debugDescription)
-        display.tap()
-        let control = app.switches["settings.tripOverview"].firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout:8),app.debugDescription)
-        let labelButton = app.buttons["settings.tripOverview.title"]
-        XCTAssertTrue(labelButton.isHittable,app.debugDescription)
-        if (control.value as? String) == "1" { labelButton.tap() }
-        XCTAssertEqual(control.value as? String,"0",app.debugDescription)
-        // Hit the actual UISwitch, not the parent Form cell.
-        XCTAssertLessThan(control.frame.width,125,control.debugDescription)
-        control.coordinate(withNormalizedOffset:CGVector(dx:0.78,dy:0.5)).tap()
-        XCTAssertEqual(control.value as? String,"1",app.debugDescription)
-        let close = app.buttons["trip.overview.close"]
-        XCTAssertTrue(close.waitForExistence(timeout:8),app.debugDescription)
-        let status = app.staticTexts["trip.overview.status"]
-        XCTAssertTrue(status.waitForExistence(timeout:8),app.debugDescription)
-        app.tabBars.buttons.element(boundBy:0).tap()
-        XCTAssertTrue(close.exists,"Mini window must follow navigation inside the app")
-        close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout:5))
-        app.terminate()
+    func testAutomaticPiPHomeAndRestoreNoForegroundMini() {
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments=["--preview-route","--preview-resume-cloud","--audit-system-pip",
+                             "-tripAutoSystemPiP","YES","-enableBackgroundRecording","YES",
+                             "-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch();defer{app.terminate()}
+        XCTAssertTrue(app.buttons["orbit.statistics"].waitForExistence(timeout:20),app.debugDescription)
+        XCTAssertFalse(app.buttons["trip.overview.close"].exists);XCTAssertFalse(app.buttons["trip.pip.close"].exists)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for:.runningBackground,timeout:8) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(app.buttons["orbit.statistics"].waitForExistence(timeout:15))
+        XCTAssertFalse(app.buttons["trip.overview.close"].exists);XCTAssertFalse(app.buttons["trip.pip.close"].exists)
+        app.tabBars.buttons.element(boundBy:2).tap()
+        let display=app.buttons["Display & Live Activities"];XCTAssertTrue(display.waitForExistence(timeout:10));display.tap()
+        let note=app.staticTexts["settings.tripAutoPiP.note"];XCTAssertTrue(note.waitForExistence(timeout:8))
+        let receipt=note.value as? String ?? ""
+        XCTAssertTrue(receipt.contains("backgrounds=1"),receipt)
+        if receipt.contains("supported=false") {
+            XCTAssertTrue(receipt.contains("nativeStarts=0"),receipt)
+        } else {
+            XCTAssertTrue(receipt.contains("primary=true"),"Expected real full-size video on supported device: "+receipt)
+        }
+        let a=XCTAttachment(string:receipt);a.name="System PiP actual device/foreground/home receipt";a.lifetime = .keepAlways;add(a)
     }
 
     @MainActor

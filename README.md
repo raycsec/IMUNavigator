@@ -14,6 +14,10 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 **English:** Start a camera-free trip without waiting for stationary calibration. Stationary sampling and in-motion learning are independent choices. Only consistent, time-aligned ground references can support horizontal correction; unobserved speed and direction remain unknown.
 
+## 428 候选 · 自动系统画中画（未验收发布）
+
+行程记录中，打开“设置 → 显示与实时活动 → 后台自动画中画”，从有实时画面的三维或相机导航退到后台时，iOS 可以显示系统画中画。前台没有额外小窗，也不用点播放按钮。下文 425 的手动入口仅指旧版。[支持范围、设备测试步骤与 Apple API](docs/System-PiP-428.md)。
+
 ## 4.2.7（427）· 速度校准、双轨地图与记录恢复
 
 **停车后不是单纯把数字改成 0。** 系统地速仅用原始观测时戳和速度精度，过期读数不再充当新观测。步行状态下可使用可靠的相机位移，并用同步高置信深度量程辅助校准；在没有地面参照的车厢里，相机和手机相对静止并不能证明车已停。无可信地速时显示不可用，归档区分缺测与 0；累计位置不确定度（米）在新行程重置，不因为停车抹掉整段历史。

@@ -2,189 +2,159 @@ import AVKit
 import Combine
 import SwiftUI
 
-extension Notification.Name {
-    static let openTripSystemPlayer = Notification.Name("IMUNavigator.openTripSystemPlayer")
-    static let closeTripSystemPlayer = Notification.Name("IMUNavigator.closeTripSystemPlayer")
-}
-
-struct TripSystemPlayerButton: View {
-    var body:some View {
-        Button {
-            NotificationCenter.default.post(name:.openTripSystemPlayer,object:nil)
-        } label: { Label("行程视频画中画",systemImage:"pip.enter") }
-        .accessibilityIdentifier("trip.pip.open")
-    }
-}
-
-/// A display subscriber, never a recording client. Running a trip without
-/// this user-opened player has zero media callbacks, timers, or frame copies.
+/// Original overview semantics: personal 3D route, same-scene retained cloud,
+/// observation time, point count (not the downsampled video draw count), and a
+/// truthful interruption label. Only subscribed for the AVKit system handoff.
 @MainActor private final class TripMediaFeed: ObservableObject {
     private weak var source:SensorFusionEngine?
     private weak var player:TripPiPPlayer?
-    private var inForeground = true
     private var nextOpportunity = -Double.infinity
     private var previous:TripPiPFrame?
-    private var cachedCloudRevision:UInt64?
-    private var cachedCloudCount = -1
-    private var cachedBudget = 0
-    private var cachedCloud:[SIMD3<Double>] = []
-    @Published private(set) var hasContent = false
-    @Published private(set) var caption = ""
-    @Published private(set) var clock = ""
-
-    func open(source:SensorFusionEngine,player:TripPiPPlayer,foreground:Bool) {
-        close()
-        self.source=source; self.player=player; inForeground=foreground
+    private var queued:TripPiPFrame?
+    private var worker:Task<Void,Never>?
+    private var generation:UInt64=0
+    func open(source:SensorFusionEngine,player:TripPiPPlayer) {
+        close();self.source=source;self.player=player
         source.tripMediaDidChange = { [weak self] in self?.refresh(force:false) }
+        player.requestOverview = { [weak self] in self?.refresh(force:true) }
         refresh(force:true)
     }
-    func retryPreview() { if let previous { player?.receive(previous) } }
-    func phase(_ foreground:Bool) { inForeground=foreground; refresh(force:true) }
     func close() {
-        source?.tripMediaDidChange=nil; source=nil; player=nil; previous=nil
-        cachedCloudRevision=nil;cachedCloud.removeAll(keepingCapacity:false)
-        nextOpportunity = -.infinity;hasContent=false;caption="";clock=""
+        source?.tripMediaDidChange=nil;player?.requestOverview=nil;player?.clearOverview()
+        source=nil;player=nil;previous=nil;queued=nil
+        generation &+= 1;worker?.cancel();worker=nil;nextOpportunity = -.infinity
     }
-
     private func refresh(force:Bool) {
-        guard let source,let player else { return }
+        guard let source,let player,player.mayPrepareOverview else {return}
         let now=ProcessInfo.processInfo.systemUptime
-        guard force || now>=nextOpportunity else { return }
-        // Paused media is not a reason to render or fetch more content.
-        guard player.acceptsNewSourceFrames else { return }
-        nextOpportunity=now+0.5
-        let ride=source.transit || source.motionStateStr=="Transit"
-        let feed:NavigationReadout.CameraFeed = !inForeground && source.isRecording ? .paused : source.cameraFeedPresentation
-        let snap=ride ? nil : source.sceneDisplaySnapshot
-        let requested=Int(player.renderSize.width)
-        let width=requested>0 && requested<=320 ? 320 : requested>0 && requested<=480 ? 480 : 640
-        let budget=width*width*1200/(640*640)
-        if cachedCloudRevision != snap?.revision || cachedCloudCount != (snap?.points.count ?? 0) || cachedBudget != budget {
-            cachedCloudCount=snap?.points.count ?? 0; cachedBudget=budget
-            cachedCloudRevision=snap?.revision
-            if let snap {
-                cachedCloud=TripPiPFrame.sampledIndices(snap.points.count,limit:budget).compactMap { i in
-                    let q=snap.points[snap.points.startIndex+i];let p=SIMD3(Double(q.x),Double(q.y),Double(q.z))
-                    return TripPiPFrame.finite(p) ? p : nil
-                }
-            } else { cachedCloud=[] }
-        }
-        let prefix=source.priorTrace, samples=source.renderPoints
-        let count=prefix.count+samples.count
-        var path=[TripPiPFrame.Point]();path.reserveCapacity(min(count,480))
-        var previousIndex = -1
-        for i in TripPiPFrame.sampledIndices(count,limit:width*3/4) {
-            let v:SIMD3<Double>
-            var gap=previousIndex<0
-            if i<prefix.count { v=prefix[i] } else {
-                let n=i-prefix.count, p=samples[n]
-                v=SIMD3(p.x,p.y,p.z)
-                let first=max(0,previousIndex-prefix.count+1)
-                if first<=n && samples[first...n].contains(where:{$0.startsNewSegment}) { gap=true }
+        guard force || now>=nextOpportunity else {return}
+        nextOpportunity=now+(player.acceptsOverview ? 0.5 : 2.0)
+        let riding=source.transit || source.motionStateStr == "Transit"
+        let cloudOn=(UserDefaults.standard.object(forKey:"tripOverviewCloud") as? Bool) ?? true
+        let snap = riding || !cloudOn ? nil : source.sceneDisplaySnapshot
+        let width=player.renderWidth, budget=width*width*1200/(640*640)
+        var points=[SIMD3<Double>]()
+        if let snap {
+            points=TripPiPFrame.sampledIndices(snap.points.count,limit:budget).compactMap { i in
+                let a=snap.points[snap.points.startIndex+i],p=SIMD3(Double(a.x),Double(a.y),Double(a.z))
+                return TripPiPFrame.finite(p) ? p : nil
             }
-            if TripPiPFrame.finite(v) { path.append(.init(p:v,gap:gap));previousIndex=i }
-            else { previousIndex = -1 }
         }
-        let label:String
-        if !source.isRecording { label=L("最近路线快照") }
-        else if !inForeground { label=L("后台路线 · 点云已暂停") }
-        else { label=L(feed.titleKey) }
-        // Same decision receipt used by the existing detailed navigation panel.
-        // A merely computed candidate (or a historical trip) is not an applied model.
-        let routeLabel:String
-        switch source.automaticReturnDisplay {
-        case .found: routeLabel=source.confirmedHistoryOrdinal.map { LF("上次可信匹配附近：原始记录 #%lld",Int64($0)) } ?? L("已匹配所选历史路线")
-        case .waiting: routeLabel=L("正在等待原场景匹配")
-        case .notFound: routeLabel=L("未找到可信的当前匹配，自动回溯已暂停")
-        case nil: routeLabel=""
+        let prefix=source.priorTrace,samples=source.renderPoints,count=prefix.count+samples.count
+        var path=[TripPiPFrame.Point]();path.reserveCapacity(min(count,width*3/4))
+        var prev = -1
+        for i in TripPiPFrame.sampledIndices(count,limit:width*3/4) {
+            let v:SIMD3<Double>;var gap=prev<0
+            if i<prefix.count {v=prefix[i]} else {
+                let n=i-prefix.count,p=samples[n];v=SIMD3(p.x,p.y,p.z)
+                if prev<prefix.count && !prefix.isEmpty {gap=true}
+                let from=max(0,prev-prefix.count+1)
+                if from<=n && samples[from...n].contains(where:{$0.startsNewSegment}) {gap=true}
+            }
+            if TripPiPFrame.finite(v) {path.append(.init(p:v,gap:gap));prev=i} else {prev = -1}
         }
-        let fusion=source.isRecording ? [source.activeEngine,source.debugState.selectorStatus,routeLabel].filter { !$0.isEmpty }.joined(separator:" · ") : ""
-        // Do not emit a stream of heartbeat images or re-stamp a frozen
-        // point cloud. A new media frame requires real geometry/status change.
-        let geometryChanged=previous?.path != path || previous?.cloud != cachedCloud
-        guard geometryChanged || previous?.caption != label || previous?.canvasWidth != width || previous?.fusionReadout != fusion else { return }
-        let dateText=geometryChanged ? (source.lastPresentationSampleDate?.formatted(date:.omitted,time:.standard) ?? L("观测时间未知")) : (previous?.clock ?? L("观测时间未知"))
-        let frame=TripPiPFrame(path:path,cloud:cachedCloud,caption:label,clock:dateText,canvasWidth:width,fusionReadout:fusion)
-        if !frame.hasContent {
-            if hasContent { player.reset() }
-            hasContent=false;previous=nil;caption=L("等待行程记录");clock="";return
+        let countText = !cloudOn ? L("仅路线") : riding ? L("无车内配准点云") :
+            snap.map {LF("已记录 %lld 点",Int64($0.points.count))} ?? L("暂无已记录点云")
+        let observed=source.lastPresentationSampleDate
+        let stamp=observed?.formatted(date:.omitted,time:.standard) ?? L("观测时间未知")
+        let camera=source.cameraFeedPresentation
+        let cameraNote = (camera == .interrupted || camera == .paused || camera == .idle) ? L(camera.titleKey) : L("后台路线 · 点云已暂停")
+        let frame=TripPiPFrame(path:path,cloud:points,caption:L("最近快照")+" · "+countText,clock:stamp,
+                               canvasWidth:width,fusionReadout:cameraNote)
+        guard frame.hasContent else {
+            generation &+= 1;worker?.cancel();worker=nil;previous=nil;queued=nil;player.clearOverview();return
         }
-        previous=frame;hasContent=true;caption=label;clock=dateText
-        player.receive(frame)
+        guard previous != frame else {return}
+        previous=frame;queued=frame;drain()
+    }
+    private func drain() {
+        guard worker==nil,let frame=queued else {return}
+        queued=nil;let current=generation
+        worker=Task { @MainActor [weak self] in
+            let render=Task.detached(priority:.utility) {
+                try? TripImmutableSample(TripPiPRenderer.makeSample(frame,presentation:CMClockGetTime(CMClockGetHostTimeClock())))
+            }
+            let result=await withTaskCancellationHandler {await render.value} onCancel:{render.cancel()}
+            guard let self,self.generation==current,!Task.isCancelled else {return}
+            self.worker=nil
+            if let result {self.player?.stageOverview(result.value)}
+            self.drain()
+        }
     }
 }
 
-struct TripSystemPlayerHost: View {
-    @State private var open=false
-    var body:some View {
-        ZStack { if open { TripSystemPlayerPanel(open:$open) } }
-            .onReceive(NotificationCenter.default.publisher(for:.openTripSystemPlayer)) { _ in open=true }
-            .onReceive(NotificationCenter.default.publisher(for:.closeTripSystemPlayer)) { _ in open=false }
-    }
-}
-
-private struct TripSystemPlayerPanel: View {
-    @Binding var open:Bool
+/// Supplies a scene-owned coordinator; the modifier adds no view or overlay.
+struct TripSystemPlayerHost: ViewModifier {
+    @Binding var selection:Int
     @EnvironmentObject private var engine:SensorFusionEngine
     @Environment(\.scenePhase) private var phase
+    @AppStorage("tripAutoSystemPiP") private var enabled=true
     @StateObject private var player=TripPiPPlayer()
     @StateObject private var feed=TripMediaFeed()
+    @State private var recording=false
+    init(selection:Binding<Int>) { _selection=selection }
+    func body(content:Content)->some View {
+        content
+            .environment(\.tripPiPSource,enabled && recording && selection==0 && TripPiPPlayer.supported ? player : nil)
+            .environment(\.tripPiPStatusKey,player.lastOutcomeReason)
+            .environment(\.tripPiPReceipt,receipt)
+            .onChange(of:engine.isRecording,initial:true) { _,live in
+                if live != recording {recording=live}
+                configure(live)
+            }
+            .onChange(of:enabled){_,_ in configure(recording)}
+            .onChange(of:selection){_,_ in configure(recording)}
+            .onChange(of:phase){_,next in
+                if next == .background {player.reachedBackground()}
+                if next == .active {player.reachedForeground()}
+            }
+            .onDisappear {feed.close();player.tearDown()}
+    }
+    private var receipt:String {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--audit-system-pip") {
+            return "supported=\(TripPiPPlayer.supported); primary=\(player.everPlayedPrimary); backgrounds=\(player.actualBackgrounds); nativeStarts=\(player.actualStarts)"
+        }
+        #endif
+        return ""
+    }
+    private func configure(_ live:Bool) {
+        player.configure(enabled:enabled,recording:live,navigation:selection==0)
+        let selected=$selection
+        player.restoreNavigation={ selected.wrappedValue=0 }
+        if enabled && live && selection==0 && TripPiPPlayer.supported {feed.open(source:engine,player:player)}
+        else {feed.close()}
+    }
+}
 
+struct TripAutoPiPSetting: View {
+    @AppStorage("tripAutoSystemPiP") private var enabled=true
+    // The Settings tab may also be presented alone in preview/test hosts.
+    @Environment(\.tripPiPStatusKey) private var presentation
+    @Environment(\.tripPiPReceipt) private var receipt
     var body:some View {
-        VStack(spacing:4) {
-            if open {
-                HStack {
-                    Label("行程视频画中画",systemImage:"pip").font(.headline)
-                    Spacer()
-                    Button { dismiss() } label:{ Image(systemName:"xmark.circle.fill").frame(width:36,height:36) }
-                        .accessibilityLabel("关闭行程播放器").accessibilityIdentifier("trip.pip.close")
-                }
-                TripPiPPreview(player:player).aspectRatio(16/9,contentMode:.fit)
-                    .background(Color.black).clipShape(.rect(cornerRadius:8))
-                    .accessibilityLabel("实时路线播放器预览").accessibilityIdentifier("trip.pip.preview")
-                Text(verbatim:feed.hasContent ? feed.caption+" · "+feed.clock : L("等待行程记录"))
-                    .font(.caption).accessibilityIdentifier("trip.pip.observation")
-                if player.phase == .failed {
-                    Button("重试行程视频预览",systemImage:"arrow.clockwise") { player.prepare();feed.retryPreview() }
-                        .accessibilityIdentifier("trip.pip.retry")
-                } else if player.isActive {
-                    Button("结束系统画中画",systemImage:"pip.exit") { player.stop() }
-                        .accessibilityIdentifier("trip.pip.stop")
-                } else {
-                    Button("进入系统画中画",systemImage:"pip.enter") { player.start() }
-                        .disabled(!feed.hasContent || !TripPiPPlayer.isSupported || player.framesEnqueued == 0 || player.phase == .starting)
-                        .accessibilityIdentifier("trip.pip.start")
-                }
-                Text(verbatim:player.lastError ?? status).font(.caption2).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("trip.pip.state")
-                    .accessibilityValue(Text(verbatim:"\(player.phase.rawValue); frames=\(player.framesEnqueued); active=\(player.isActive)"))
-            }
+        VStack(alignment:.leading,spacing:4) {
+            Toggle(isOn:$enabled) {Label("后台自动画中画",systemImage:"pip")}
+                .accessibilityIdentifier("settings.tripAutoPiP")
+            Text(verbatim:note).font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings.tripAutoPiP.note").accessibilityValue(Text(verbatim:receipt))
         }
-        .padding(open ? 10 : 0).frame(maxWidth:open ? 296 : 0)
-        .background(.regularMaterial,in:.rect(cornerRadius:14))
-        .onAppear { feed.open(source:engine,player:player,foreground:phase == .active) }
-        .onChange(of:phase) { _,p in
-            if open {
-                if p == .background && !player.isActive && player.phase != .starting { dismiss() }
-                else { feed.phase(p == .active) }
-            }
-        }
-        .onChange(of:player.renderSize.width) { _,_ in
-            if open { feed.phase(phase == .active) }
-        }
-        .onChange(of:player.isActive) { was,active in
-            if was && !active { dismiss() }
-        }
-        .onDisappear { feed.close();player.reset() }
     }
-    private var status:String {
-        if !AVPictureInPictureController.isPictureInPictureSupported() { return L("此设备不支持系统画中画") }
-        if player.isActive { return L("系统画中画正在显示") }
-        if player.phase == .starting { return L("正在请求系统画中画") }
-        if !feed.hasContent { return L("仅显示已取得的路线或点云，不会启动采集") }
-        return player.isPossible ? L("可进入系统画中画") : L("正在等待系统允许画中画")
+    private var note:String {
+        guard enabled else {return L("已关闭自动画中画，使用常规后台导航")}
+        guard TripPiPPlayer.supported else {return L("此设备不支持系统画中画")}
+        return presentation ?? L("在实时三维或相机导航中离开应用时由系统决定是否显示；不增加后台采集权限。")
     }
-    private func dismiss() {
-        guard open else { return };feed.close();player.reset();open=false
+}
+private struct TripPiPReceiptKey:EnvironmentKey {static let defaultValue=""}
+private struct TripPiPStatusKey:EnvironmentKey {static let defaultValue:String?=nil}
+extension EnvironmentValues {
+    var tripPiPReceipt:String {
+        get {self[TripPiPReceiptKey.self]}
+        set {self[TripPiPReceiptKey.self]=newValue}
+    }
+    var tripPiPStatusKey:String? {
+        get {self[TripPiPStatusKey.self]}
+        set {self[TripPiPStatusKey.self]=newValue}
     }
 }

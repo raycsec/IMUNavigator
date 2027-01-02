@@ -49,13 +49,3 @@ struct TripReplayPlan: Sendable {
         min(path.count-1,max(0,frame)*(path.count-1)/(frames-1))
     }
 }
-
-
-// Only resume a finite player after PiP exit if AVKit actually restored the
-// app's visible foreground player. Closing the floating player is not a grant
-// for any residual background playback or sensor activity.
-enum TripReplayExit {
-    static func keepPlayer(restored:Bool,foreground:Bool,attached:Bool) -> Bool {
-        restored && foreground && attached
-    }
-}

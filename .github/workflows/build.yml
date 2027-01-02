@@ -48,6 +48,8 @@ jobs:
           /tmp/phone-trip-plan
           swiftc -O IMUNavigator/Views/TripReplayPlan.swift IMUNavigator/Views/TripMovieWriter.swift Tests/TripMovieAppleCheck.swift -o /tmp/phone-trip-movie
           /tmp/phone-trip-movie
+          swiftc -O IMUNavigator/Views/TripPiPLifecycle.swift Tests/TripAutoPiPLifecycleCheck.swift -o /tmp/phone-pip-lifecycle
+          /tmp/phone-pip-lifecycle
           swiftc -O IMUNavigator/Views/TripPiPRenderer.swift Tests/TripPiPAppleCheck.swift -o /tmp/phone-live-media
           /tmp/phone-live-media
           swiftc -O IMUNavigator/Engine/TripAutomaticReturn.swift Tests/TripAutoDisplayCheck.swift -o /tmp/trip-auto-display

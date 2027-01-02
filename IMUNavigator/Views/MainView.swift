@@ -22,8 +22,7 @@ struct MainView: View {
                 SettingsView()
             }
         }
-        .overlay(alignment:.trailing) { TripOverviewHost().padding(.trailing,6) }
-        .overlay(alignment:.topLeading) { TripSystemPlayerHost().padding(.leading,6) }
+        .modifier(TripSystemPlayerHost(selection:$selection))
         .tabBarMinimizeBehavior(.never)
         .symbolRenderingMode(.monochrome)
         .tint(Color.rayAccent)

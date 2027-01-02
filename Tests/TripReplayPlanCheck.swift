@@ -1,14 +1,6 @@
 import Foundation
 @main struct TripReplayPlanCheck {
     static func main() {
-        for visible in [false,true] {
-            for foreground in [false,true] {
-                for restored in [false,true] {
-                    let allowed = TripReplayExit.keepPlayer(restored:restored,foreground:foreground,attached:visible)
-                    precondition(allowed == (visible && foreground && restored))
-                }
-            }
-        }
         typealias S = TripReplayPlan.Sample
         precondition(TripReplayPlan([]) == nil)
         precondition(TripReplayPlan([S(p:.zero,breakBefore:false),S(p:.zero,breakBefore:false)]) == nil)
