@@ -1,12 +1,20 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.3.1 候选
+# IMUNavigator · Raysec 4.3.2 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.3.2（432）· 校准入口、轨迹选择和画中画设置
+
+无相机出发页保留「直接开始」和「先做静止校准」两条不同路径。静止校准改为整行原生按钮，行进中校准和自动画中画都由原生开关接收点击，设置仍写同一份偏好。导航中的每个视图模式都有独立的至少 44 × 44 点按钮和选中反馈；字号变大、同排容不下时，开始/停止按钮换行。
+
+[431 的原生实测](https://github.com/raycsec/IMUNavigator/actions/runs/53269481155) 为 **25/28、3 失败、0 跳过**。历史删除的三个用例、Home 后回到行程、前后台点云恢复和实际三维相机手势通过；剩余失败是校准入口点击、大字号切换到三维、设置开关切换。前两项失败时界面尚未进入期望页面，不能据此声称内部算法或三维标题错误。432 保留同样的 28 个用例和严格发布门；当前是待验候选，不是新安装包。
+
+**English:** The stationary calibration and track modes now have full native tap targets. Background PiP and moving-calibration preferences are bound to actual system switches. [Evidence and scope](docs/Native-acceptance-432.md). Simulator UI tests do not establish sustained camera, LiDAR, or PiP on a physical iPhone.
 
 ## 4.3.1（431）· 轨迹库、画中画与原生验证
 
