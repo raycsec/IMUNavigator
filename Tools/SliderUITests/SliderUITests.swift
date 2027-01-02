@@ -39,7 +39,7 @@ final class SliderUITests: XCTestCase {
 
     /// Only geometry comes from the app. Deliver one physical tap, then the
     /// independent visible-state assertions must prove the intended transition.
-    @MainActor func tapNativeTarget(_ control: XCUIElement, in app: XCUIApplication) {
+    @MainActor func tapNativeTarget(_ control: XCUIElement, in app: XCUIApplication, measuredPoint: Bool = false) {
         func read() -> NativeHitTarget? {
             guard let s = control.value as? String else { return nil }
             return NativeHitTarget(record:s)
@@ -55,7 +55,7 @@ final class SliderUITests: XCTestCase {
         report.name = "Native hit before " + control.label
         report.lifetime = .keepAlways
         add(report)
-        if abs(ax.midX-target.center.x) < 1 && abs(ax.midY-target.center.y) < 1 && control.isHittable {
+        if !measuredPoint && abs(ax.midX-target.center.x) < 1 && abs(ax.midY-target.center.y) < 1 && control.isHittable {
             control.tap()
         } else {
             // Use actual window/screen points. Never assume a scale factor,

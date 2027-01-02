@@ -111,7 +111,7 @@ extension SliderUITests {
             "history.archive.INS_","_"+id+".json")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:20),app.debugDescription)
         requireInteractiveForeground(app)
-        tapNativeTarget(row,in:app)
+        tapNativeTarget(row,in:app,measuredPoint:true)
         let summary=app.staticTexts["history.noEnd"]
         XCTAssertTrue(summary.waitForExistence(timeout:15),app.debugDescription)
         XCTAssertEqual(summary.label,"No end time · "+String(count)+" original samples")
