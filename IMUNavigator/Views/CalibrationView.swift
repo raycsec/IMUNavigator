@@ -11,6 +11,8 @@ struct CalibrationView: View {
 
 private struct CalibrationSheet: View, Equatable {
     @State private var request = UUID()
+    @State private var motionUnavailable = false
+    @AppStorage("cameraFreeMovingCalibration") private var moving = true
     let engine: SensorFusionEngine
     let calibrating: Bool
     let onDone: (() -> Void)?
@@ -24,6 +26,26 @@ private struct CalibrationSheet: View, Equatable {
         NavigationStack {
             ScrollView {
                 VStack(spacing:20) {
+                    if let onDone {
+                        VStack(alignment:.leading,spacing:12) {
+                            Toggle(isOn:$moving) {
+                                Label("行进中校准",systemImage:"figure.walk")
+                            }.accessibilityIdentifier("calibration.online")
+                            Text("仅在运动传感器和可靠地速观测吻合时校准；没有参考时仍可记录。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Button {
+                                // Skipping is not a successful static measurement.
+                                // Never persist a fabricated bias or completion flag.
+                                guard engine.hasMotion else { motionUnavailable=true; return }
+                                engine.cancelCalibration()
+                                dismiss()
+                                onDone()
+                            } label: {
+                                Label("跳过静止校准并开始记录",systemImage:"location.fill").frame(maxWidth:.infinity)
+                            }.rayPrimary().accessibilityIdentifier("calibration.skipStatic")
+                        }
+                        Divider()
+                    }
                     Image(systemName:"iphone.gen3.landscape")
                         .font(.system(size:46,weight:.light)).foregroundStyle(Color.rayAccent).padding(.top,12)
                     Text("平放手机，保持静止 5 秒").font(.headline).multilineTextAlignment(.center)
@@ -49,24 +71,28 @@ private struct CalibrationSheet: View, Equatable {
                         }.raySecondary()
                     } else {
                         Button {
+                            guard engine.hasMotion else { motionUnavailable=true; return }
                             engine.triggerManualCalibration {
                                 dismiss()
                                 onDone?()
                             }
                         } label: {
                             Label("开始校准",systemImage:"timer").frame(maxWidth:.infinity).foregroundStyle(Color.rayInk)
-                        }.rayPrimary()
+                        }.rayPrimary().accessibilityIdentifier("calibration.static")
                     }
                 }.padding().controlSize(.large)
             }
             .background(InspectorBackground()).tint(Color.rayAccent)
-            .navigationTitle("静态零偏校准").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(L(onDone == nil ? "静态零偏校准" : "无相机导航校准")).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
                     Button("关闭",systemImage:"xmark") { dismiss() }
                 }
             }
         }
+        .alert("无法开始记录",isPresented:$motionUnavailable) {
+            Button("知道了",role:.cancel) {}
+        } message: { Text("当前设备无法提供运动数据，记录尚未开始。") }
         .onAppear { engine.previewMotion(request,active:true) }
         .onDisappear { engine.previewMotion(request,active:false); engine.cancelCalibration() }
     }

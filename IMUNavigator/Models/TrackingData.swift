@@ -54,7 +54,10 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
     // Nil preserves the historic handset-bearing convention. A fresh scalar
     // ground speed alone does not supply a vehicle travel direction.
     var vehicleCourseAvailable: Bool? = nil
-    var displayedHeading:Double? { vehicleCourseAvailable != false && heading.isFinite ? heading : nil }
+    // Absent in older archives. Camera-free 428 does not present arbitrary
+    // inertial yaw as a global heading in the absence of a directional reference.
+    var referenceHeadingAvailable: Bool? = nil
+    var displayedHeading:Double? { referenceHeadingAvailable != false && vehicleCourseAvailable != false && heading.isFinite ? heading : nil }
     var groundSpeedAvailable: Bool? = nil
     var groundSpeedSource: String? = nil
     var recordedSpeed: Double? {

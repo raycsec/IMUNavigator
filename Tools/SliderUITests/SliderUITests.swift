@@ -4,6 +4,54 @@ import Foundation
 import CoreGraphics
 
 final class SliderUITests: XCTestCase {
+    /// Real departure, settings switch and skip button. A simulator without
+    /// factory motion sensors must refuse to fabricate a recording. The
+    /// portable replay exercises the numerical acquisition path separately.
+    @MainActor
+    func testCameraFreeStartCalibrationChoices() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments=["-coreNavMode","Blind Mode","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch(); defer { app.terminate() }
+        let start = app.buttons["navigation.depart"]
+        XCTAssertTrue(start.waitForExistence(timeout:15))
+        let staticOption = app.buttons["departure.static"]
+        XCTAssertTrue(staticOption.exists); staticOption.tap()
+        let skip = app.buttons["calibration.skipStatic"]
+        let toggle = app.switches["calibration.online"]
+        XCTAssertTrue(skip.waitForExistence(timeout:10))
+        XCTAssertTrue(toggle.exists)
+        XCTAssertTrue(app.buttons["calibration.static"].exists)
+        let initial = toggle.value as? String
+        XCTAssertTrue(initial=="0" || initial=="1")
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String,initial=="0" ? "1" : "0")
+        if toggle.value as? String == "1" { toggle.tap() }
+        XCTAssertEqual(toggle.value as? String,"0")
+        skip.tap()
+        let unavailable=app.staticTexts["Motion data is unavailable on this device. Recording has not started."]
+        let status=app.descendants(matching:.any)["calibration.movingStatus"].firstMatch
+        if unavailable.waitForExistence(timeout:4) {
+            XCTAssertTrue(app.alerts.firstMatch.exists)
+            XCTAssertFalse(status.exists)
+            return
+        }
+        XCTAssertTrue(status.waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertTrue(status.label.contains("Moving calibration off"),status.label)
+    }
+
+    @MainActor
+    func testCameraFreeImmediateDeparture() {
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        app.launchArguments=["-coreNavMode","Blind Mode","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch(); defer { app.terminate() }
+        let start=app.buttons["navigation.depart"]
+        XCTAssertTrue(start.waitForExistence(timeout:15)); start.tap()
+        XCTAssertFalse(app.buttons["calibration.skipStatic"].exists)
+        let unsupported=app.staticTexts["Motion data is unavailable on this device. Recording has not started."]
+        if unsupported.waitForExistence(timeout:4) { XCTAssertTrue(app.alerts.firstMatch.exists);return }
+        XCTAssertTrue(app.descendants(matching:.any)["calibration.movingStatus"].firstMatch.waitForExistence(timeout:8))
+    }
     @MainActor
     func testCameraFocusControlWithoutHardware() {
         continueAfterFailure=false

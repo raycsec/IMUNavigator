@@ -55,6 +55,8 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -scheme SliderUITests -sdk iphonesimulator -configuration Debug \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
   -derivedDataPath "$results/DerivedData" -resultBundlePath "$results/Slider.xcresult" \
+  -only-testing:SliderUITests/SliderUITests/testCameraFreeImmediateDeparture \
+  -only-testing:SliderUITests/SliderUITests/testCameraFreeStartCalibrationChoices \
   -only-testing:SliderUITests/SliderUITests/testYawUnderEngineUpdates \
   -only-testing:SliderUITests/SliderUITests/testRealLocationPrivacyDecisionAndReturn \
   -only-testing:SliderUITests/SliderUITests/testSystemTripPiPFromDisplaySettings \

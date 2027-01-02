@@ -556,6 +556,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var bleScanner: BluetoothScanner?
     private var liveActivity: Activity<INSActivityAttributes>?
     private var nav = Navigation()
+    private var movingCalibration = PhoneMovingCalibration()
+
+    func cameraFreeCalibrationStatus(at time: Double) -> PhoneMovingCalibration.Status {
+        movingCalibration.status(at:time,enabled:config?.cameraFreeLearning == true)
+    }
     private var bridge = FrameContinuity()
     private var stillness = Stillness()
     private var pressure = PressureAid()
@@ -870,6 +875,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastUI = 0
         lastLive = 0
         nav = Navigation()
+        movingCalibration = PhoneMovingCalibration()
         headingFilter = HeadingTracker()
         gap = 0
         lastGap = -.infinity
@@ -1183,6 +1189,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             writer?.geoReference = next.recordGNSS ? geoReference : nil
             configureLocation()
         }
+        if old.axisCalibration != next.axisCalibration || old.cameraFreeLearning != next.cameraFreeLearning {
+            movingCalibration.reset()
+        }
         if old.axisCalibration != next.axisCalibration || old.enableDynamicCalibration != next.enableDynamicCalibration {
             nav.resetCalibration()
             stillness = Stillness()
@@ -1244,6 +1253,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
 
     private func invalidateGround(at uptime:Double) {
+        movingCalibration.reset()
         acceptLocationUptime=uptime
         mapArchive.split(); lastMapDeliveredAt = -.infinity; latestMapFix=nil
         phoneSpeed.forgetLocation(); nav.discardGroundAnchor(); classifier.forgetLocation()
@@ -1467,6 +1477,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     func switchNavMode(to mode: CoreNavMode) {
         AppSettings.shared.coreNavMode = mode
+        movingCalibration.reset()
         guard isRecording else { return }
         usingReturnCamera = false
         if mode == .fusion && cameraActive && !retryRequired { return }
@@ -1945,6 +1956,21 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             let y = v.x*sin(theta)+v.y*cos(theta)
             return Vector(settings.imuMirrorX ? -x : x,settings.imuMirrorY ? -y : y,v.z)
         }
+        let noCamera = settings.cameraFreeMode && !cameraActive && !usingReturnCamera
+        let online = noCamera && settings.cameraFreeLearning
+        let mappedAcceleration = mapped(base,yaw+alignedYaw)
+        let nominalStep = mapped(direction,yaw)
+        if online {
+            let facing = data.magnetic && data.heading>=0 ? atan2(nominalStep.x,nominalStep.y)*180 / .pi : nil
+            movingCalibration.motion(time:time,acceleration:SIMD2(mappedAcceleration.x,mappedAcceleration.y),
+                                     heading:facing,gyro:rotationSpeed,vehicle:riding,mounted:settings.vehicleMounted,
+                                     walking:foot,discontinuity:dt>0.2 || shift>0.2)
+            if let groundFix, let stamp=groundFix.measuredUptime {
+                let planar=groundFix.velocity.map { SIMD2($0.x,$0.y) }
+                movingCalibration.reference(stamp:stamp,now:time,velocity:planar,sigma:groundFix.sigma)
+            }
+        }
+        let calibratedInput = movingCalibration.compensated(mappedAcceleration,at:time,enabled:online)
         var step: Vector?
         let constrained = riding || (nav.visualReady && abs(time-nav.visualTime)<0.12)
         stepLedger.setEnabled(!constrained,at:wall)
@@ -1952,13 +1978,20 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if walking && remaining > 0 && dt <= 0.2 {
             let d = min(remaining,min(5*dt,remaining*dt/max(dt,stepUntil-time+dt)))
             remaining -= d
-            step = mapped(direction,yaw+(settings.enableAutoAlignment ? headingCorrection : 0))*d
+            if online && settings.enableAutoAlignment {
+                step = movingCalibration.stepDirection(nominalStep,at:time)*d
+            } else {
+                step = mapped(direction,yaw+(settings.enableAutoAlignment ? headingCorrection : 0))*d
+            }
         }
         let quiet = stillness.test(base,gyro:gyroDevice,dt:dt,accLimit:settings.zuptThreshold,gyroLimit:settings.zuptGyroThreshold)
-        let elapsed = nav.tick(time:time,acceleration:mapped(base,yaw+alignedYaw),gravity:gravity,quiet:quiet,
+        // No camera-free zero from quiet IMU alone. A paused/steady handset
+        // cannot establish whether its vehicle is at rest relative to Earth.
+        let groundedQuiet = groundFix.map { $0.speed<=0.25 && $0.speedSigma<=0.65 } ?? false
+        let elapsed = nav.tick(time:time,acceleration:calibratedInput,gravity:gravity,quiet:quiet,
                                vehicle:riding,walking:walking,gnss:gps,steps:step,
                                altitude:settings.recordBarometer ? pressure.value(at:time) : nil,
-                               learn:settings.enableDynamicCalibration,zupt:settings.enableZUPT,
+                               learn:!noCamera && settings.enableDynamicCalibration,zupt:settings.enableZUPT && (!noCamera || groundedQuiet),
                                damping:Vector(settings.dampingX,settings.dampingY,1),
                                fixTime:groundFix?.time ?? 0,fixSigma:groundFix?.sigma ?? 1,
                                fix:satellite.flatMap { $0.time<=wall.timeIntervalSince1970 ? $0 : nil },learned:trusted,
@@ -2011,7 +2044,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let speedMag = reading.speed ?? 0 // nullable evidence is persisted below; 0 alone is not a stop
         uncertainty.observe(time:time,elapsed:elapsed,variance:nav.variance,stopped:nav.stopped)
         let globalPosition = nav.position
-        let course = nav.vehicleCourse ?? heading
+        // Absolute travel course is independent of the handset pointing
+        // direction. Preserve legacy numeric storage but mark missing bearings.
+        let groundCourse:Double? = groundFix.flatMap { sample in
+            guard noCamera, sample.sigma<=0.65, sample.speed>0.65, let v=sample.velocity else { return nil }
+            return (atan2(v.x,v.y)*180 / .pi+360).truncatingRemainder(dividingBy:360)
+        }
+        let course = riding ? (nav.vehicleCourse ?? heading) : (groundCourse ?? heading)
         var stepDisp = 0.0
         var hdgChange = 0.0
         if let p = lastPoint {
@@ -2075,6 +2114,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             bleDevices: time-lastSave > 1 || Int(time) != Int(lastSave.isFinite ? lastSave : 0) ? bleScanner?.currentDevices : nil
         )
         point.vehicleCourseAvailable = riding ? (nav.vehicleCourse != nil) : nil
+        if noCamera { point.referenceHeadingAvailable = riding ? nav.vehicleCourse != nil : (groundCourse != nil || data.magnetic && data.heading>=0) }
         point.groundSpeedAvailable = reading.speed != nil
         point.groundSpeedSource = reading.source.rawValue
         if point.startsNewSegment { mapArchive.split() }
@@ -2171,7 +2211,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private func activitySnapshot(ended: Bool = false) -> NavigationReadout {
         let phase = activityPhase(ended:ended)
         let ready = phase != .starting && phase != .interrupted && phase != .searching && phase != .uncertain
-        let local = ready ? (nav.isRiding || transit ? nav.vehicleCourse : historyGuidanceRequested ? selectedGoalHeading : headingFilter.degrees) : nil
+        let noCamera = config?.cameraFreeMode == true && !cameraActive
+        let currentBearing = noCamera ? currentPoint.flatMap { p -> Double? in
+            let age=Date().timeIntervalSince1970-p.timestamp
+            return (0..<2).contains(age) ? p.displayedHeading : nil
+        } : headingFilter.degrees
+        let local = ready ? (nav.isRiding || transit ? nav.vehicleCourse : historyGuidanceRequested ? selectedGoalHeading : currentBearing) : nil
         let heading = local.map { NavigationReadout.normalized($0+(geoReference?.sessionYaw ?? 0)*180 / .pi) }
         let delta = ready ? guidanceTarget.map { $0-nav.position } : nil
         let leg = historyGuidanceRequested && selectedGoalHeading == nil ? nil : NavigationReadout.Leg(delta:delta,localHeading:local)
@@ -2250,6 +2295,8 @@ private struct SamplingPolicy {
     let driftCompY = AppSettings.shared.driftCompY
     let enableAutoAlignment = AppSettings.shared.enableAutoAlignment
     let enableDynamicCalibration = AppSettings.shared.enableDynamicCalibration
+    let cameraFreeMode = AppSettings.shared.coreNavMode == .pureIMU
+    let cameraFreeLearning = AppSettings.shared.cameraFreeMovingCalibration
     let enableZUPT = AppSettings.shared.enableZUPT
     let imuMirrorX = AppSettings.shared.imuMirrorX
     let imuMirrorY = AppSettings.shared.imuMirrorY

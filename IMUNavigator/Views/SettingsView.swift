@@ -333,6 +333,7 @@ private struct FilterSettings: View {
     @AppStorage("enableSLAMCorrection") private var correction = true
     @AppStorage("slamFilterMode") private var filter: SLAMFilterMode = .strict
     @AppStorage("enableDynamicCalibration") private var learning = false
+    @AppStorage("cameraFreeMovingCalibration") private var cameraFreeLearning = true
     @AppStorage("enableZUPT") private var zupt = true
     @AppStorage("zuptThreshold") private var acceleration = 0.05
     @AppStorage("zuptGyroThreshold") private var angularRate = 0.1
@@ -349,6 +350,7 @@ private struct FilterSettings: View {
                 Toggle(isOn:$learning) { Label("在线学习零偏",systemImage:"plusminus") }
             }.listRowBackground(Color.rayCard)
             Section {
+                Toggle(isOn:$cameraFreeLearning) { Label("行进中校准",systemImage:"figure.walk") }
                 Toggle(isOn:$vehicleMounted) { Label("手机固定于车载支架",systemImage:"car.fill") }
             }.listRowBackground(Color.rayCard)
             Section {

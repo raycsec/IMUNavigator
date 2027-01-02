@@ -77,7 +77,7 @@ private struct NavigationWorkspace: View, Equatable {
             if visible {
                 if !recording && !hasPath {
                     DepartureView(engine:engine,map:engine.localization,display:$display,
-                                  controls:$showControls,details:$showDetails,start:begin)
+                                  controls:$showControls,details:$showDetails,start:begin,calibrate:{ calibrate = true })
                 } else if vertical == .compact {
                     HStack(spacing:16) {
                         if stagePresented { stage } else { Spacer() }
@@ -133,7 +133,7 @@ private struct NavigationWorkspace: View, Equatable {
         }
         .alert("无法开始记录",isPresented:$sensorAlert) {
             Button("知道了",role:.cancel) {}
-        } message: { Text("请检查运动权限。") }
+        } message: { Text("当前设备无法提供运动数据，记录尚未开始。") }
     }
 
     private var header: some View {
@@ -154,8 +154,37 @@ private struct NavigationWorkspace: View, Equatable {
     }
 
     private var readings: some View {
-        Button { showDetails = true } label: { Readings(engine:engine) }
-            .buttonStyle(.plain).accessibilityHint("轻点查看完整数据").accessibilityIdentifier("navigation.readings")
+        VStack(alignment:.leading,spacing:3) {
+            Button { showDetails = true } label: { Readings(engine:engine) }
+                .buttonStyle(.plain).accessibilityHint("轻点查看完整数据").accessibilityIdentifier("navigation.readings")
+            if recording && mode == .pureIMU {
+                TimelineView(.periodic(from:.now,by:1)) { _ in
+                    let c = engine.cameraFreeCalibrationStatus(at:ProcessInfo.processInfo.systemUptime)
+                    let key: String = switch c.phase {
+                    case .off: "行进中校准已关闭"
+                    case .waiting: "等待可信行进参考"
+                    case .collecting: "正在积累行进参考"
+                    case .aided: "已按行进参考修正"
+                    case .interrupted: "参考中断，等待重新匹配"
+                    }
+                    let reasonKey: String = switch c.reason {
+                    case .mount: "未确认车载支架"
+                    case .motion: "运动状态未稳定"
+                    case .quality: "观测精度不足或速度过低"
+                    case .direction: "缺少可靠地面方向"
+                    case .inconsistent: "地面与运动观测不一致"
+                    case .gap: "传感器时间断档"
+                    case .reference: "等待带方向的地速观测"
+                    }
+                    let detail = c.phase == .aided || c.phase == .collecting ?
+                        String(c.evidenceSeconds)+" s" : (c.phase == .off ? "" : L(reasonKey))
+                    Label(L(key)+(detail.isEmpty ? "" : " · "+detail),
+                          systemImage:"figure.walk")
+                        .font(.caption).foregroundStyle(Color.rayMuted)
+                        .accessibilityIdentifier("calibration.movingStatus")
+                }
+            }
+        }
     }
 
     private var stage: some View {
@@ -168,10 +197,11 @@ private struct NavigationWorkspace: View, Equatable {
     private var guidance: some View { RouteGuidance(engine:engine,map:engine.localization,display:display) }
 
     private func begin() {
-        guard engine.hasMotion else { sensorAlert = true; return }
+        // Camera-free departure is deliberately immediate. The secondary
+        // stationary-calibration button remains available before recording.
         if mode == .pureIMU && display == .camera { display = .orbit }
-        if mode == .pureIMU && !AppSettings.shared.hasDoneRuntimeCalibration { calibrate = true }
-        else { engine.startRecording() }
+        guard engine.hasMotion else { sensorAlert = true; return }
+        engine.startRecording()
     }
 
     private var actions: some View {
@@ -516,6 +546,8 @@ private struct DepartureView: View {
     @Binding var controls: Bool
     @Binding var details: Bool
     let start: () -> Void
+    let calibrate: () -> Void
+    @AppStorage("cameraFreeMovingCalibration") private var moving = true
     @AppStorage("coreNavMode") private var mode: CoreNavMode = .fusion
     @AppStorage("enableBackgroundRecording") private var background = true
 
@@ -547,11 +579,17 @@ private struct DepartureView: View {
                             Text("平面轨迹").tag(Display.plane)
                         }.labelsHidden().pickerStyle(.menu)
                     }
+                    if mode == .pureIMU {
+                        Toggle(isOn:$moving) { Label("行进中校准",systemImage:"figure.walk") }
+                            .accessibilityIdentifier("departure.online")
+                        Button(action:calibrate) { Label("先做静止校准",systemImage:"timer") }
+                            .accessibilityIdentifier("departure.static")
+                    }
                     Button(action:start) {
-                        Label("开始导航",systemImage:"location.fill")
+                        Label(L(mode == .pureIMU ? "直接开始无相机记录" : "开始导航"),systemImage:"location.fill")
                             .font(.headline).foregroundStyle(Color.rayInk)
                             .frame(maxWidth:.infinity,minHeight:38)
-                    }.rayPrimary()
+                    }.rayPrimary().accessibilityIdentifier("navigation.depart")
                 }.padding(20).rayPanel(26)
                 VStack(spacing:0) {
                     HStack {

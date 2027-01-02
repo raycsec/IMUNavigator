@@ -37,6 +37,7 @@ class AppSettings: ObservableObject {
     @AppStorage("residualBiasX") var driftCompX: Double = 0.0
     @AppStorage("residualBiasY") var driftCompY: Double = 0.0
     
+    @AppStorage("cameraFreeMovingCalibration") var cameraFreeMovingCalibration = true
     @AppStorage("enableDynamicCalibration") var enableDynamicCalibration: Bool = false
     @AppStorage("autoRotateCanvas") var autoRotateCanvas: Bool = true
     

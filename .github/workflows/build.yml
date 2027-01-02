@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/b428-camera-free-calibration]
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,6 +39,8 @@ jobs:
           /tmp/scan
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/VelocityApplicationCheck.swift -o /tmp/velocity
           /tmp/velocity
+          swiftc -O IMUNavigator/Engine/PhoneMovingCalibration.swift Tests/PhoneMovingCalibrationCheck.swift -o /tmp/no-camera-moving
+          /tmp/no-camera-moving
           python3 Tools/check_locales.py
           swiftc -O IMUNavigator/Engine/PhonePrivacyPolicy.swift Tests/PhonePrivacyCheck.swift -o /tmp/phone-privacy
           /tmp/phone-privacy
@@ -279,7 +281,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427') && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/b428-camera-free-calibration') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -298,6 +300,7 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/work/consumer-phone-425" ]]; then TAG="v4.2.5-b425-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/fix/3d-hud-b426" ]]; then TAG="v4.2.6-b426-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/fix/phone-navigation-b427" ]]; then TAG="v4.2.7-b427-beta.1"; fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/b428-camera-free-calibration" ]]; then TAG="v4.2.8-b428-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
@@ -308,6 +311,8 @@ jobs:
           回放、Core ML、归档、iPhoneOS 编译与模拟器验收按本次工作流记录。此包未因此证明 A19 Pro 实际 ANE 占用、地下真值精度或当地底图对准。
 
           427 在用户选择的位置记录范围内同屏显示系统与融合轨迹，区分有效与未知地速，改进停车漂移校正、结束/中断后的行程恢复和车载取景；实际通过的 Apple 门以本工作流为准，不能替代真实路测或镜头清晰度测量。
+
+          428 版允许无相机模式跳过静止采样、独立开关行进中校准。只有时间匹配且一致的地面观测才会启用有限的水平修正；无参考不填补绝对速度。
 
           Commit ${GITHUB_SHA}
           [GitHub Actions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
