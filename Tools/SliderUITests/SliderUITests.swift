@@ -890,8 +890,10 @@ final class SliderUITests: XCTestCase {
         let blocked = unapproved.buttons["navigation.readings"]
         XCTAssertTrue(blocked.waitForExistence(timeout:20),unapproved.debugDescription)
         let q = NSPredicate(format:"label CONTAINS %@ AND label CONTAINS %@", "Awaiting speed","Location access not granted")
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:q,object:blocked)],timeout:8),.completed)
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:q,object:blocked)],timeout:8),.completed,
+                       "Permission-gated speed card: "+blocked.label)
         XCTAssertFalse(blocked.label.contains("14.2"),"A fixture must not override the real location permission")
+        XCTAssertFalse(blocked.label.contains("Stationary"),"Missing permission is not evidence of a stop")
         close(unapproved)
         let settings = launch(["--preview-settings"])
         let privacy = settings.buttons["settings.privacy"]

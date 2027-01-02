@@ -180,7 +180,8 @@ private struct NavigationWorkspace: View, Equatable {
     private var readings: some View {
         VStack(alignment:.leading,spacing:3) {
             Button { sheet = .details } label: { Readings(engine:engine) }
-                .buttonStyle(.plain).accessibilityHint("轻点查看完整数据").accessibilityIdentifier("navigation.readings")
+                .buttonStyle(.plain).accessibilityElement(children:.combine)
+                .accessibilityHint("轻点查看完整数据").accessibilityIdentifier("navigation.readings")
             if recording && mode == .pureIMU {
                 TimelineView(.periodic(from:.now,by:1)) { _ in
                     let c = engine.cameraFreeCalibrationStatus(at:ProcessInfo.processInfo.systemUptime)
@@ -365,24 +366,42 @@ private struct Readings: View {
 
     var body: some View {
         let _ = engine.presentation.readings
-        let d = engine.totalDistance
-        HStack(spacing:10) {
-            value("累计距离",d<1000 ? d : d/1000,d<1000 ? "m" : "km")
-            if engine.isRecording {
-                // Expire old observations even if motion callbacks themselves stall.
-                TimelineView(.periodic(from:.now,by:0.5)) { _ in
-                    let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
-                    value(reading.source.frameLabel ?? "速度",reading.speed,reading.speed == nil ? "" : "m/s",estimated:reading.source.estimated,
-                          source:engine.speedSourceLabel(reading),
-                          empty:engine.speedMissingReason(reading) ?? reading.source.rawValue)
-                }.accessibilityIdentifier("navigation.currentSpeed")
-            } else {
-                let point = engine.finalSpeedPoint
-                let speed = point?.recordedSpeed
-                value("末次记录速度",speed,speed == nil ? "" : "m/s",source:point?.groundSpeedSource)
-                    .accessibilityIdentifier("navigation.finalSpeed")
+        if engine.isRecording {
+            // A single timestamp drives the column and its explanation, including
+            // expiry when motion callbacks stall. Use real Text for both: the
+            // dashboard button and VoiceOver read the same content.
+            TimelineView(.periodic(from:.now,by:0.5)) { _ in
+                panel(live:engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime))
             }
-            value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m",estimated:engine.heightUncertain)
+        } else {
+            panel(live:nil)
+        }
+    }
+
+    private func panel(live:PhoneSpeedDisplay.Reading?) -> some View {
+        let d = engine.totalDistance
+        let missing = live.flatMap { engine.dashboardSpeedMessage($0) }
+        return VStack(alignment:.leading,spacing:6) {
+            HStack(spacing:10) {
+                value("累计距离",d<1000 ? d : d/1000,d<1000 ? "m" : "km")
+                if let live {
+                    value(live.source.frameLabel ?? "速度",live.speed,live.speed == nil ? "" : "m/s",
+                          estimated:live.source.estimated,source:missing == nil ? engine.speedSourceLabel(live) : nil,
+                          empty:missing?.state ?? "—")
+                        .accessibilityIdentifier("navigation.currentSpeed")
+                } else {
+                    let point = engine.finalSpeedPoint
+                    let speed = point?.recordedSpeed
+                    value("末次记录速度",speed,speed == nil ? "" : "m/s",source:point?.groundSpeedSource)
+                        .accessibilityIdentifier("navigation.finalSpeed")
+                }
+                value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m",estimated:engine.heightUncertain)
+            }
+            if let missing {
+                Text(verbatim:missing.reasons.map(L).joined(separator:" · "))
+                    .font(.footnote).foregroundStyle(Color.rayMuted)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
         }.padding(.horizontal,17).padding(.vertical,15)
             .rayPanel(22)
             .contentShape(.rect(cornerRadius:24))

@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/phone-navigation-b428, feature/phone-navigation-b429, feature/phone-navigation-b430, feature/phone-navigation-b431, feature/phone-navigation-b432, feature/phone-navigation-b433, feature/phone-navigation-b434, feature/phone-navigation-b435]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/phone-navigation-b428, feature/phone-navigation-b429, feature/phone-navigation-b430, feature/phone-navigation-b431, feature/phone-navigation-b432, feature/phone-navigation-b433, feature/phone-navigation-b434, feature/phone-navigation-b435, feature/phone-navigation-b436]
   workflow_dispatch:
 permissions:
   contents: read
@@ -293,7 +293,7 @@ jobs:
           set -euo pipefail
           python3 -B Tools/verify_phone_ui_run.py --require-count 25 "$RUNNER_TEMP/imu-ui-evidence/summary.json"
       - name: Pin the complete 28-case UI acceptance gate
-        if: ${{ success() && (github.ref == 'refs/heads/feature/phone-navigation-b430' || github.ref == 'refs/heads/feature/phone-navigation-b431' || github.ref == 'refs/heads/feature/phone-navigation-b432' || github.ref == 'refs/heads/feature/phone-navigation-b433' || github.ref == 'refs/heads/feature/phone-navigation-b434' || github.ref == 'refs/heads/feature/phone-navigation-b435') }}
+        if: ${{ success() && (github.ref == 'refs/heads/feature/phone-navigation-b430' || github.ref == 'refs/heads/feature/phone-navigation-b431' || github.ref == 'refs/heads/feature/phone-navigation-b432' || github.ref == 'refs/heads/feature/phone-navigation-b433' || github.ref == 'refs/heads/feature/phone-navigation-b434' || github.ref == 'refs/heads/feature/phone-navigation-b435' || github.ref == 'refs/heads/feature/phone-navigation-b436') }}
         run: |
           set -euo pipefail
           python3 -B Tools/verify_phone_ui_run.py --require-count 28 "$RUNNER_TEMP/imu-ui-evidence/summary.json"
@@ -358,6 +358,13 @@ jobs:
               test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "435"
             done
           fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b436" ]]; then
+            test "$VERSION" = "4.3.6"
+            for info in Payload/IMUNavigator.app/Info.plist Payload/IMUNavigator.app/PlugIns/INSLiveActivityExtension.appex/Info.plist; do
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "4.3.6"
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "436"
+            done
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           shasum -a 256 IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -369,7 +376,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/phone-navigation-b428' || github.ref == 'refs/heads/feature/phone-navigation-b429' || github.ref == 'refs/heads/feature/phone-navigation-b430' || github.ref == 'refs/heads/feature/phone-navigation-b431' || github.ref == 'refs/heads/feature/phone-navigation-b432' || github.ref == 'refs/heads/feature/phone-navigation-b433' || github.ref == 'refs/heads/feature/phone-navigation-b434' || github.ref == 'refs/heads/feature/phone-navigation-b435') && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/phone-navigation-b428' || github.ref == 'refs/heads/feature/phone-navigation-b429' || github.ref == 'refs/heads/feature/phone-navigation-b430' || github.ref == 'refs/heads/feature/phone-navigation-b431' || github.ref == 'refs/heads/feature/phone-navigation-b432' || github.ref == 'refs/heads/feature/phone-navigation-b433' || github.ref == 'refs/heads/feature/phone-navigation-b434' || github.ref == 'refs/heads/feature/phone-navigation-b435' || github.ref == 'refs/heads/feature/phone-navigation-b436') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -396,6 +403,7 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b433" ]]; then TAG="v4.3.3-b433-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b434" ]]; then TAG="v4.3.4-b434-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b435" ]]; then TAG="v4.3.5-b435-beta.1"; fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b436" ]]; then TAG="v4.3.6-b436-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
@@ -456,8 +464,14 @@ jobs:
           435：新增当前深度帧预览、相对/地速显示、历史场景重定位和行程小窗显示改进。手机实测须单独验证清晰度、多任务摄像权限、前后切换与轨迹质量；不保证后台持续采集或无 GNSS 的绝对位置。
           EOF
           fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b436" ]]; then
+            cat >> notes.md <<'EOF'
+
+          436：速度卡分别呈现等候/过期状态、地速来源和传感器说明，不把车厢相对静止当作地面停车。保留 435 深度、历史点云和系统 PiP 路径。此未签名预发布要求当前提交的 28 项原生界面及其余验收门均通过；不代表真实设备速度精度、后台 LiDAR 或跨应用画中画已经验证。
+          EOF
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b430" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b431" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b432" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b433" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b434" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b435" ]]; then
+            if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b430" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b431" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b432" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b433" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b434" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b435" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b436" ]]; then
               test "$(gh release view "$TAG" --json isPrerelease -q .isPrerelease)" = true
             fi
             test "$(gh release view "$TAG" --json targetCommitish -q .targetCommitish)" = "$GITHUB_SHA"

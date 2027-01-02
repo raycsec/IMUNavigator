@@ -29,6 +29,20 @@ struct PhoneSpeedDisplay: Sendable {
         static let waiting = Reading(speed:nil,source:.waiting)
         static let stale = Reading(speed:nil,source:.stale)
 
+        /// The state is the value in the speed column. Source availability and
+        /// sensor context explain it; neither is a substitute for the state.
+        struct MissingMessage: Equatable {
+            let state: String
+            let reasons: [String]
+        }
+        func missingMessage(locationEnabled: Bool, locationPermitted: Bool,
+                            sensorDetail: String?) -> MissingMessage? {
+            guard speed == nil else { return nil }
+            let reason = sourceLabel(locationEnabled:locationEnabled, locationPermitted:locationPermitted)
+            let details = sensorDetail.flatMap { $0.isEmpty || $0 == reason || $0 == source.rawValue ? nil : $0 }
+            return .init(state:source.rawValue, reasons:[reason] + (details.map { [$0] } ?? []))
+        }
+
         // A missing reading is not a stationary sample. Report why the
         // location source cannot help, without hiding valid non-GPS estimates.
         func sourceLabel(locationEnabled: Bool, locationPermitted: Bool) -> String {

@@ -1,12 +1,16 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.3.5 候选
+# IMUNavigator · Raysec 4.3.6 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.3.6（436）· 速度状态与原因分开显示
+
+首页速度栏重新显示「待测速」或「等待更新」。权限、读数过期和传感器说明显示在同一卡片内，不再覆盖状态；有可信读数时仍显示数值及参照。仅修正呈现，不更改系统授权、测量、地速归档或历史轨迹。[435 的失败、436 的回归检查与验收边界](docs/Phone-speed-436.md)。
 
 ## 4.3.5（435）· 当前深度、行程小窗与历史轨迹
 

@@ -42,8 +42,36 @@ import Foundation
         print("PASS bounded handset |Δv| vs absolute speed: moving start, calibration, continuous attitude, low excitation, replay, gap, reset, priority and hard expiry")
     }
 
+    // Same keys the dashboard renders in the speed column and the full-width
+    // explanation. A secondary sensor reason must never replace waiting/stale.
+    static func dashboardMessages() {
+        var display = PhoneSpeedDisplay()
+        let wait = display.displayed(at:12)
+        let context = PhoneSpeedDisplay.DeltaState.uncalibrated.rawValue
+        let denied = wait.missingMessage(locationEnabled:true,locationPermitted:false,sensorDetail:context)
+        precondition(denied == .init(state:"待测速",reasons:["未获定位权限",context]))
+        precondition(wait.missingMessage(locationEnabled:false,locationPermitted:true,sensorDetail:nil)
+                     == .init(state:"待测速",reasons:["定位记录已关闭"]))
+        precondition(wait.missingMessage(locationEnabled:true,locationPermitted:true,sensorDetail:"无可靠地速")
+                     == .init(state:"待测速",reasons:["无可靠地速"]))
+
+        // A still cabin is valid relative motion evidence, not ground speed.
+        display.observeRelative(speed:0,measured:12,now:12,riding:true)
+        let cabin = display.displayed(at:12)
+        precondition(cabin == .init(speed:0,source:.rideRelative) && display.reading(at:12).speed == nil)
+        precondition(cabin.missingMessage(locationEnabled:true,locationPermitted:false,sensorDetail:context) == nil)
+        display.observeLocation(speed:14.2,accuracy:0.2,time:12.25,now:12.25)
+        let ground = display.displayed(at:12.25)
+        precondition(ground == .init(speed:14.2,source:.location))
+        precondition(ground.missingMessage(locationEnabled:true,locationPermitted:true,sensorDetail:context) == nil)
+        let expired = display.displayed(at:14.25)
+        precondition(expired.speed == nil && expired.missingMessage(locationEnabled:true,locationPermitted:true,
+                     sensorDetail:context) == .init(state:"等待更新",reasons:["读数已过期",context]))
+        print("PASS dashboard status + independent reasons: denied, disabled, unanchored, cabin-relative, trusted ground, exact expiry")
+    }
+
     static func main() {
-        shortVelocityChange()
+        dashboardMessages(); shortVelocityChange()
         let wait = PhoneSpeedDisplay.Reading.waiting
         precondition(wait.sourceLabel(locationEnabled:false,locationPermitted:true) == "定位记录已关闭")
         precondition(wait.sourceLabel(locationEnabled:true,locationPermitted:false) == "未获定位权限")

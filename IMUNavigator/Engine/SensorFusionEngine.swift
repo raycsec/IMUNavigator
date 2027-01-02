@@ -116,6 +116,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func speedSourceLabel(_ reading: PhoneSpeedDisplay.Reading) -> String {
         reading.sourceLabel(locationEnabled: AppSettings.shared.recordGNSS, locationPermitted: mapAuthorized)
     }
+    func dashboardSpeedMessage(_ reading: PhoneSpeedDisplay.Reading) -> PhoneSpeedDisplay.Reading.MissingMessage? {
+        reading.missingMessage(locationEnabled:AppSettings.shared.recordGNSS, locationPermitted:mapAuthorized,
+                               sensorDetail:speedMissingReason(reading))
+    }
     /// When no current external reference is available, explain whether
     /// there is a separately usable short IMU window rather than spinning.
     func speedMissingReason(_ reading:PhoneSpeedDisplay.Reading) -> String? {
