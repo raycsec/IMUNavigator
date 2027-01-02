@@ -89,4 +89,3 @@ struct ArchiveOpenControl: UIViewRepresentable {
         button.openAction=nil; button.revealAction=nil; button.armAction=nil
     }
 }
-

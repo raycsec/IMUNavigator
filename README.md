@@ -1,12 +1,20 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.3.2 候选
+# IMUNavigator · Raysec 4.3.3 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.3.3（433）· 历史记录和画中画开关
+
+[432 的 Apple 模拟器验收](https://github.com/raycsec/IMUNavigator/actions/runs/53285452873) 为 **25/28 通过，3 失败，0 跳过**。静止校准入口、大字号切到 3D、航向与统计不重叠均已通过。三项失败分别发生在重新打开已提交的记录、第一次侧滑显示行操作，以及重启后重新打开自动画中画设置；不是已经证实的记录丢失或物理设备画中画失败。
+
+433 的历史记录主行用原生按钮打开选中的文件。导出、行内确认和辅助操作仍按各条记录隔离。原有 28 个测试和归档原件核对继续保留；本分支未通过自己的原生验收前不发布。
+
+**English:** The interrupted-trip test must reopen the actual UUID from disk after termination. Recovery, row isolation and the PiP preference are separate checks; none establishes physical background capture. [Acceptance notes](docs/Native-acceptance-433.md).
 
 ## 4.3.2（432）· 校准入口、轨迹选择和画中画设置
 
