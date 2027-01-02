@@ -80,6 +80,9 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testHistoryAlignment \
   -only-testing:SliderUITests/SliderUITests/testModeSwitchPreservesRetrace \
   CODE_SIGN_IDENTITY=-
+# xcodebuild may exit cleanly for a partial selection. Never release such a run.
+xcrun xcresulttool get test-results summary --path "$results/Slider.xcresult" > "$results/strict-summary.json"
+python3 -B Tools/verify_phone_ui_run.py "$results/strict-summary.json"
 updates=$(cat "$counter")
 [[ "$updates" =~ ^[0-9]+$ && "$updates" -gt 0 ]]
 echo "PASS high-rate engine notifications during slider test ($updates updates)"
