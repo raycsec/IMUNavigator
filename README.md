@@ -1,12 +1,23 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.3.4 候选
+# IMUNavigator · Raysec 4.3.5 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.3.5（435）· 当前深度、行程小窗与历史轨迹
+
+- **LiDAR 预览**：前台获得真实、足够新的深度后即可绘制。不再等待导航覆盖率或稳定的世界追踪；未配准时只显示当前帧，不叠加或写入历史点云。[真机检查步骤](docs/Live-depth-435.md)
+- **速度参考**：可信地速优先；没有地速时可显示相机相对当前场景的速度。车内手机相对车厢静止，不等于车速为零。无相机时仅在机身已标定、姿态连续且有足够有效变化时显示约 1 秒水平速度矢量变化量 |Δv|，不把它当作当前地速。读数有各自的有效期，不写成原始轨迹的地速。
+- **历史坐标**：识别已保存的地图和唯一锚点后，历史轨迹及已保存的点云使用同一次平移/航向修正，不重复校正，也不改写原始记录。仅有视觉时给出局部坐标；有可信地理朝向时才标注北向。[历史坐标与限制](docs/B435-HISTORY-SCENE.zh-CN.md)
+- **行程画中画**：行程板从 320×180 起步改为 1280×720 初始、最多 1920×1080；场景与文字按目标像素重画，不再放大低清缩略图。设置中的本机相机预览默认关闭；取得真实后台摄像资格、系统 PiP 和新鲜帧时才显示，失效清屏并回到行程。不增假 VoIP 或私有 API，系统播放控件由 iOS 决定。[画中画说明、限制与真机检查](docs/Trip-PiP-435.md)
+
+[435 四项真机复验清单](docs/Phone-QA-435.zh-CN.md)
+
+**English:** Build 435 distinguishes camera-local depth from map-aligned history, and relative motion from a trusted ground-speed reference. Deployment is gated on the same iOS suite (including all 28 UI cases). Simulator or synthetic checks do not prove live camera throughput, cross-app PiP operation or real-world localization accuracy.
 
 ## 4.3.4（434）· 修复 Apple 验收的两个编译阻断
 

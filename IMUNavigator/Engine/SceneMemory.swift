@@ -11,6 +11,7 @@ private func simd_max(_ p: SIMD3<Float>, _ q: SIMD3<Float>) -> SIMD3<Float> { p.
 
 nonisolated struct CloudSnapshot: Sendable {
     let revision: UInt64
+    let reviewFrame: UInt64? // coordinate-basis identity, not a per-camera-frame tick
     let points: ArraySlice<SIMD4<Float>>
     let fullCount: Int
     let retainedSpan: Double?
@@ -19,9 +20,75 @@ nonisolated struct CloudSnapshot: Sendable {
     init(revision: UInt64, points: [SIMD4<Float>]) {
         self.init(revision:revision, points:points[...], fullCount:points.count, span:nil)
     }
-    init(revision: UInt64, points: ArraySlice<SIMD4<Float>>, fullCount:Int, span:Double?, tiles:[DisplayPointTile]? = nil) {
-        self.revision=revision; self.points=points; self.fullCount=fullCount; self.retainedSpan=span
+    init(revision: UInt64, points: ArraySlice<SIMD4<Float>>, fullCount:Int, span:Double?, tiles:[DisplayPointTile]? = nil, reviewFrame:UInt64? = nil) {
+        self.revision=revision; self.reviewFrame=reviewFrame; self.points=points; self.fullCount=fullCount; self.retainedSpan=span
         self.tiles = tiles ?? DisplayPointTile.index(points)
+    }
+}
+
+/// A rigid display transform in the app's session axes (x/y horizontal, z up).
+/// Never estimates a pose; its inputs come from an already accepted frame change.
+nonisolated struct ReviewRigidFrame: Hashable, Sendable {
+    let shift: SIMD3<Double>
+    let yaw: Double
+    private let c: Double
+    private let s: Double
+
+    init?(shift: SIMD3<Double>, yaw: Double) {
+        guard length_squared(shift).isFinite, yaw.isFinite else { return nil }
+        self.shift=shift; self.yaw=yaw; c=cos(yaw); s=sin(yaw)
+    }
+    func apply(_ p: SIMD3<Double>) -> SIMD3<Double> {
+        shift + SIMD3(c*p.x-s*p.y,s*p.x+c*p.y,p.z)
+    }
+
+    /// Additional admission for a display overlay, *after* RouteLock accepts the
+    /// map. Plain normal tracking (or an old checkpoint with no saved heading)
+    /// cannot by itself prove the old and new world frames are the same place.
+    static func matched(shift:SIMD3<Double>, yaw:Double, savedYaw:Double?,
+                        sawRelocalizing:Bool, matchingAnchors:Int) -> Self? {
+        guard sawRelocalizing, matchingAnchors==1, savedYaw?.isFinite == true else { return nil }
+        return Self(shift:shift,yaw:yaw)
+    }
+
+    /// GeoReference.sessionYaw maps geographic axes *into* the session. For an
+    /// east/north plot, invert that angle. A position-only fix supplies no yaw.
+    static func geographicPlot(aligned: Bool, sessionYaw: Double?, accuracy: Double?) -> Self? {
+        guard aligned, let sessionYaw, let accuracy, accuracy.isFinite,
+              accuracy>0, accuracy<=15 else { return nil }
+        return Self(shift:.zero,yaw:-sessionYaw)
+    }
+
+    /// Only already sealed view representatives cross the verified boundary;
+    /// no depth/registration source or unbounded cloud is retained.
+    func project(_ source: CloudSnapshot, revision: UInt64) -> CloudSnapshot? {
+        guard source.fullCount == 0 else { return nil }
+        let pts=source.points, n=min(SavedScenePreview.limit,pts.count)
+        var out=[SIMD4<Float>](); out.reserveCapacity(n)
+        for i in 0..<n {
+            let p=pts[pts.startIndex+i*pts.count/n]
+            let q=SIMD3<Float>(apply(SIMD3(Double(p.x),Double(p.y),Double(p.z))))
+            if length_squared(q).isFinite { out.append(SIMD4(q,p.w)) }
+        }
+        return out.isEmpty ? nil : CloudSnapshot(revision:revision,points:out[...],fullCount:0,span:source.retainedSpan,reviewFrame:revision)
+    }
+}
+
+extension CloudSnapshot {
+    /// Work-queue only; fast no-copy path for ordinary trips. Reuse both inputs'
+    /// tile bounds, adjusting slice offsets instead of spatially indexing again.
+    static func displaying(_ recent: Self?, with aligned: Self?, revision: UInt64) -> Self? {
+        guard let aligned else { return recent }
+        guard let recent else { return aligned }
+        let a=recent.points, b=aligned.points
+        var points=[SIMD4<Float>](); points.reserveCapacity(a.count+b.count)
+        points.append(contentsOf:a); points.append(contentsOf:b)
+        func shifted(_ tiles:[DisplayPointTile], by offset:Int) -> [DisplayPointTile] {
+            tiles.map { DisplayPointTile(range:($0.range.lowerBound+offset)..<($0.range.upperBound+offset),lo:$0.lo,hi:$0.hi) }
+        }
+        let tiles=shifted(recent.tiles,by:-a.startIndex)+shifted(aligned.tiles,by:a.count-b.startIndex)
+        // Segments can have an unknown time gap; don't claim a continuous span.
+        return Self(revision:revision,points:points[...],fullCount:recent.fullCount,span:nil,tiles:tiles,reviewFrame:aligned.reviewFrame)
     }
 }
 
@@ -113,8 +180,14 @@ nonisolated struct SceneTransform: Sendable {
 /// from a route shape, file size, camera position today or neighboring trip.
 nonisolated enum SavedScenePreview {
     static let limit = 4096
+    enum OrdinalFrame { case recorded, rebase, unknown }
+    static func ordinalFrame(sample: Int?, through: Int?) -> OrdinalFrame {
+        guard let through else { return .recorded }
+        guard through>=0, let sample, sample>0 else { return .unknown }
+        return sample<=through ? .rebase : .recorded
+    }
     static func snapshot(points: [SIMD3<Float>], anchor: SIMD3<Float>, origin: SIMD3<Double>,
-                         yaw: Double, revision: UInt64, rebase: ((SIMD3<Double>) -> SIMD3<Double>)? = nil) -> CloudSnapshot? {
+                         yaw: Double, revision: UInt64, plot: ReviewRigidFrame? = nil, rebase: ((SIMD3<Double>) -> SIMD3<Double>)? = nil) -> CloudSnapshot? {
         guard !points.isEmpty, length_squared(anchor).isFinite, length_squared(origin).isFinite, yaw.isFinite else { return nil }
         let transform = SceneTransform(origin:origin,yaw:yaw)
         let n = min(limit,points.count)
@@ -123,14 +196,12 @@ nonisolated enum SavedScenePreview {
         for i in 0..<n {
             let observed = points[i*points.count/n]
             let aligned = transform.session(observed-anchor)
-            var result = aligned
-            if let rebase {
-                result = SIMD3<Float>(rebase(SIMD3<Double>(aligned)))
-            }
+            let session = rebase?(SIMD3<Double>(aligned)) ?? SIMD3<Double>(aligned)
+            let result = SIMD3<Float>(plot?.apply(session) ?? session)
             if length_squared(result).isFinite { chosen.append(SIMD4(result,0.45)) }
         }
         guard !chosen.isEmpty else { return nil }
-        return CloudSnapshot(revision:revision,points:chosen[...],fullCount:0,span:nil)
+        return CloudSnapshot(revision:revision,points:chosen[...],fullCount:0,span:nil,reviewFrame:revision)
     }
 }
 

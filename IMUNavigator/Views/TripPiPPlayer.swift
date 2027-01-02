@@ -29,9 +29,12 @@ extension EnvironmentValues {
     enum Status: String { case idle, unsupported, needsSource, waitingForSystem, ready, active, fallback, closed, failed }
     @Published private(set) var status: Status = .idle
     @Published private(set) var lastOutcomeReason: String?
-    @Published private(set) var renderWidth = 320
+    @Published private(set) var renderWidth = TripPiPPixels.initialWidth
     private(set) var acceptsOverview = false
     private var latestOverview: CMSampleBuffer?
+    private var previewVisible=false
+    private var previewExpiry:Task<Void,Never>?
+    private var previewGeneration:UInt64=0
     private var summaryEpoch:UInt64=0, lastShownEpoch:UInt64?
     var requestOverview: (() -> Void)?
     var restoreNavigation: (() -> Void)?
@@ -41,7 +44,7 @@ extension EnvironmentValues {
     private var suspensionObservation:NSKeyValueObservation?
     private func closeCaptureHandoff() {
         guard captureHandoffOpen else {return}
-        captureHandoffOpen=false;captureEvent?(.ended)
+        captureHandoffOpen=false;clearCameraPreview();captureEvent?(.ended)
     }
     private var lifecycle = TripPiPLifecycle()
     private var enabled = false, navigation = false, background = false
@@ -259,7 +262,7 @@ extension EnvironmentValues {
     }
     private func presentStagedOverview() {
         guard let sample=latestOverview,lastShownEpoch != summaryEpoch else {return}
-        guard acceptsOverview, !manualPause, !isSuspended, let layer,
+        guard acceptsOverview, !previewVisible, !manualPause, !isSuspended, let layer,
               starting || isShowing || (background && lifecycle.outcome == .waiting) else {return}
         if layer.sampleBufferRenderer.requiresFlushToResumeDecoding {layer.sampleBufferRenderer.flush()}
         guard layer.sampleBufferRenderer.isReadyForMoreMediaData else {return}
@@ -267,6 +270,51 @@ extension EnvironmentValues {
         layer.videoGravity = .resizeAspect
         layer.sampleBufferRenderer.enqueue(sample)
         acquireMediaAudio();watchFreshness();pip?.invalidatePlaybackState()
+    }
+    /// Not a new content source: the existing AVKit live player consumes a
+    /// genuine local camera buffer only after the actual system window opens.
+    func presentCameraPreview(_ sample:TripCameraPreviewSample,exposure:Double) {
+        let now=CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        guard started,isShowing,!isSuspended,!restoring,!manualPause,captureHandoffOpen,
+              lifecycle.recording,enabled,navigation,UIApplication.shared.isProtectedDataAvailable,
+              AVCaptureDevice.authorizationStatus(for:.video) == .authorized,
+              UserDefaults.standard.bool(forKey:"tripPiPCameraPreview"),
+              TripCameraReceipt.fresh(exposure,now:now,limit:0.35),let layer else {return}
+        let renderer=layer.sampleBufferRenderer
+        if renderer.requiresFlushToResumeDecoding {renderer.flush()}
+        guard renderer.isReadyForMoreMediaData else {return}
+        layer.videoGravity = .resizeAspect
+        renderer.enqueue(sample.value)
+        if !previewVisible,let desc=CMSampleBufferGetFormatDescription(sample.value) {
+            let size=CMVideoFormatDescriptionGetDimensions(desc)
+            Diagnostics.shared.event("pip.camera.preview_enqueued",["width":String(size.width),"height":String(size.height),
+                "exposure_age_ms":String(Int((now-exposure)*1000))])
+        }
+        previewVisible=true;lastFresh=CACurrentMediaTime()
+        previewGeneration &+= 1;let token=previewGeneration
+        previewExpiry?.cancel()
+        previewExpiry=Task { @MainActor [weak self] in
+            try? await Task.sleep(for:.seconds(max(0,1-(now-exposure))))
+            guard !Task.isCancelled,let self,self.previewGeneration==token else {return}
+            self.clearCameraPreview()
+        }
+    }
+    func clearCameraPreview() {
+        guard previewVisible else {return}
+        previewGeneration &+= 1;previewExpiry?.cancel();previewExpiry=nil
+        previewVisible=false;lastShownEpoch=nil
+        guard let layer else {return}
+        let token=previewGeneration
+        layer.sampleBufferRenderer.flush(removingDisplayedImage:true) { [weak self] in
+            Task { @MainActor in
+                guard let self,self.previewGeneration==token,self.isShowing,!self.isSuspended,!self.restoring else {return}
+                // A single safe trip frame replaces revoked camera pixels,
+                // even if the user paused the live feed. Do not restart it.
+                if self.manualPause,let safe=self.latestOverview,let layer=self.layer {
+                    layer.videoGravity = .resizeAspect;layer.sampleBufferRenderer.enqueue(safe)
+                } else {self.presentStagedOverview()}
+            }
+        }
     }
     private func releaseAudio() {
         guard let old=priorAudio else {return}
@@ -277,6 +325,7 @@ extension EnvironmentValues {
         try? a.setCategory(old.0,mode:old.1,options:old.2)
     }
     func tearDown() {
+        clearCameraPreview()
         closeCaptureHandoff();suspensionObservation?.invalidate();suspensionObservation=nil
         timeout?.cancel();timeout=nil
         freshness?.cancel();freshness=nil;lastFresh = -.infinity
@@ -288,6 +337,7 @@ extension EnvironmentValues {
         layer?.sampleBufferRenderer.flush();layer?.removeFromSuperlayer();layer=nil
         (oldView as? TripPrimaryPresentationOwner)?.tripMediaWasRemoved()
         hasPrimary=false;lastShownEpoch=nil;started=false;starting=false;restoring=false;manualPause=false
+        if renderWidth != TripPiPPixels.initialWidth {renderWidth=TripPiPPixels.initialWidth}
         acceptsOverview=false;releaseAudio()
     }
     func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
@@ -344,7 +394,8 @@ extension EnvironmentValues {
     }
     func pictureInPictureController(_ c:AVPictureInPictureController,didTransitionToRenderSize size:CMVideoDimensions) {
         guard pip===c,size.width>0 else {return}
-        let w=size.width<=320 ? 320 : size.width<=480 ? 480 : 640
+        // didTransitionToRenderSize is already in physical pixels.
+        let w=TripPiPPixels.width(for:Int(size.width))
         if renderWidth != w {renderWidth=w;requestOverview?()}
     }
     func pictureInPictureController(_ c:AVPictureInPictureController,skipByInterval interval:CMTime,

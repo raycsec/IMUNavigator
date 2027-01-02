@@ -390,6 +390,7 @@ struct SpatialScene: UIViewRepresentable {
         private let cloudMaterial = State.material(.white)
         private var requestedCloud: OrbitCloud.Key?
         private var installedCloud: OrbitCloud.Key?
+        private var reviewFrame: UInt64?
         private weak var meter: OrbitMeter?
         private var pointCount = 0
         private var pending: ([Vector],Bool,CloudSnapshot?,OrbitViewport?)?
@@ -477,7 +478,7 @@ struct SpatialScene: UIViewRepresentable {
         }
         func installInsetPacket(_ packet:TripInsetPacket) {
             install(packet.mesh,indices:packet.guideIndices)
-            installCloud(OrbitCloud(packet.points),inset:true)
+            installCloud(OrbitCloud(packet.points),inset:true,pixelScale:CGFloat(packet.width)/476)
             for marker in [finish,halo,foot] { marker.isHidden=packet.path.isEmpty }
         }
         func mount(_ view: SCNView, inset: Bool) {
@@ -654,6 +655,14 @@ struct SpatialScene: UIViewRepresentable {
         func submit(_ path: [Vector], inset: Bool, foreground: Bool, goal: Vector?,
                     memory: CloudSnapshot?, limit: Int) {
             latest=(path,inset,memory,limit)
+            // A previous mesh job may finish after a verified basis change. Never
+            // fit old scene coordinates to the new route/grid, even for one frame.
+            // Ordinary camera snapshots stay in the same basis and keep their cache.
+            if reviewFrame != memory?.reviewFrame {
+                reviewFrame=memory?.reviewFrame
+                generation &+= 1
+                clearCloud()
+            }
             if destination != goal {
                 destination = goal
                 updateWaypoint()
@@ -746,7 +755,7 @@ struct SpatialScene: UIViewRepresentable {
                               dataOffset:0,dataStride:16)
         }
 
-        private func installCloud(_ points: OrbitCloud, inset: Bool) {
+        private func installCloud(_ points: OrbitCloud, inset: Bool, pixelScale:CGFloat=1) {
             pointCount = points.count
             meter?.setPoints(pointCount)
             guard points.count>0 else { cloud.geometry = nil; return }
@@ -759,8 +768,8 @@ struct SpatialScene: UIViewRepresentable {
             let dots = SCNGeometryElement(data:points.indices,primitiveType:.point,
                                           primitiveCount:points.count,bytesPerIndex:2)
             dots.pointSize = 0.028
-            dots.minimumPointScreenSpaceRadius = inset ? 0.9 : 1.2
-            dots.maximumPointScreenSpaceRadius = inset ? 1.6 : 2.5
+            dots.minimumPointScreenSpaceRadius = inset ? 0.9*pixelScale : 1.2
+            dots.maximumPointScreenSpaceRadius = inset ? 1.6*pixelScale : 2.5
             let geometry = SCNGeometry(sources:[xyz,rgba],elements:[dots])
             geometry.materials = [cloudMaterial]
             cloud.geometry = geometry

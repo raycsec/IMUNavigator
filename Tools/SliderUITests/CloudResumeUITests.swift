@@ -78,6 +78,7 @@ extension SliderUITests {
         let source = app.staticTexts["history.cloud.source"]
         XCTAssertTrue(source.waitForExistence(timeout:15),app.debugDescription)
         XCTAssertEqual(source.label,"Route only: no saved cloud available")
+        XCTAssertEqual(app.staticTexts["history.cloud.axes"].label,"Local scene axes · no verified geographic orientation")
         let stats = app.buttons["orbit.statistics"]
         let empty = NSPredicate(format:"value ENDSWITH %@", "Cloud Points 0")
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:empty,object:stats)],timeout:6),.completed)

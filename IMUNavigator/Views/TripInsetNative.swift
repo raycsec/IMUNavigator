@@ -41,7 +41,8 @@ import QuartzCore
     func render(_ packet:TripInsetPacket,eligible:()->Bool) async -> TripScenePlate? {
         guard !busy,eligible(),UIApplication.shared.applicationState == .active,!Task.isCancelled else {return nil}
         let w=packet.width,h=packet.height,row=((w*4+255)/256)*256
-        guard w<=624,h<=280,buffers(w,h,row),let color,let depth,let readback,let cmd=queue.makeCommandBuffer() else {return nil}
+        let cap=TripPiPPixels.viewport(TripPiPPixels.maximumWidth)
+        guard w<=cap.width,h<=cap.height,buffers(w,h,row),let color,let depth,let readback,let cmd=queue.makeCommandBuffer() else {return nil}
         graph.installInsetPacket(packet)
         let pass=MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture=color;pass.colorAttachments[0].loadAction = .clear

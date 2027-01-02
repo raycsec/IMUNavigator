@@ -74,6 +74,9 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     var speedExpired: Bool? = nil
     var speedMeasuredAt: Date? = nil
     var motionValidUntil: Date? = nil
+    var speedFrameLabel: String? = nil // optional for already-running activities
+
+    var speedMissingReason: String? = nil
 
     var carriesSpeed: Bool {
         speedAvailable == true && phase != .ended && phase != .storage && speedExpired != true &&
@@ -96,9 +99,9 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     /// moving (or stopped). The deadline stays tied to the original measurement.
     func speedText(at date: Date, stale: Bool) -> String {
         if phase == .ended || phase == .storage { return "—" }
-        if speedExpired == true || speedValidUntil.map({ date >= $0 }) == true { return L("等待更新") }
+        if speedExpired == true || speedValidUntil.map({ date >= $0 }) == true { return L(speedMissingReason ?? "等待更新") }
         let legacyReady = phase != .starting && phase != .interrupted && phase != .searching && phase != .uncertain
-        guard speedAvailable ?? legacyReady else { return L("待测速") }
+        guard speedAvailable ?? legacyReady else { return L(speedMissingReason ?? "待测速") }
         // A stale navigation snapshot doesn't mean we previously had a speed.
         // Only report expiry for an observation, not for a never-observed speed.
         if stale { return L("等待更新") }
@@ -200,11 +203,12 @@ nonisolated struct ActivityCadence {
                 renew = (dt >= pace && new.timeIntervalSince(old) >= pace-0.04) || wall >= oldEnd
             }
             let firstObservation = !last.carriesSpeed && next.carriesSpeed
-            let priority = withdrawal || terminal || renew || firstObservation
+            let frameChanged = last.carriesSpeed && next.carriesSpeed && last.speedFrameLabel != next.speedFrameLabel
+            let priority = withdrawal || terminal || renew || firstObservation || frameChanged
             guard priority || dt>=1 else { return false }
             let mode = next.phase != last.phase || next.background != last.background || next.cameraFeed != last.cameraFeed ||
                 next.heightUncertain != last.heightUncertain || next.speedAvailable != last.speedAvailable ||
-                next.speedEstimated != last.speedEstimated || next.speedExpired != last.speedExpired ||
+                next.speedEstimated != last.speedEstimated || next.speedExpired != last.speedExpired || next.speedMissingReason != last.speedMissingReason ||
                 (next.leg == nil) != (last.leg == nil)
             let current: Double = next.leg?.turn ?? next.heading ?? 0.0
             let previous: Double = last.leg?.turn ?? last.heading ?? 0.0

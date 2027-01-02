@@ -111,10 +111,19 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var phoneSpeed = PhoneSpeedDisplay()
     func displayedSpeed(at uptime: Double) -> PhoneSpeedDisplay.Reading {
         guard isRecording else { return .waiting }
-        return phoneSpeed.reading(at:uptime)
+        return phoneSpeed.displayed(at:uptime)
     }
     func speedSourceLabel(_ reading: PhoneSpeedDisplay.Reading) -> String {
         reading.sourceLabel(locationEnabled: AppSettings.shared.recordGNSS, locationPermitted: mapAuthorized)
+    }
+    /// When no current external reference is available, explain whether
+    /// there is a separately usable short IMU window rather than spinning.
+    func speedMissingReason(_ reading:PhoneSpeedDisplay.Reading) -> String? {
+        guard reading.speed == nil, isRecording else { return nil }
+        if backgroundMode || !awake { return "后台无新鲜速度参考" }
+        if cameraActive { return "尚无连续场景位移或可靠地速" }
+        guard let config else { return "无可靠速度参考" }
+        return config.deviceBias == nil ? PhoneSpeedDisplay.DeltaState.uncalibrated.rawValue : phoneSpeed.deltaState.rawValue
     }
     /// Final archived sample, not a claim that ending recording stopped the phone.
     var finalSpeedPoint: TrackingPoint? { isRecording ? nil : lastPoint ?? currentPoint }
@@ -148,6 +157,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if isRecording { drainMotion() }
         footEvidenceUntil = -.infinity
         sceneSpeed = PhoneSceneSpeed()
+        relativeScene = PhoneSceneSpeed()
         footStopWitness = FootSceneStopWitness()
         phoneSpeed.forgetLocal()
         travelMode = value
@@ -218,6 +228,15 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var lastRGBDLog = -Double.infinity
     private var cameraWasRunningAtResignation=false
     private var systemPiPConfirmed=false
+    var tripPreviewFrame:((TripCameraPreviewSample,Double)->Void)?
+    var clearTripPreview:(()->Void)?
+    private var userWantsTripPreview:Bool {UserDefaults.standard.bool(forKey:"tripPiPCameraPreview")}
+    func refreshTripPreviewConsent() {
+        let permitted=systemPiPConfirmed && userWantsTripPreview && isRecording &&
+            UIApplication.shared.isProtectedDataAvailable && AVCaptureDevice.authorizationStatus(for:.video) == .authorized
+        nativeRGBD?.setPreviewEnabled(permitted)
+        if !permitted {clearTripPreview?()}
+    }
 
     private var captureHostNow:Double {CMClockGetTime(CMClockGetHostTimeClock()).seconds}
     private var captureNow:Double {rgbd.source == .avLocal ? captureHostNow : ProcessInfo.processInfo.systemUptime}
@@ -274,7 +293,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         attemptTripCapture()
     }
     func tripPiPCaptureDidStart() {
-        systemPiPConfirmed=true;captureHandoff.didStart()
+        systemPiPConfirmed=true;captureHandoff.didStart();refreshTripPreviewConsent()
         captureReceiptEvent("capture.system_pip_did_start",force:true)
     }
     func tripPiPCaptureEnded() {
@@ -295,7 +314,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         let service=nativeRGBD ?? TripSynchronizedCamera(); nativeRGBD=service
         let trip=epoch
-        service.startIfEligible(arKitPaused:true,onState:{ [weak self] state in
+        service.startIfEligible(arKitPaused:true,previewRequested:userWantsTripPreview,onPreview:{ [weak self] sample,t in
+            guard let self,self.isRecording,self.epoch==trip,self.systemPiPConfirmed,self.captureHandoff.acceptsMeasurement(token),
+                  self.userWantsTripPreview,UIApplication.shared.isProtectedDataAvailable else {return}
+            self.tripPreviewFrame?(sample,t)
+        },onState:{ [weak self] state in
             guard let self,self.isRecording,self.epoch==trip,self.captureHandoff.accepts(token) else {return}
             self.acceptNativeState(state)
         },onObservation:{ [weak self] frame in
@@ -310,6 +333,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             if firstPair {self.updateLiveActivity();self.tripCaptureStatusDidChange?()}
             else {self.tripMediaDidChange?()}
         })
+        refreshTripPreviewConsent()
     }
     private func acceptNativeState(_ state:TripRGBDCaptureState) {
         switch state {
@@ -320,6 +344,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         case .unauthorized: captureReasonKey="没有可用的摄像头授权，保留行程快照"
         case .unprepared: captureReasonKey="无法安全交接摄像头，保留行程快照"
         case .interrupted: captureReasonKey="同步相机已中断，保留行程快照"
+        case .cameraInUse: captureReasonKey="相机正由其他应用使用，显示行程"
+        case .backgroundUnavailable: captureReasonKey="系统已暂停后台相机，显示行程"
+        case .noCompatibleFormat: captureReasonKey="设备没有兼容的后置同步深度相机，显示行程"
         case .failed: captureReasonKey="同步相机不可用，保留行程快照"
         case .stopped: captureReasonKey="同步相机已停止，保留行程快照"
         }
@@ -331,6 +358,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
     }
     func endTripPiPCapture(preserveReason:Bool=false) {
+        nativeRGBD?.setPreviewEnabled(false);clearTripPreview?()
         let wasActive=captureHandoff.phase == .trying || captureHandoff.phase == .requested
         guard let fence=captureHandoff.release() else {return}
         if wasActive && !preserveReason {captureReasonKey="同步相机已停止，保留行程快照"}
@@ -364,9 +392,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     var sceneSnapshot: CloudSnapshot? { scene.snapshot }
     var sceneDisplaySnapshot: CloudSnapshot? { scene.displaySnapshot }
     var sceneCameraDisplaySnapshot: CloudSnapshot? { scene.cameraDisplaySnapshot }
-    var hasSceneDepth: Bool {
-        cameraActive && ((depthCoverage != nil && ProcessInfo.processInfo.systemUptime-depthTime<0.9) || scene.recentDepth)
+    // Allocate the live viewport with the authorized foreground AR session. Coverage
+    // is deliberately asynchronous and must never gate the first measured frame.
+    var canShowLiveDepth: Bool {
+        cameraActive && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
     }
+
 
     func applyMemory(slam: Double,cloud: Double) {
         let settings = SceneWindow(slam:slam,cloud:cloud)
@@ -754,6 +785,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var ground: GroundObservation?
     private var lastGround: GroundObservation?
     private var footEvidenceUntil = -Double.infinity
+    private var relativeScene = PhoneSceneSpeed() // camera-local display only
     private var sceneSpeed = PhoneSceneSpeed()
     private var footStopWitness = FootSceneStopWitness()
     private func pedestrianFrame(at t: Double) -> Bool {
@@ -991,6 +1023,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         groundClock = GroundClock()
         footEvidenceUntil = -.infinity
         sceneSpeed = PhoneSceneSpeed()
+        relativeScene = PhoneSceneSpeed()
         footStopWitness = FootSceneStopWitness()
         depthTime = -.infinity
         depthCoverage = nil
@@ -1343,6 +1376,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             configureLocation()
         }
         if old.axisCalibration != next.axisCalibration || old.cameraFreeLearning != next.cameraFreeLearning {
+            phoneSpeed.forgetDelta()
             movingCalibration.reset()
         }
         if old.axisCalibration != next.axisCalibration || old.enableDynamicCalibration != next.enableDynamicCalibration {
@@ -1457,8 +1491,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         return false
     }
-    private func releaseVisual() {
+    private func releaseVisual(preserveRelative:Bool = false) {
         sceneSpeed = PhoneSceneSpeed()
+        if !preserveRelative { relativeScene = PhoneSceneSpeed(); phoneSpeed.forgetVisual() }
         footStopWitness = FootSceneStopWitness()
         if confirmedReturnArchive != nil { resetHistoryPass() }
         nav.disconnect()
@@ -1470,6 +1505,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     @objc private func resignActive() {
         awake = false
+        phoneSpeed.forgetDelta()
         configureMotion()
         setModelContext(.inactive)
         guard isRecording else { return }
@@ -1578,6 +1614,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         captureReasonKey="等待真实同步图像与深度帧"
         releaseVisual()
         cameraActive = true
+        phoneSpeed.forgetDelta()
         cameraFeedUptime = -.infinity
         cameraStart = ProcessInfo.processInfo.systemUptime
         if reset { scene.reset(); localization.resetScan() }
@@ -1633,8 +1670,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         releaseVisual()
         rgbd.begin(.arScene);captureReasonKey="等待真实同步图像与深度帧"
         cameraActive = true
+        phoneSpeed.forgetDelta()
         cameraFeedUptime = -.infinity
         cameraStart = ProcessInfo.processInfo.systemUptime
+        scene.sealForReview() // preserve accepted points in session axes, never AR inputs
         scene.reset()
         localization.resetScan()
         bridge.begin(at:cameraStart,reset:true)
@@ -1660,6 +1699,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         movingCalibration.reset()
         guard isRecording else { return }
         usingReturnCamera = false
+        phoneSpeed.forgetDelta()
         if mode == .fusion && cameraActive && !retryRequired { return }
         drainMotion()
         scene.reset()
@@ -1712,6 +1752,29 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         AppLogger.shared.log(error.localizedDescription,level:.warning)
     }
 
+    private func resetRelativeScene() {
+        relativeScene=PhoneSceneSpeed()
+        phoneSpeed.forgetRelative()
+    }
+
+    /// Only original, fresh ARWorldTracking poses in one gravity-aligned local
+    /// frame. Never needs travel classification, a learned bias, or Earth yaw.
+    private func observeRelativeScene(_ frame:ARFrame,now:Double,riding:Bool,range:()->Double?) {
+        guard case .normal = frame.camera.trackingState,
+              (0.0..<0.25).contains(now-frame.timestamp), frame.timestamp>=shakeUntil, rotationSpeed<1.6,
+              !localization.searching, !localization.busy, !waitingForEndpoint else {
+            resetRelativeScene();return
+        }
+        guard relativeScene.wantsFrame(frame.timestamp) else {return}
+        let c=frame.camera.transform.columns
+        func horizontalFrame(_ v:SIMD4<Float>)->Vector { Vector(Double(v.x),-Double(v.z),Double(v.y)) }
+        let pose=PhoneSceneSpeed.Pose(time:frame.timestamp,point:horizontalFrame(c.3),
+            forward:horizontalFrame(-c.2),range:range())
+        relativeScene.observeRelative(pose)
+        guard let s=relativeScene.current(at:now) else {phoneSpeed.forgetRelative();return}
+        phoneSpeed.observeRelative(speed:s.horizontal,measured:s.time,now:now,riding:riding)
+    }
+
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         let now=ProcessInfo.processInfo.systemUptime
         guard closingAt == nil,cameraActive,isRecording,awake,!backgroundMode,
@@ -1734,7 +1797,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             releaseVisual();confidence="乘车";return
         }
         if transit || nav.isRiding {
-            releaseVisual()
+            // The vehicle path still disconnects *all* navigation/teacher VIO.
+            // An interior scene can only describe the phone relative to what it sees.
+            releaseVisual(preserveRelative:true)
+            observeRelativeScene(frame,now:now,riding:true) { hot ? nil : SceneDepth.centralRange(frame) }
             confidence = "乘车"
             return
         }
@@ -1743,7 +1809,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             confidence = "晃动"
             return
         }
-        if localization.searching && localization.busy { return }
+        if localization.searching && localization.busy { resetRelativeScene();return }
         localization.observeRestoreState(frame)
         if confirmedReturnArchive != nil {
             guard case .normal=frame.camera.trackingState,frame.timestamp-mapFrameTime<0.30,
@@ -1753,7 +1819,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         func enu(_ v: SIMD4<Float>) -> Vector { Vector(Double(v.x),-Double(v.z),Double(v.y)) }
         if case .normal = frame.camera.trackingState {
             guard bridge.fit(time:frame.timestamp,x:enu(c.0),y:enu(c.1),z:enu(c.2)) else {
-                if bridge.ready { return }
+                if bridge.ready { resetRelativeScene();return }
                 if !localization.searching { confidence = "对齐中" }
                 releaseVisual()
                 return
@@ -1804,10 +1870,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             headingFilter = HeadingTracker()
             walkingAlignment = WalkingAlignment()
             if checkpoint.epoch != epoch && recoveredName != checkpoint.name && boundArchive != checkpoint.epoch {
-                scene.clearAll() // Do not carry review points across different verified coordinate frames.
                 recoveredName = checkpoint.name
                 let shift = point-FrameContinuity.rotate(nav.position,by:delta)
                 let rebase = RouteRebase(lastID:pointCounter-1,shift:shift,yaw:delta)
+                // This is the existing verified cross-frame rebase; review geometry
+                // gets the identical transform once. No scene points reach navigation.
+                scene.confirmedFrameChange(archive:checkpoint.epoch,anchor:checkpoint.name,
+                    frame:localization.reviewFrame(after:checkpoint,in:frame,shift:shift,yaw:delta))
                 prefixPath = returnPath + recordedTrace.map(rebase.apply)
                 referenceCount = returnRequested ? returnPath.count : 0
                 if !returnRequested { writer?.prefixPath = checkpoint.path }
@@ -1900,11 +1969,16 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let footFrame = pedestrianFrame(at:frame.timestamp)
         let crediblePose = accepted && confidence=="Normal" && bridge.ready && rotationSpeed<1.6 &&
             !localization.searching && !waitingForEndpoint && abs(bridge.yawResidual ?? 0)<0.22
-        if crediblePose {rgbd.registeredARPose(time:frame.timestamp)}
+        // At most one central depth sample for both consumers on a frame.
+        lazy var range:Double? = hot ? nil : SceneDepth.centralRange(frame)
+        if crediblePose {
+            rgbd.registeredARPose(time:frame.timestamp)
+            observeRelativeScene(frame,now:now,riding:false) { range }
+        } else { resetRelativeScene() }
         if !footFrame || !crediblePose { sceneSpeed = PhoneSceneSpeed(); footStopWitness = FootSceneStopWitness() }
         else if sceneSpeed.wantsFrame(frame.timestamp) {
             let pose = PhoneSceneSpeed.Pose(time:frame.timestamp,point:arPosition,
-                forward:bridge.cameraToSession(-enu(c.2)),range:hot ? nil : SceneDepth.centralRange(frame))
+                forward:bridge.cameraToSession(-enu(c.2)),range:range)
             sceneSpeed.observe(pose,pedestrian:true,tracking:true)
         }
         modelFusion.visual(time:frame.timestamp,point:footFrame && crediblePose ? arPosition : nil)
@@ -1917,7 +1991,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if refreshMeasurementClock(uptime:now,wall:wall) {
             publish(.stage)
         }
-        let before = phoneSpeed.reading(at:now)
+        let before = phoneSpeed.displayed(at:now)
         var newGround = false
         // A delivered batch may end in an unusable fix. Consume each distinct
         // original sample chronologically; latency is not a new measurement.
@@ -1947,7 +2021,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
         }
         if newGround {
-            if before != phoneSpeed.reading(at:now) { publish(.readings) }
+            if before != phoneSpeed.displayed(at:now) { publish(.readings) }
             // New, same-speed fixes also renew the real measurement deadline.
             updateLiveActivity(force:false)
         }
@@ -2050,6 +2124,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastFrameDate = wall
         if dt > 0.2 {
             phoneSpeed.forgetLocal()
+            relativeScene = PhoneSceneSpeed()
             sceneSpeed = PhoneSceneSpeed()
             footStopWitness = FootSceneStopWitness()
             footEvidenceUntil = -.infinity
@@ -2129,6 +2204,13 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let direction = Vector(sin(angle),cos(angle),0)
         let bias = settings.deviceBias?.earth(rotation) ?? Vector(settings.manualBiasX,settings.manualBiasY,settings.manualBiasZ)
         let base = raw-bias-Vector(settings.driftCompX,settings.driftCompY,0)
+        if awake && !backgroundMode && !cameraActive && !usingReturnCamera {
+            // DeviceBias.read accepts only a saved, validated body-frame
+            // calibration. Manual offsets or an IMU filter's quiet zero are not
+            // references. Use the original gravity-aligned motion frame only.
+            phoneSpeed.observeDelta(time:time,acceleration:SIMD2(raw.x-bias.x,raw.y-bias.y),
+                attitude:rotation.vector,gravityNorm:length(gravity),gyro:rotationSpeed,calibrated:settings.deviceBias != nil)
+        } else { phoneSpeed.forgetDelta() }
         if settings.enableAutoAlignment && visual {
             let pace = hypot(nav.visualVelocity.x,nav.visualVelocity.y)
             if !cycling && (0.38...2.6).contains(pace) && rotationSpeed<1.2 && abs(nav.visualVelocity.z)<1.2 {
@@ -2421,7 +2503,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             transit:transit || nav.isRiding,source:engine,heightUncertain:heightUncertain,
             speedAvailable:publishSpeed,speedEstimated:publishSpeed && reading.source.estimated,
             cameraFeed:cameraFeedPresentation,speedValidUntil:expiry,speedExpired:reading.source == .stale,
-            speedMeasuredAt:measured,motionValidUntil:ended ? nil : motionEnd)
+            speedMeasuredAt:measured,motionValidUntil:ended ? nil : motionEnd,
+            speedFrameLabel:publishSpeed ? reading.source.frameLabel : nil,
+            speedMissingReason:!ended ? speedMissingReason(reading) : nil)
     }
 
     func setActivityEnabled(_ enabled: Bool) {

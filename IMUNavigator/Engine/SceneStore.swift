@@ -40,6 +40,8 @@ private nonisolated struct CloudCapture: Sendable {
 final class SceneStore {
     private nonisolated final class Buffer: @unchecked Sendable {
         var history = SceneHistory() // Accessed only on the serial queue.
+        var previous: CloudSnapshot? // unaligned sealed camera segment
+        var aligned: CloudSnapshot?  // bounded, display only, in the new trip axes
     }
     private let queue = DispatchQueue(label:"com.raysec.scene.memory",qos:.utility)
     private let buffer = Buffer()
@@ -55,13 +57,19 @@ final class SceneStore {
     private var current: CloudSnapshot?
     private var currentDisplay: CloudSnapshot?
     private var compactFallback: CloudSnapshot?
+    private var orbitDisplay: CloudSnapshot?
+    private var orbitFallback: CloudSnapshot?
+    private struct MatchID: Equatable { let archive: UUID; let anchor: String }
+    private var applied: MatchID?
     // An immutable display-only snapshot of the *previous* camera segment.
     // Never feed this to depth registration, tracking, capture or localization.
     private var review: CloudSnapshot?
     private var tripGeneration: UInt64 = 0
     var onDisplayChange: (() -> Void)?
     var cameraDisplaySnapshot: CloudSnapshot? { ProcessInfo.processInfo.systemUptime<expires ? currentDisplay : compactFallback }
-    var displaySnapshot: CloudSnapshot? { cameraDisplaySnapshot ?? review }
+    var displaySnapshot: CloudSnapshot? {
+        (ProcessInfo.processInfo.systemUptime<expires ? orbitDisplay : orbitFallback) ?? review
+    }
     var snapshot: CloudSnapshot? { ProcessInfo.processInfo.systemUptime<expires ? current : nil }
     var recentDepth: Bool { snapshot != nil && ProcessInfo.processInfo.systemUptime-lastDepth<1.2 }
 
@@ -69,7 +77,35 @@ final class SceneStore {
     func clearAll() {
         tripGeneration &+= 1
         review = nil
+        applied = nil
         reset()
+        queue.async { [buffer] in buffer.previous=nil; buffer.aligned=nil }
+    }
+
+    /// Call only after the engine accepts a saved named world-map match AND
+    /// applies this exact rigid frame change to the pre-match route. Unknown
+    /// legacy yaw must not authorize an overlay in a different coordinate frame.
+    func confirmedFrameChange(archive: UUID, anchor: String, frame: ReviewRigidFrame?) {
+        guard !anchor.isEmpty, let frame else { clearAll(); return }
+        let id=MatchID(archive:archive,anchor:anchor)
+        guard id != applied else { return }
+        applied=id
+        tripGeneration &+= 1
+        let trip=tripGeneration
+        review=nil // don't draw old coordinates against the newly rebased route
+        invalidateCamera()
+        queue.async { [buffer,revision,weak self] in
+            let original=buffer.history.seal(revision:revision) ?? buffer.previous
+            buffer.history=SceneHistory(); buffer.previous=nil
+            // Never compose a prior overlay into a later independent change.
+            let aligned=original.flatMap { frame.project($0,revision:revision) }
+            buffer.aligned=aligned
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.tripGeneration==trip else { return }
+                self.review=aligned
+                self.onDisplayChange?()
+            }
+        }
     }
 
     /// Release camera-frame buffers and live registration immediately. Finish
@@ -82,9 +118,11 @@ final class SceneStore {
         queue.async { [buffer,revision,weak self] in
             let sealed = buffer.history.seal(revision:revision)
             buffer.history = SceneHistory()
+            if let sealed { buffer.previous=sealed }
+            let layer=CloudSnapshot.displaying(sealed,with:buffer.aligned,revision:revision)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.tripGeneration == trip, let sealed else { return }
-                self.review = sealed
+                guard let self, self.tripGeneration == trip, let layer else { return }
+                self.review = layer
                 self.onDisplayChange?()
             }
         }
@@ -101,6 +139,7 @@ final class SceneStore {
         current = nil
         currentDisplay = nil
         compactFallback = nil
+        orbitDisplay = nil; orbitFallback = nil
         lastCapture = -.infinity
         lastDepth = -.infinity
         lastRefresh = -.infinity
@@ -113,7 +152,7 @@ final class SceneStore {
         guard next != window else { return }
         let time = ProcessInfo.processInfo.systemUptime
         if next.slam != window.slam { landmarks.prune(time:time,window:next) }
-        if next.cloud<window.cloud || next.slam<window.slam { current = nil; currentDisplay=compactFallback }
+        if next.cloud<window.cloud || next.slam<window.slam { current = nil; currentDisplay=compactFallback; orbitDisplay=orbitFallback }
         window = next
         rebuild(time:time,capture:nil)
     }
@@ -190,14 +229,21 @@ final class SceneStore {
             }
             let cloud = buffer.history.snapshots(revision:revision)
             let expires = buffer.history.expires
+            let aligned=buffer.aligned
+            let orbit=CloudSnapshot.displaying(cloud.display,with:aligned,revision:revision)
+            // Expired full-resolution observations may never be shown on wake.
+            let fallback = cloud.display?.fullCount == 0 ? orbit :
+                CloudSnapshot.displaying(cloud.old,with:aligned,revision:revision)
+            if cloud.display != nil { buffer.previous=nil }
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.revision == revision else { return }
                 self.busy = false
                 self.current = cloud.full
                 self.currentDisplay = cloud.display
                 self.compactFallback = cloud.old
+                self.orbitDisplay=orbit; self.orbitFallback=fallback
                 self.expires = expires
-                if cloud.display != nil { self.review = nil } // The new camera segment owns the display now.
+                if cloud.display != nil { self.review = aligned } // Unverified segments stay separate.
                 self.onDisplayChange?()
             }
         }

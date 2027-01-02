@@ -100,6 +100,7 @@ struct TrajectoryCanvas: View {
     var heading: Double? = nil
     var usesLiveHeading = false
     var northAngle = 0.0
+    var hasGeographicAxes = true
     var destination: Vector? = nil
     @AppStorage("autoRotateCanvas") private var followHeading = true
     @StateObject private var preparation = PlotPreparation()
@@ -211,13 +212,13 @@ struct TrajectoryCanvas: View {
                 reset()
             } label: {
                 HStack(spacing:7) {
-                    Image(systemName:"location.north.fill").rotationEffect(.radians(t.angle-northAngle))
+                    Image(systemName:hasGeographicAxes ? "location.north.fill" : "arrow.up").rotationEffect(.radians(t.angle-northAngle))
                         .foregroundStyle(Color.rayAccent)
-                    Text(L(manual != nil ? "自由视角" : followHeading && bearing != nil ? "航向向上" : "北向上"))
+                    Text(L(manual != nil ? "自由视角" : followHeading && bearing != nil ? "航向向上" : hasGeographicAxes ? "北向上" : "本地坐标向上"))
                 }.frame(minHeight:44).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(Color.rayMuted).accessibilityLabel("切换航向跟随与北向上")
+            }.buttonStyle(.plain).foregroundStyle(Color.rayMuted).accessibilityLabel(L(hasGeographicAxes ? "切换航向跟随与北向上" : "切换航向跟随与本地坐标向上"))
             Spacer()
-            Text(verbatim:bearing.map { "\(Int(NavigationReadout.normalized($0+northAngle*180 / .pi).rounded())%360)°" } ?? "—").monospacedDigit().foregroundStyle(.secondary)
+            Text(verbatim:(hasGeographicAxes ? bearing : nil).map { "\(Int(NavigationReadout.normalized($0+northAngle*180 / .pi).rounded())%360)°" } ?? "—").monospacedDigit().foregroundStyle(.secondary)
             Button { reset() } label: {
                 Image(systemName:"viewfinder").font(.body).frame(width:44,height:44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(Color.rayAccent).accessibilityLabel("显示完整轨迹")

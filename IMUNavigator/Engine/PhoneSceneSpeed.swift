@@ -1,8 +1,9 @@
 import Foundation
 
 /// Horizontal scene-relative velocity from a bounded interval of actual AR
-/// translations, never from render counts or remembered clouds. For pedestrians
-/// only. Raw high-confidence LiDAR axial ranges can corroborate translation
+/// translations, never from render counts or remembered clouds. Only the
+/// pedestrian-gated path may supply a navigation or model observation.
+/// Raw high-confidence LiDAR axial ranges can corroborate translation
 /// towards/away from a nearly frontoparallel surface. They share pose/rays with
 /// ARKit: this is a constrained consistency correction, not a second GNSS fix.
 struct PhoneSceneSpeed {
@@ -28,6 +29,7 @@ struct PhoneSceneSpeed {
     private var first: Pose?
     private var last: Pose?
     private var path = 0.0
+    private var stillWindows = 0
     private(set) var estimate: Estimate?
     private static func norm(_ v: V) -> Double { sqrt((v*v).sum()) }
 
@@ -41,7 +43,16 @@ struct PhoneSceneSpeed {
     func wantsFrame(_ stamp: Double) -> Bool { stamp-(last?.time ?? -.infinity)>=0.08 }
 
     mutating func observe(_ p: Pose, pedestrian: Bool, tracking: Bool) {
-        guard pedestrian, tracking, p.time.isFinite, Self.norm(p.point).isFinite,
+        guard pedestrian, tracking else { self=Self(); return }
+        observeWindow(p, displayOnly:false)
+    }
+
+    /// Use a separate instance for local HUD observations. Its output never
+    /// supplies ground speed, trajectory, model supervision, or a vehicle stop.
+    mutating func observeRelative(_ p: Pose) { observeWindow(p,displayOnly:true) }
+
+    private mutating func observeWindow(_ p: Pose, displayOnly: Bool) {
+        guard p.time.isFinite, Self.norm(p.point).isFinite,
               abs(Self.norm(p.forward)-1)<0.01 else { self = Self(); return }
         if let last, p.time<=last.time { return }
         if let last, p.time-last.time>0.21 { self = Self() }
@@ -56,6 +67,20 @@ struct PhoneSceneSpeed {
         guard dt>=0.36 else { return }
         let delta = p.point-a.point
         defer { first=p; path=0 }
+        if displayOnly {
+            // Low net displacement alone could be an out-and-back gesture.
+            // Require two consecutive short-path windows; where comparable,
+            // independently changing depth contradicts a still visible scene.
+            let stableAxis = Self.norm(a.forward-p.forward)<0.055
+            let depthConflict = a.range.flatMap { old in p.range.map { abs(old-$0)>0.055 } } ?? false
+            if dt<0.65 && path/dt<0.05 && stableAxis && !depthConflict {
+                stillWindows=min(2,stillWindows+1)
+                estimate=stillWindows==2 ? Estimate(time:p.time,velocity:.zero,depthAssisted:false) : nil
+                return
+            }
+            stillWindows=0
+            guard hypot(delta.x,delta.y)/dt>0.08 else { estimate=nil; return }
+        }
         guard dt<0.65, Self.norm(delta)>=path*0.80, abs(delta.z)/dt<1.8 else {
             estimate=nil; return
         }

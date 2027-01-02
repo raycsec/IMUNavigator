@@ -14,10 +14,16 @@ import simd
     private var lease:TripRGBDStartPermit?
     private var backgroundObserver:NSObjectProtocol?
     private var stopped:StateHandler?
+    private var previewMailbox:TripPreviewMailbox?
     private var delivered=false
     private(set) var lastDiagnostic = ""
 
-    func startIfEligible(arKitPaused:Bool,onState:@escaping StateHandler,onObservation:@escaping FrameHandler) {
+    func setPreviewEnabled(_ value:Bool) {
+        lease?.setPreviewEnabled(value)
+        if !value {_=previewMailbox?.take()}
+    }
+    func startIfEligible(arKitPaused:Bool,previewRequested:Bool,
+                         onPreview:@escaping @MainActor (TripCameraPreviewSample,Double)->Void,onState:@escaping StateHandler,onObservation:@escaping FrameHandler) {
         guard lease == nil else {return}
         guard arKitPaused,UIApplication.shared.applicationState != .background else {
             lastDiagnostic="requires outgoing foreground PiP and released AR camera";onState(.unprepared);return
@@ -25,8 +31,8 @@ import simd
         guard AVCaptureDevice.authorizationStatus(for:.video) == .authorized else {
             lastDiagnostic="camera permission is not granted";onState(.unauthorized);return
         }
-        let permit=TripRGBDStartPermit(), mailbox=TripRGBDMailbox()
-        lease=permit;stopped=onState;lastDiagnostic=""
+        let permit=TripRGBDStartPermit(), mailbox=TripRGBDMailbox(), previewBox=TripPreviewMailbox()
+        lease=permit;previewMailbox=previewBox;stopped=onState;lastDiagnostic=""
         backgroundObserver=NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,
             object:nil,queue:nil) { [worker] _ in
                 if permit.enteredBackground() { worker.abandonPending(permit) }
@@ -34,7 +40,15 @@ import simd
         onState(.starting)
         // Perform a second actual application-state check *after* the blocking
         // session configuration, not merely when the user first leaves.
-        worker.start(permit:permit,authorize:{ [weak self] resume in
+        worker.start(permit:permit,previewRequested:previewRequested,preview:{ [weak self] sample,time in
+            guard permit.permitsPreview,previewBox.offer(sample,time:time,permit:permit) else {return}
+            DispatchQueue.main.async {
+                guard let (latest,t)=previewBox.take(),let self,self.lease === permit,permit.permitsPreview,
+                      UIApplication.shared.isProtectedDataAvailable,AVCaptureDevice.authorizationStatus(for:.video) == .authorized,
+                      (0...0.35).contains(CMClockGetTime(CMClockGetHostTimeClock()).seconds-t) else {return}
+                onPreview(latest,t)
+            }
+        },authorize:{ [weak self] resume in
             Task { @MainActor in
                 let ok=self?.lease === permit && UIApplication.shared.applicationState != .background
                 if !ok {permit.enteredBackground()}
@@ -45,7 +59,7 @@ import simd
                 guard let self,self.lease === permit else {return}
                 self.lastDiagnostic=reason
                 switch state {
-                case .unsupported,.unauthorized,.unprepared,.interrupted,.failed,.stopped:
+                case .unsupported,.unauthorized,.unprepared,.interrupted,.cameraInUse,.backgroundUnavailable,.noCompatibleFormat,.failed,.stopped:
                     self.clear()
                 default:break
                 }
@@ -67,7 +81,7 @@ import simd
     }
     private func clear() {
         if let backgroundObserver {NotificationCenter.default.removeObserver(backgroundObserver)}
-        backgroundObserver=nil;lease?.cancel();lease=nil;stopped=nil;delivered=false
+        backgroundObserver=nil;lease?.cancel();lease=nil;_=previewMailbox?.take();previewMailbox=nil;stopped=nil;delivered=false
     }
     /// Once the completion runs, all earlier capture operations have relinquished
     /// their device inputs. Call this even for interrupted/failed handoffs.
@@ -86,6 +100,26 @@ import simd
     }
 }
 
+/// Read-only storage for a synchronized image sample; never cached in the
+/// engine, the geometry renderer, Live Activity, files or diagnostics.
+nonisolated struct TripCameraPreviewSample: @unchecked Sendable {
+    let value:CMSampleBuffer
+    init(_ value:CMSampleBuffer) {self.value=value}
+}
+
+/// One latest immutable video sample at the output → main actor boundary.
+private nonisolated final class TripPreviewMailbox: @unchecked Sendable {
+    private let lock=NSLock()
+    private var latest:(TripCameraPreviewSample,Double)?
+    func offer(_ value:TripCameraPreviewSample,time:Double,permit:TripRGBDStartPermit)->Bool {
+        lock.withLock {
+            guard permit.permitsPreview else {return false}
+            let schedule=latest==nil;latest=(value,time);return schedule
+        }
+    }
+    func take()->(TripCameraPreviewSample,Double)? {lock.withLock {let result=latest;latest=nil;return result}}
+}
+
 private nonisolated final class TripRGBDWorker: @unchecked Sendable {
     typealias Event = @Sendable (TripRGBDCaptureState,String)->Void
     typealias Receive = @Sendable (TripRGBDObservation)->Void
@@ -101,7 +135,8 @@ private nonisolated final class TripRGBDWorker: @unchecked Sendable {
     private var event:Event?
     private static func now()->Double {CMClockGetTime(CMClockGetHostTimeClock()).seconds}
 
-    func start(permit:TripRGBDStartPermit,authorize:@escaping Authorize,event:@escaping Event,receive:@escaping Receive) {
+    func start(permit:TripRGBDStartPermit,previewRequested:Bool,
+               preview:@escaping @Sendable (TripCameraPreviewSample,Double)->Void,authorize:@escaping Authorize,event:@escaping Event,receive:@escaping Receive) {
         q.async { [self] in
             guard owner == nil,permit.canConfigure else {
                 event(.unprepared,"cancelled or already background before configuration");return
@@ -117,21 +152,26 @@ private nonisolated final class TripRGBDWorker: @unchecked Sendable {
             }
             guard let device=AVCaptureDevice.default(.builtInLiDARDepthCamera,for:.video,position:.back),
                   let chosen=Self.formats(device) else {
-                finish(.unsupported,"no rear LiDAR device with a bounded synchronized video/depth format");return
+                finish(.noCompatibleFormat,"no rear LiDAR device with a bounded synchronized video/depth format");return
             }
             session=s
             let video=AVCaptureVideoDataOutput(),depth=AVCaptureDepthDataOutput()
             do {try configure(session:s,device:device,choice:chosen,permit:permit,video:video,depth:depth)}
             catch { finish(.failed,error.localizedDescription);return }
+            if previewRequested,let connection=video.connection(with:.video) {
+                let coordinator=AVCaptureDevice.RotationCoordinator(device:device,previewLayer:nil)
+                let angle=coordinator.videoRotationAngleForHorizonLevelCapture
+                if connection.isVideoRotationAngleSupported(angle) {connection.videoRotationAngle=angle}
+            }
             guard permit.canConfigure,s.isMultitaskingCameraAccessEnabled,Self.matches(device.activeFormat,chosen.video),
                   Self.matches(device.activeDepthDataFormat,chosen.depth),!depth.isFilteringEnabled else {
                 finish(.unprepared,"not eligible after camera configuration");return
             }
             let synchronizer=AVCaptureDataOutputSynchronizer(dataOutputs:[depth,video])
             let mailbox=TripRGBDMailbox()
-            let receiver=TripRGBDSink(session:s,video:video,depth:depth,lease:permit,start:Self.now()) { [weak self] sample in
+            let receiver=TripRGBDSink(session:s,video:video,depth:depth,lease:permit,start:Self.now(),preview:preview) { [weak self] sample in
                 guard mailbox.offer(sample) else {return}
-                // No CVPixelBuffer or image crosses the delegate/consumer queues.
+                // Numeric measurement mailbox never holds or forwards an image.
                 self?.q.async { [weak self] in
                     guard let f=mailbox.take(),let self,self.owner === permit,permit.valid,self.session?.isRunning == true else {return}
                     guard self.readyForFrames() else {self.finish(.interrupted,"capture authorization, enablement or native session availability changed");return}
@@ -248,8 +288,13 @@ private nonisolated final class TripRGBDWorker: @unchecked Sendable {
         }
         let n=NotificationCenter.default
         observers.append(n.addObserver(forName:AVCaptureSession.wasInterruptedNotification,object:s,queue:nil){ note in
-            let reason=(note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.stringValue ?? "unknown"
-            lost(.interrupted,"native interruption \(reason)")
+            let raw=(note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
+            let reason=raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+            switch reason {
+            case .videoDeviceInUseByAnotherClient: lost(.cameraInUse,"camera in use by another client")
+            case .videoDeviceNotAvailableInBackground: lost(.backgroundUnavailable,"camera unavailable in background")
+            default: lost(.interrupted,"native interruption \(raw.map(String.init) ?? "unknown")")
+            }
         })
         observers.append(n.addObserver(forName:AVCaptureSession.runtimeErrorNotification,object:s,queue:nil){ note in
             let error=note.userInfo?[AVCaptureSessionErrorKey] as? NSError
@@ -273,7 +318,7 @@ private nonisolated final class TripRGBDWorker: @unchecked Sendable {
     }
     func stop(_ done:@escaping @Sendable ()->Void) {q.async { [self] in release();done() }}
     private func finish(_ state:TripRGBDCaptureState,_ reason:String) {
-        let fn=event;release();fn?(state,reason)
+        let fn=event;owner?.cancel();fn?(state,reason);release()
     }
     private func release() {
         owner?.cancel();owner=nil
@@ -292,16 +337,18 @@ private nonisolated final class TripRGBDWorker: @unchecked Sendable {
 }
 
 /// Delegate state is confined to the one serial output queue. Objects vended by
-/// AVFoundation are read synchronously, never retained in a history or callback.
+/// AVFoundation are inspected synchronously. Numeric history never holds a
+/// buffer; only opted-in, confirmed PiP may forward the current RGB sample.
 private nonisolated final class TripRGBDSink:NSObject,AVCaptureDataOutputSynchronizerDelegate,@unchecked Sendable {
     private let session:AVCaptureSession, video:AVCaptureVideoDataOutput,depth:AVCaptureDepthDataOutput
     private let lease:TripRGBDStartPermit, receive:@Sendable (TripRGBDObservation)->Void
+    private let preview:@Sendable (TripCameraPreviewSample,Double)->Void
     private var pairs:TripRGBDPairs
     private var lastInspection = -Double.infinity
     init(session:AVCaptureSession,video:AVCaptureVideoDataOutput,depth:AVCaptureDepthDataOutput,
-         lease:TripRGBDStartPermit,start:Double,receive:@escaping @Sendable (TripRGBDObservation)->Void) {
+         lease:TripRGBDStartPermit,start:Double,preview:@escaping @Sendable (TripCameraPreviewSample,Double)->Void,receive:@escaping @Sendable (TripRGBDObservation)->Void) {
         self.session=session;self.video=video;self.depth=depth;self.lease=lease
-        pairs=TripRGBDPairs(began:start);self.receive=receive
+        pairs=TripRGBDPairs(began:start);self.receive=receive;self.preview=preview
         super.init()
     }
     func dataOutputSynchronizer(_ synchronizer:AVCaptureDataOutputSynchronizer,
@@ -343,5 +390,16 @@ private nonisolated final class TripRGBDSink:NSObject,AVCaptureDataOutputSynchro
                         width:CVPixelBufferGetWidth(buffer),height:CVPixelBufferGetHeight(buffer),rowBytes:CVPixelBufferGetBytesPerRow(buffer)),
               lease.valid else {return}
         receive(TripRGBDObservation(colorTime:color,depthTime:z,validDepthSamples:m.0,medianRange:m.1))
+        // Never pass a camera image to the numeric/diagnostics/archive paths.
+        // Reuse immutable pixels and preserve exposure time on the host clock.
+        guard lease.permitsPreview,session.isRunning,!session.isInterrupted,
+              session.isMultitaskingCameraAccessSupported,session.isMultitaskingCameraAccessEnabled,
+              AVCaptureDevice.authorizationStatus(for:.video) == .authorized,
+              let desc=CMSampleBufferGetFormatDescription(vs.sampleBuffer) else {return}
+        var timing=CMSampleTimingInfo(duration:.invalid,presentationTimeStamp:CMTime(seconds:color,preferredTimescale:1_000_000),decodeTimeStamp:.invalid)
+        var copied:CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator:kCFAllocatorDefault,imageBuffer:image,formatDescription:desc,
+                  sampleTiming:&timing,sampleBufferOut:&copied)==noErr,let copied,lease.permitsPreview else {return}
+        preview(TripCameraPreviewSample(copied),color)
     }
 }

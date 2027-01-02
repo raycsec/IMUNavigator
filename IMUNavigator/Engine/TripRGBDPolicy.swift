@@ -3,7 +3,7 @@ import Foundation
 /// Only a delivered, timestamped, calibrated pair warrants .receiving.
 /// Even that state means camera-local measurement, not registration or SLAM.
 nonisolated enum TripRGBDCaptureState: String, Sendable {
-    case unsupported, unauthorized, unprepared, starting, awaitingFrames, receiving, interrupted, failed, stopped
+    case unsupported, unauthorized, unprepared, starting, awaitingFrames, receiving, interrupted, cameraInUse, backgroundUnavailable, noCompatibleFormat, failed, stopped
 }
 
 nonisolated struct TripRGBDObservation: Sendable {
@@ -18,7 +18,11 @@ nonisolated struct TripRGBDObservation: Sendable {
 /// A running session is always subject to native support/enable flags and interruptions.
 nonisolated final class TripRGBDStartPermit: @unchecked Sendable {
     private let lock = NSLock()
-    private var cancelled = false, startOpen = true
+    private var cancelled = false, startOpen = true, started = false, previewOpen = false
+    // Separate from measurement permission. The AVKit didStart receipt and
+    // explicit opt-in are required before retaining any preview pixel buffer.
+    var permitsPreview: Bool { lock.withLock { !cancelled && started && previewOpen } }
+    func setPreviewEnabled(_ value:Bool) {lock.withLock {previewOpen=value && !cancelled}}
     var canConfigure: Bool { lock.withLock { !cancelled && startOpen } }
     var valid: Bool { lock.withLock { !cancelled } }
     /// Returns true if an unstarted native configuration now needs immediate disposal.
@@ -29,7 +33,7 @@ nonisolated final class TripRGBDStartPermit: @unchecked Sendable {
     func takeStart() -> Bool {
         lock.withLock {
             guard !cancelled && startOpen else { return false }
-            startOpen = false
+            startOpen = false; started = true
             return true
         }
     }

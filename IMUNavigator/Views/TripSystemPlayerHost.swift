@@ -20,12 +20,15 @@ import SwiftUI
     private var lastRenderMethod:String?
     func open(source:SensorFusionEngine,player:TripPiPPlayer) {
         close();self.source=source;self.player=player
+        source.tripPreviewFrame = { [weak player] sample,t in player?.presentCameraPreview(sample,exposure:t) }
+        source.clearTripPreview = { [weak player] in player?.clearCameraPreview() }
         source.tripMediaDidChange = { [weak self] in self?.refresh(force:false) }
         source.tripCaptureStatusDidChange = { [weak self] in self?.refresh(force:true) }
         player.requestOverview = { [weak self] in self?.refresh(force:true) }
         refresh(force:true)
     }
     func close() {
+        player?.clearCameraPreview();source?.tripPreviewFrame=nil;source?.clearTripPreview=nil
         source?.tripMediaDidChange=nil;source?.tripCaptureStatusDidChange=nil;player?.requestOverview=nil;player?.clearOverview()
         source=nil;player=nil;previous=nil;queued=nil
         nativeInset=nil;cachedGeometry=nil;cachedPacket=nil;cachedPlate=nil;lastRenderMethod=nil
@@ -42,7 +45,8 @@ import SwiftUI
         let riding=source.transit || source.motionStateStr == "Transit"
         let cloudOn=(UserDefaults.standard.object(forKey:"tripOverviewCloud") as? Bool) ?? true
         let snap = riding || !cloudOn ? nil : source.sceneDisplaySnapshot
-        let width=player.renderWidth, budget=width*width*1200/(640*640)
+        let width=player.renderWidth, budget=TripPiPPixels.cloudBudget(width)
+        let routeLimit=TripPiPPixels.routeBudget(width)
         var points=[SIMD3<Double>](),weights=[Float]()
         if let snap {
             for i in TripPiPFrame.sampledIndices(snap.points.count,limit:budget) {
@@ -51,9 +55,9 @@ import SwiftUI
             }
         }
         let prefix=source.priorTrace,samples=source.renderPoints,count=prefix.count+samples.count
-        var path=[TripPiPFrame.Point]();path.reserveCapacity(min(count,width*3/4))
+        var path=[TripPiPFrame.Point]();path.reserveCapacity(min(count,routeLimit))
         var prev = -1
-        for i in TripPiPFrame.sampledIndices(count,limit:width*3/4) {
+        for i in TripPiPFrame.sampledIndices(count,limit:routeLimit) {
             let v:SIMD3<Double>;var gap=prev<0
             if i<prefix.count {v=prefix[i]} else {
                 let n=i-prefix.count,p=samples[n];v=SIMD3(p.x,p.y,p.z)
@@ -109,9 +113,12 @@ import SwiftUI
             self.worker=nil
             if self.queued == nil,let result {
                 let method=plate != nil ? "originalSceneKitPlate" : "cpuSharedInsetProjection"
-                if method != self.lastRenderMethod {
-                    self.lastRenderMethod=method
+                let rendition="\(method)/\(frame.canvasWidth)"
+                if rendition != self.lastRenderMethod {
+                    self.lastRenderMethod=rendition
                     Diagnostics.shared.event("pip.overview.rendition",["method":method,"width":String(packet.width),
+                        "viewportHeight":String(packet.height),"sampleWidth":String(frame.canvasWidth),
+                        "sampleHeight":String(TripPiPPixels.height(frame.canvasWidth)),
                         "pathSamples":String(packet.path.count),"displayPoints":String(packet.points.count)])
                 }
                 self.player?.stageOverview(result.value,nativeInset:plate != nil)
@@ -127,6 +134,7 @@ struct TripSystemPlayerHost: ViewModifier {
     @EnvironmentObject private var engine:SensorFusionEngine
     @Environment(\.scenePhase) private var phase
     @AppStorage("tripAutoSystemPiP") private var enabled=true
+    @AppStorage("tripPiPCameraPreview") private var cameraPreview=false
     @StateObject private var player=TripPiPPlayer()
     @StateObject private var feed=TripMediaFeed()
     @State private var recording=false
@@ -141,6 +149,7 @@ struct TripSystemPlayerHost: ViewModifier {
                 configure(live)
             }
             .onChange(of:enabled){_,_ in configure(recording)}
+            .onChange(of:cameraPreview) {_,_ in engine.refreshTripPreviewConsent()}
             .onChange(of:selection){_,_ in configure(recording)}
             .onChange(of:phase){_,next in
                 if next == .background {feed.releaseNativeRenderer();player.reachedBackground()}
@@ -175,6 +184,7 @@ struct TripSystemPlayerHost: ViewModifier {
 
 struct TripAutoPiPSetting: View {
     @AppStorage("tripAutoSystemPiP") private var enabled=true
+    @AppStorage("tripPiPCameraPreview") private var cameraPreview=false
     // The Settings tab may also be presented alone in preview/test hosts.
     @Environment(\.tripPiPStatusKey) private var presentation
     @Environment(\.tripPiPReceipt) private var receipt
@@ -188,6 +198,9 @@ struct TripAutoPiPSetting: View {
                 #if DEBUG && targetEnvironment(simulator)
                 .environment(\.settingTouchProbe, auditTouch ? probe : nil)
                 #endif
+            if enabled {
+                NativeSettingToggle("在画中画中显示实时相机",systemImage:"camera",isOn:$cameraPreview,identifier:"settings.tripPiPCameraPreview")
+            }
         } footer: {
             #if DEBUG && targetEnvironment(simulator)
             if auditTouch {
@@ -209,7 +222,9 @@ struct TripAutoPiPSetting: View {
     private var note:String {
         guard enabled else {return L("已关闭自动画中画，使用常规后台导航")}
         guard TripPiPPlayer.supported else {return L("此设备不支持系统画中画")}
-        return presentation ?? L("记录中离开实时三维或相机导航时，系统决定是否显示。仅在系统允许且相机已获授权时继续读取图像与深度；关闭小窗即停止。")
+        return presentation ?? L(cameraPreview
+            ? "仅在已授权、系统允许且小窗可见时预览本机相机。中断时显示行程；相机图像不保存。"
+            : "离开实时三维或相机导航时由系统决定是否打开行程小窗。未开启相机预览；播放控件由 iOS 管理。")
     }
 }
 private struct TripPiPReceiptKey:EnvironmentKey {static let defaultValue=""}

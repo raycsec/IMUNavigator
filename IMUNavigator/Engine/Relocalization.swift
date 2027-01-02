@@ -120,7 +120,7 @@ final class Relocalization: ObservableObject {
 
     /// Display only: read one explicitly retained local map for this archive;
     /// do not load it into an ARSession, merge different maps, or create new files.
-    nonisolated static func savedScenePreview(_ id: UUID, rebase: RouteRebase?) -> CloudSnapshot? {
+    nonisolated static func savedScenePreview(_ id: UUID, rebase: RouteRebase?, plot: ReviewRigidFrame? = nil) -> CloudSnapshot? {
         let urls = [EndpointFiles.url(id)] + waypointSlots(id).map { JourneyBookmarks.url(id,in:waypointDirectory,slot:$0) }
         // A large or unreadable checkpoint may still be usable for relocalization.
         // Don't force it into memory merely to preview a personal route.
@@ -142,12 +142,14 @@ final class Relocalization: ObservableObject {
                 guard anchors.count == 1, let p = anchors.first?.transform.columns.3, !Task.isCancelled else { return nil }
                 // An old archive without a route ordinal cannot prove which side
                 // of a later coordinate rebase its saved map belongs to.
-                guard rebase == nil || record.routeSampleID != nil else { return nil }
                 let transform: ((Vector) -> Vector)?
-                if let rebase, let order = record.routeSampleID, order <= rebase.lastID { transform = rebase.apply }
-                else { transform = nil }
+                switch SavedScenePreview.ordinalFrame(sample:record.routeSampleID,through:rebase?.lastID) {
+                case .unknown: return nil
+                case .rebase: transform=rebase?.apply
+                case .recorded: transform=nil
+                }
                 return SavedScenePreview.snapshot(points:map.rawFeaturePoints.points,anchor:SIMD3(p.x,p.y,p.z),
-                            origin:record.origin,yaw:yaw,revision:.random(in:1 ... .max),rebase:transform)
+                            origin:record.origin,yaw:yaw,revision:.random(in:1 ... .max),plot:plot,rebase:transform)
             }
             if let preview { return preview }
         }
@@ -612,6 +614,14 @@ final class Relocalization: ObservableObject {
         }
         searching=false;resetScan()
         return (saved,current)
+    }
+
+    func reviewFrame(after checkpoint:Checkpoint, in frame:ARFrame, shift:Vector, yaw:Double) -> ReviewRigidFrame? {
+        guard !searching, !busy, saved?.name==checkpoint.name, saved?.epoch==checkpoint.epoch,
+              case .normal=frame.camera.trackingState else { return nil }
+        return ReviewRigidFrame.matched(shift:shift,yaw:yaw,savedYaw:checkpoint.frameYaw,
+                         sawRelocalizing:sawRelocalizing,
+                         matchingAnchors:frame.anchors.lazy.filter { $0.name==checkpoint.name }.prefix(2).count)
     }
 
     func maintainsHistoryWorld(_ frame:ARFrame,position:Vector)->Bool {

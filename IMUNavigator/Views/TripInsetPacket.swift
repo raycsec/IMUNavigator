@@ -33,8 +33,7 @@ nonisolated struct TripInsetPacket: Sendable {
         guideIndices=Array(0..<UInt32(n)).withUnsafeBytes {Data($0)}
         // The previous card was 169 pt wide, with 8 pt of horizontal
         // padding on either side and a 90 pt-high SpatialScene: 153:90.
-        width=frame.canvasWidth<=320 ? 238 : frame.canvasWidth<=480 ? 357 : 476
-        height=width*280/476
+        (width,height)=TripPiPPixels.viewport(TripPiPPixels.width(for:frame.canvasWidth))
         let pose=OrbitUserCamera(),b=pose.basis,f=tan(21*Float.pi/180)
         viewport=OrbitViewport(eye:pose.eye,right:b.right,up:b.up,back:b.back,
             tanX:f*Float(width)/Float(height),tanY:f,width:width,height:height)
@@ -100,7 +99,8 @@ nonisolated struct TripScenePlate: Sendable {
     /// an original scene. Scan a bounded lattice across rows, ignoring stride
     /// padding and alpha; a solid colour is never proof of 3D content.
     var hasSceneContrast:Bool {
-        guard width>=4,height>=4,width<=624,height<=280,stride>=width*4,stride<=4096,
+        guard width>=4,height>=4,width<=TripPiPPixels.viewport(TripPiPPixels.maximumWidth).width,
+              height<=TripPiPPixels.viewport(TripPiPPixels.maximumWidth).height,stride>=width*4,stride<=6144,
               bytes.count==stride*height else {return false}
         return bytes.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
             var low=255,hi=0

@@ -1,7 +1,49 @@
 import Foundation
 
 @main struct PhoneSpeedDisplayCheck {
+    // Independent of the navigation filter, step model, Apple sensors and any
+    // real trip. Both signs of a normalized attitude describe the same frame.
+    static func shortVelocityChange() {
+        let identity=SIMD4<Double>(0,0,0,1)
+        var d=PhoneSpeedDisplay()
+        func feed(_ start:Int,_ end:Int,_ acceleration:Double,_ calibrated:Bool = true) {
+            for i in start...end {
+                d.observeDelta(time:Double(i)/100,acceleration:SIMD2(acceleration,0),
+                    attitude:i%2==0 ? identity : -identity,gravityNorm:1,gyro:0.1,calibrated:calibrated)
+            }
+        }
+        feed(0,170,1.5,false)
+        precondition(d.deltaState == .uncalibrated && d.displayed(at:1.7).speed==nil)
+        feed(200,299,1.5)
+        precondition(d.displayed(at:2.99).speed==nil)
+        feed(300,300,1.5)
+        let reading=d.displayed(at:3)
+        precondition(reading.source == .delta && abs(reading.speed!-1.5)<1e-8)
+        precondition(d.reading(at:3).speed==nil && d.measuredAt(at:3)==3 && d.validUntil(at:3)==4.1)
+        feed(300,300,1.5)
+        precondition(d.displayed(at:4.101).speed==nil) // no renewal from a replay
+        feed(301,400,1.5)
+        precondition(abs(d.displayed(at:4).speed!-1.5)<1e-8) // NOT 3 m/s since launch
+        d.observeRelative(speed:0.7,measured:3.9,now:4,riding:true)
+        precondition(d.displayed(at:4).source == .rideRelative)
+        d.observeLocation(speed:14.2,accuracy:0.15,time:4,now:4)
+        precondition(d.displayed(at:4).source == .location)
+        d.forgetLocation();d.forgetVisual()
+        d.observeDelta(time:4.01,acceleration:SIMD2(1.5,0),attitude:SIMD4(0,0,1,0),gravityNorm:1,gyro:0,calibrated:true)
+        precondition(d.displayed(at:4.01).speed==nil && d.deltaState == .invalid)
+        feed(500,611,0.09) // rest and constant cruise can share the same small bias
+        precondition(d.displayed(at:6.11).speed==nil && d.deltaState == .weak)
+        feed(620,670,1.5) // gap: no partial window/old speed
+        precondition(d.displayed(at:6.7).speed==nil)
+        d.forgetLocal();feed(671,700,1.5)
+        precondition(d.displayed(at:7).speed==nil)
+        d.observeDelta(time:7.01,acceleration:SIMD2(1.5,0),attitude:identity,gravityNorm:0.9,gyro:0,calibrated:true)
+        precondition(d.deltaState == .invalid && d.displayed(at:7.01).speed==nil)
+        print("PASS bounded handset |Δv| vs absolute speed: moving start, calibration, continuous attitude, low excitation, replay, gap, reset, priority and hard expiry")
+    }
+
     static func main() {
+        shortVelocityChange()
         let wait = PhoneSpeedDisplay.Reading.waiting
         precondition(wait.sourceLabel(locationEnabled:false,locationPermitted:true) == "定位记录已关闭")
         precondition(wait.sourceLabel(locationEnabled:true,locationPermitted:false) == "未获定位权限")

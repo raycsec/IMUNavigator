@@ -354,14 +354,19 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         let rapid = validPose && length_squared(previous.columns.3).isFinite && abs(simd_determinant(previous)-1)<0.1 && dt>0 && dt<=0.35 && stamp.isFinite &&
             (length(pose.columns.3-previous.columns.3)>0.65 ||
             abs(dot(simd_quatf(pose).vector,simd_quatf(previous).vector))<cos(Float(dt)*1.4))
+        let measured = frame.sceneDepth
         let mode = DepthDisplayPolicy.select(age:age,normal:normal,motionLimited:motionLimited,
-                                            passenger:singleFrameOnly,rapid:rapid,validPose:validPose)
-        guard mode != .hidden else { clearCloud(); show("等待稳定追踪"); return nil }
+                                            passenger:singleFrameOnly,rapid:rapid,validPose:validPose,
+                                            hasDepthFrame:measured?.confidenceMap != nil)
+        guard mode != .hidden else { clearCloud(); show("等待 LiDAR 深度"); return nil }
         guard time>stamp else { return nil }
         let local = mode == .currentFrame
         // A local view uses calibrated depth in this one camera frame. No
         // world transform, prior GPU slices or recalled cloud may be rendered.
         if local {
+            // We display medium/high quality pixels from this camera frame only. World
+            // registration, accumulated slices, and recalled points are not safe here.
+            camera.grid.w = UInt32(ARConfidenceLevel.medium.rawValue)
             let size = metal.bounds.size
             guard size.width>0,size.height>0,let orientation=window?.windowScene?.effectiveGeometry.interfaceOrientation,
                   orientation != .unknown,let framing=CameraFraming(frame.displayTransform(for:orientation,viewportSize:size)),
@@ -383,7 +388,7 @@ private final class DepthSurface: UIView, MTKViewDelegate {
             guard !local,hasHistory, time-since<1 else { show(reason); return nil }
             return (camera,nil,time,false,pose)
         }
-        guard let data = frame.sceneDepth, let confidence = data.confidenceMap else {
+        guard let data = measured, let confidence = data.confidenceMap else {
             return withoutDepth("等待 LiDAR 深度")
         }
         let depth = data.depthMap
@@ -396,7 +401,8 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         }
         let size = frame.camera.imageResolution
         let k = frame.camera.intrinsics
-        guard size.width>0,size.height>0,k[0].x>0,k[1].y>0 else {
+        guard size.width.isFinite,size.height.isFinite,size.width>0,size.height>0,
+              DepthDisplayPolicy.usableLens(fx:k[0].x,fy:k[1].y,cx:k[2].x,cy:k[2].y) else {
             return withoutDepth("等待相机内参")
         }
         let sx = Float(w)/Float(size.width)

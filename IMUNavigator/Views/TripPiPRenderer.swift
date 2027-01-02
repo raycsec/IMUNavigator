@@ -13,8 +13,8 @@ nonisolated enum TripPiPRenderer {
         guard !actual.path.isEmpty || !actual.points.isEmpty else {throw Failure.empty}
         // Default main actor isolation is deliberately excluded: this pure
         // renderer only creates an owned immutable video frame.
-        let imageWidth=frame.canvasWidth<=320 ? 320 : frame.canvasWidth<=480 ? 480 : width
-        let imageHeight=imageWidth*9/16
+        let imageWidth=TripPiPPixels.width(for:frame.canvasWidth)
+        let imageHeight=TripPiPPixels.height(imageWidth)
         var buffer:CVPixelBuffer?
         let attrs:[String:Any] = [
             kCVPixelBufferIOSurfacePropertiesKey as String:[:] as [String:Any],
@@ -36,7 +36,8 @@ nonisolated enum TripPiPRenderer {
             // delivered while suspended/backgrounded, never submit Metal work:
             // use the same mesh coordinates and camera for a lightweight view.
             let body=CGRect(x:82,y:25,width:476,height:280)
-            if let image=plate?.image {
+            // Never stretch a stale or thumbnail plate into a high-resolution frame.
+            if let plate,plate.width==actual.width,plate.height==actual.height,let image=plate.image {
                 ctx.draw(image,in:body)
             } else {
                 actual.draw(in:ctx,body:body)

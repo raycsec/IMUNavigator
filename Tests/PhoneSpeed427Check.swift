@@ -101,6 +101,71 @@ import simd
     }
 
     #if !SPEED_BASELINE
+    static func relativeReadout() {
+        // Same camera samples inside a parked car or one cruising at constant
+        // speed. Without an Earth-frame observation the two are indistinguishable.
+        typealias Scene=PhoneSceneSpeed
+        let f=Vector(1,0,0)
+        func pose(_ t:Double, _ x:Double, range:Double? = nil) -> Scene.Pose {
+            .init(time:t,point:Vector(x,0,0),forward:f,range:range)
+        }
+        var still=Scene(), d=PhoneSpeedDisplay()
+        precondition(d.displayed(at:0) == .waiting)
+        for i in 0...9 {
+            let t=Double(i)/10
+            still.observeRelative(pose(t,i%2 == 0 ? 0 : 0.001))
+            if i<8 { precondition(still.current(at:t)==nil) }
+        }
+        guard let held=still.current(at:0.9) else { preconditionFailure("two still scene windows") }
+        precondition(held.horizontal==0)
+        d.observeRelative(speed:held.horizontal,measured:held.time,now:0.9,riding:true)
+        precondition(d.displayed(at:0.9) == .init(speed:0,source:.rideRelative))
+        precondition(d.displayed(at:0.9).source.frameLabel != PhoneSpeedDisplay.Source.stationary.frameLabel)
+        precondition(d.reading(at:0.9) == .waiting) // no ground speed or archived stop
+        // Bad fix cannot promote the local reading. Fresh, precise fix wins
+        // immediately, even though the cabin is still relative to the camera.
+        d.observeLocation(speed:13,accuracy:-1,time:1,now:1)
+        precondition(d.displayed(at:1).source == .rideRelative)
+        d.observeLocation(speed:13,accuracy:0.15,time:1,now:1)
+        precondition(d.displayed(at:1) == .init(speed:13,source:.location))
+        d.observeRelative(speed:0.7,measured:2.8,now:2.9,riding:true)
+        precondition(d.displayed(at:2.9).speed==13 && d.validUntil(at:2.9)==3)
+        precondition(d.displayed(at:3) == .init(speed:0.7,source:.rideRelative))
+        precondition(d.measuredAt(at:3)==2.8 && d.reading(at:3).speed==nil)
+        // Duplicate, delayed, future, nonfinite or implausible samples never renew.
+        for (v,t) in [(0.8,2.8),(1.0,2.1),(1.0,4.0),(.nan,3.0),(7.0,3.0)] {
+            d.observeRelative(speed:v,measured:t,now:3.05,riding:false)
+        }
+        precondition(d.displayed(at:3.39).source == .rideRelative && d.displayed(at:3.41) == .stale)
+        d.forgetLocation()
+        var walk=Scene()
+        for i in 0...5 { let t=Double(i)/10+4; walk.observeRelative(pose(t,1.25*(t-4))) }
+        let moving=walk.current(at:4.51)!
+        precondition(abs(moving.horizontal-1.25)<1e-8)
+        d.observeRelative(speed:moving.horizontal,measured:moving.time,now:4.51,riding:false)
+        precondition(d.displayed(at:4.51).source == .relative && d.reading(at:4.51).speed==nil)
+        // A grounded coast beats a cabin speed only to the independent anchor deadline.
+        d.observeLocal(speed:9,time:4.5,riding:true,anchoredCoast:true,stopped:false,visual:false,
+                       steps:false,model:false,coastDeadline:4.7)
+        precondition(d.displayed(at:4.51).source == .coast && d.displayed(at:4.71).source == .relative)
+        d.forgetVisual()
+        precondition(d.displayed(at:4.71).speed==nil)
+        d.forgetLocal()
+        precondition(d.displayed(at:4.8) == .waiting)
+        // Same rendered pose/timestamp is not a sequence of observations.
+        var heldPose=Scene(), conflict=Scene(), jitter=Scene()
+        for i in 0...10 {
+            heldPose.observeRelative(pose(4,0))
+            let t=Double(i)/10
+            conflict.observeRelative(pose(t,0,range:3-t))
+            jitter.observeRelative(pose(t,i%2==0 ? 0 : 0.1))
+        }
+        precondition(heldPose.current(at:4)==nil && conflict.current(at:1)==nil && jitter.current(at:1)==nil)
+        walk.observeRelative(pose(7,24)) // resume / camera jump: no old baseline
+        precondition(walk.current(at:7)==nil)
+        print("PASS display-only relative scene: moving/still startup, no calibration, cabin ≠ ground, fresh ground/coast priority, exact expiry, withdrawals, conflict and gap")
+    }
+
     static func scenes() {
         typealias Scene=PhoneSceneSpeed
         let f=Vector(1,0,0)
@@ -243,7 +308,7 @@ import simd
     static func main() {
         paired(); unanchoredBias()
         #if !SPEED_BASELINE
-        scenes(); observability(); independentStopsAndUnsignedTravel()
+        scenes(); observability(); independentStopsAndUnsignedTravel(); relativeReadout()
         #endif
     }
 }

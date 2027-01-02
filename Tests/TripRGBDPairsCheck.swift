@@ -32,6 +32,13 @@ import Foundation
             precondition(r.0==0 && r.1==nil)
         }
         let early=TripRGBDStartPermit();precondition(early.enteredBackground() && !early.takeStart())
+        early.setPreviewEnabled(true);precondition(!early.permitsPreview)
+        let gated=TripRGBDStartPermit();precondition(!gated.permitsPreview)
+        gated.setPreviewEnabled(true);precondition(!gated.permitsPreview)
+        precondition(gated.takeStart() && gated.permitsPreview)
+        gated.setPreviewEnabled(false);precondition(!gated.permitsPreview && gated.valid)
+        gated.setPreviewEnabled(true);gated.cancel();gated.setPreviewEnabled(true)
+        precondition(!gated.permitsPreview)
         let active=TripRGBDStartPermit();precondition(active.takeStart() && !active.takeStart())
         precondition(!active.enteredBackground() && active.valid);active.cancel();precondition(!active.valid)
         let stopFirst=TripRGBDStartPermit();stopFirst.cancel();precondition(!stopFirst.canConfigure && !stopFirst.takeStart())

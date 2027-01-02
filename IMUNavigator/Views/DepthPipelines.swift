@@ -305,7 +305,7 @@ nonisolated final class DepthPipelines: @unchecked Sendable {
         uint2 pixel = uint2((float2(id) + jitter) * scale);
         float d = sensor.read(pixel).x;
         float confidence = round(quality.read(pixel).x * 255.0f);
-        if (!(d > 0.2f && d < 6.0f) || confidence != float(camera.grid.w)) {
+        if (!(d > 0.2f && d < 6.0f) || confidence < float(camera.grid.w) || confidence > 2.0f) {
             points[slot] = float4(0.0f);
             return;
         }

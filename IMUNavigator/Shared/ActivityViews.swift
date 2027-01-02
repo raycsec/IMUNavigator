@@ -121,6 +121,9 @@ struct ActivityMetrics: View {
             ActivityDatum(title:"累计距离",value:data.range)
             VStack(alignment:.leading,spacing:2) {
                 ActivityDatum(title:"上次测速",value:data.speed)
+                if let frame = data.state.speedFrameLabel, data.state.carriesSpeed {
+                    Text(L(frame)).font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
+                }
                 // Absolute source time (including seconds), not payload delivery
                 // time. Even a frozen/suspended widget is explicitly historical.
                 if let stamp = data.state.speedMeasuredAt, data.state.carriesSpeed {

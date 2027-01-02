@@ -351,9 +351,13 @@ private struct Readings: View {
         VStack(alignment:.leading,spacing:5) {
             Text(L(title)+(source.map { " · "+L($0) } ?? "")).foregroundStyle(Color.rayMuted).font(.subheadline)
             HStack(alignment:.firstTextBaseline,spacing:4) {
-                Text(NavigationReadout.decimal(reading).map { (estimated ? "≈" : "")+$0 } ?? L(empty))
-                    .font(.title2.weight(.semibold)).monospacedDigit()
-                Text(unit).font(.caption).foregroundStyle(Color.rayMuted)
+                if let digits = NavigationReadout.decimal(reading) {
+                    Text((estimated ? "≈" : "")+digits).font(.title2.weight(.semibold)).monospacedDigit()
+                    Text(unit).font(.caption).foregroundStyle(Color.rayMuted)
+                } else {
+                    Text(L(empty)).font(.footnote.weight(.semibold)).lineLimit(3)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             }
         }.lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth:.infinity,alignment:.leading)
             .accessibilityElement(children:.combine)
@@ -366,11 +370,11 @@ private struct Readings: View {
             value("累计距离",d<1000 ? d : d/1000,d<1000 ? "m" : "km")
             if engine.isRecording {
                 // Expire old observations even if motion callbacks themselves stall.
-                TimelineView(.periodic(from:.now,by:1)) { _ in
+                TimelineView(.periodic(from:.now,by:0.5)) { _ in
                     let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
-                    value("速度",reading.speed,reading.speed == nil ? "" : "m/s",estimated:reading.source.estimated,
+                    value(reading.source.frameLabel ?? "速度",reading.speed,reading.speed == nil ? "" : "m/s",estimated:reading.source.estimated,
                           source:engine.speedSourceLabel(reading),
-                          empty:reading.source.rawValue)
+                          empty:engine.speedMissingReason(reading) ?? reading.source.rawValue)
                 }.accessibilityIdentifier("navigation.currentSpeed")
             } else {
                 let point = engine.finalSpeedPoint
@@ -484,7 +488,7 @@ private struct NavigationStage: View {
     @Binding var expandDepth: Bool
     @AppStorage("sceneHUD") private var hud = false
     private var movingVehicle: Bool { engine.transit || engine.motionStateStr == "Transit" }
-    private var depth: Bool { previewDepth || (camera && engine.hasSceneDepth && showDepth) }
+    private var depth: Bool { previewDepth || (camera && engine.canShowLiveDepth && showDepth) }
     private var showCameraBackdrop:Bool {
         #if DEBUG && targetEnvironment(simulator)
         if previewDepth && ProcessInfo.processInfo.arguments.contains("--preview-camera-controls") { return true }

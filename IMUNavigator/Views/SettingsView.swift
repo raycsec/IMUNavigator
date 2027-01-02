@@ -700,17 +700,19 @@ private struct NavigationInspector: View {
 
     var body: some View {
         if engine.isRecording {
-            let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
-            InstrumentCard(title:"地速观测",icon:"speedometer") {
-                LabeledContent("速度",value:NavigationReadout.decimal(reading.speed).map {
-                    (reading.source.estimated ? "≈" : "")+$0+" m/s"
-                } ?? L(reading.source.rawValue))
-                LabeledContent("测速依据",value:L(reading.source.rawValue))
-                if reading.speed == nil {
-                    Text("手机在车内不动，不能单独证明车辆已停。缺少可靠地速时不显示零速。")
-                        .foregroundStyle(.secondary).font(.footnote)
-                }
-            }.font(.subheadline.monospacedDigit())
+            TimelineView(.periodic(from:.now,by:0.5)) { _ in
+                let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
+                InstrumentCard(title:reading.source.frameLabel ?? "速度",icon:"speedometer") {
+                    LabeledContent("速度",value:NavigationReadout.decimal(reading.speed).map {
+                        (reading.source.estimated ? "≈" : "")+$0+" m/s"
+                    } ?? L(engine.speedMissingReason(reading) ?? reading.source.rawValue))
+                    LabeledContent("测速依据",value:L(engine.speedSourceLabel(reading)))
+                    if reading.speed == nil {
+                        Text("手机在车内不动，不能单独证明车辆已停。缺少可靠地速时不显示零速。")
+                            .foregroundStyle(.secondary).font(.footnote)
+                    }
+                }.font(.subheadline.monospacedDigit())
+            }
         }
         if let p = point {
             let angle = NavigationReadout.normalized(p.heading+(engine.geoReference?.sessionYaw ?? 0)*180 / .pi)

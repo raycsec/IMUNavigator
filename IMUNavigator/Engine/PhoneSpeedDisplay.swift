@@ -6,9 +6,22 @@ struct PhoneSpeedDisplay: Sendable {
     enum Source: String, Sendable {
         case location = "定位测速", stationary = "静止", visual = "视觉测速", depthVisual = "深度辅助视觉测速"
         case steps = "步行估算", model = "模型估算", coast = "惯性推算"
+        case relative = "场景相对测速", rideRelative = "乘车场景相对测速"
+        case delta = "约 1 秒惯性变化量"
         case waiting = "待测速", stale = "等待更新"
 
-        var estimated: Bool { self == .coast || self == .steps || self == .model || self == .visual || self == .depthVisual }
+        var frameLabel: String? {
+            switch self {
+            case .location, .stationary, .coast: return "地速"
+            case .relative, .visual, .depthVisual: return "场景相对速度"
+            case .rideRelative: return "乘车场景相对速度"
+            case .steps, .model: return "步行相对速度估算"
+            case .delta: return "相对本段开始 · |Δv|"
+            case .waiting, .stale: return nil
+            }
+        }
+
+        var estimated: Bool { self == .coast || self == .steps || self == .model || self == .visual || self == .depthVisual || self == .relative || self == .rideRelative || self == .delta }
     }
     struct Reading: Equatable, Sendable {
         let speed: Double?
@@ -36,7 +49,65 @@ struct PhoneSpeedDisplay: Sendable {
     private var location: Sample?
     private var local: Sample?
     mutating func forgetLocation() { location = nil; local = nil }
-    mutating func forgetLocal() { local = nil }
+    private var relative: Sample?
+    mutating func forgetLocal() { local = nil; relative = nil; forgetDelta() }
+    mutating func forgetRelative() { relative=nil }
+    mutating func forgetVisual() {
+        if local?.reading.source == .visual || local?.reading.source == .depthVisual { local=nil }
+        forgetRelative()
+    }
+    mutating func observeRelative(speed:Double, measured:Double, now:Double, riding:Bool) {
+        guard now.isFinite, measured.isFinite, (0.0..<0.6).contains(now-measured),
+              speed.isFinite, (0.0..<4.5).contains(speed), measured>(relative?.time ?? -.infinity)
+        else { return }
+        relative=Sample(reading:.init(speed:speed,source:riding ? .rideRelative : .relative),time:measured,validity:0.6)
+    }
+
+    // A change of the handset's horizontal velocity *vector*, not a change
+    // of scalar ground speed. Each independent block has its own measured
+    // start; nothing is integrated indefinitely or initialized as zero speed.
+    enum DeltaState: String {
+        case sampling = "等待连续 1 秒惯性采样", uncalibrated = "无有效机身标定，无法估算速度变化"
+        case invalid = "姿态或采样不连续", weak = "未检出可靠速度变化，不代表静止"
+    }
+    private var delta: Sample?
+    private var deltaStart: Double?
+    private var deltaLast = 0.0
+    private var impulse = SIMD2<Double>.zero, lastAcceleration = SIMD2<Double>.zero
+    private var lastAttitude = SIMD4<Double>.zero
+    private(set) var deltaState = DeltaState.sampling
+
+    mutating func forgetDelta(_ reason:DeltaState = .sampling) {
+        deltaStart=nil; delta=nil; impulse = .zero; deltaState=reason
+    }
+    mutating func observeDelta(time:Double, acceleration a:SIMD2<Double>, attitude q:SIMD4<Double>,
+                               gravityNorm:Double, gyro:Double, calibrated:Bool) {
+        guard calibrated else { forgetDelta(.uncalibrated);return }
+        guard time.isFinite, a.x.isFinite, a.y.isFinite, hypot(a.x,a.y)<4.0,
+              (0.97...1.03).contains(gravityNorm), (0.0..<1.2).contains(gyro),
+              abs((q*q).sum()-1)<0.01 else { forgetDelta(.invalid);return }
+        if deltaStart != nil, time==deltaLast { return } // a replay cannot renew
+        if deltaStart != nil {
+            let dt=time-deltaLast
+            // q and -q represent the same attitude. Reject a frame rebase
+            // rather than integrating across incompatible horizontal axes.
+            let dq = (q*lastAttitude).sum()<0 ? q+lastAttitude : q-lastAttitude
+            let limit=0.015+1.5*dt
+            if !(0.0<dt && dt<=0.075 && (dq*dq).sum()<limit*limit) { forgetDelta(.invalid) }
+        }
+        defer { deltaLast=time; lastAcceleration=a; lastAttitude=q }
+        guard let start=deltaStart else { deltaStart=time;return }
+        impulse += (a+lastAcceleration)*(0.5*(time-deltaLast))
+        guard time-start>=1.0 else { return }
+        let change=hypot(impulse.x,impulse.y)
+        // Don't present noise, zero acceleration, or orientation-only motion
+        // as measured travel. A stationary and a cruising phone can both be quiet.
+        if change>0.25 {
+            delta=Sample(reading:.init(speed:change,source:.delta),time:time,validity:1.1)
+            deltaState = .sampling
+        } else { delta=nil; deltaState = .weak }
+        impulse = .zero; deltaStart=time
+    }
 
     /// Called with the measurement's original timestamp mapped to system uptime,
     /// never with a refreshed age when an IMU callback reuses an old location.
@@ -79,8 +150,22 @@ struct PhoneSpeedDisplay: Sendable {
         return nil
     }
 
-    func measuredAt(at now: Double) -> Double? { selected(at:now)?.time }
-    func validUntil(at now: Double) -> Double? { selected(at:now).map { $0.time+$0.validity } }
+    private func displaySample(at now:Double) -> Sample? {
+        let existing=selected(at:now)
+        // Measured/anchored ground and foot-verified visual observations win.
+        // A fresh local scene is more direct than model- or step-based pace.
+        if let relative, relative.current(now),
+           existing == nil || existing?.reading.source == .steps || existing?.reading.source == .model { return relative }
+        return existing ?? delta.flatMap { $0.current(now) ? $0 : nil }
+    }
+    func displayed(at now:Double) -> Reading {
+        displaySample(at:now)?.reading ?? (relative != nil || delta != nil ? .stale : reading(at:now))
+    }
+    func measuredAt(at now: Double) -> Double? { displaySample(at:now)?.time }
+    func validUntil(at now: Double) -> Double? { displaySample(at:now).map { $0.time+$0.validity } }
+
+    // Legacy persistence path: an arbitrary local scene is never a ground
+    // observation, even when the camera sees a motionless vehicle interior.
 
     func reading(at now: Double) -> Reading {
         selected(at:now)?.reading ?? (location == nil && local == nil ? .waiting : .stale)

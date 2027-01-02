@@ -446,7 +446,10 @@ final class SliderUITests: XCTestCase {
         let old=control.value as? String;XCTAssertTrue(old=="0" || old=="1")
         if old=="0" {measuredTap(to:"1")}
         waitForValue("1")
+        let cameraOptIn=app.switches["settings.tripPiPCameraPreview"]
+        XCTAssertTrue(cameraOptIn.waitForExistence(timeout:6),"The camera preview needs its own explicit choice.")
         measuredTap(to:"0")
+        XCTAssertFalse(cameraOptIn.exists,"Disabling PiP must not leave an active camera-preview control.")
         XCTAssertTrue(note.label.contains("off"),note.label)
         XCTAssertFalse(app.buttons["trip.pip.open"].exists)
         XCTAssertFalse(app.buttons["trip.overview.close"].exists)

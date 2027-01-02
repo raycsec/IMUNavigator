@@ -309,15 +309,23 @@ struct SessionDetailView: View {
     @AppStorage("showErrorChart") private var errorChart = true
     @AppStorage("showResidualChart") private var residual = true
     @State private var savedScene: CloudSnapshot?
-    @State private var sceneLoaded = false
+    @State private var loadedSceneRequest: SceneRequest?
+    @State private var geographicFrame: ReviewRigidFrame?
+    @State private var geographicRoute = [Vector]()
+    private var plotFrame: ReviewRigidFrame? { recordGNSS ? geographicFrame : nil }
     private struct SceneRequest: Hashable {
         let id: UUID
         let endpoint: Bool
         let slots: [Int]
+        let through: Int?
+        let shift: SIMD3<Double>?
+        let rebaseYaw: Double?
+        let plot: ReviewRigidFrame?
     }
     private var sceneRequest: SceneRequest? {
         guard display == 0, !isLoading, let id = session?.id else { return nil }
-        return SceneRequest(id:id,endpoint:mapStored,slots:slots)
+        return SceneRequest(id:id,endpoint:mapStored,slots:slots,through:session?.rebase?.lastID,
+                            shift:session?.rebase?.shift,rebaseYaw:session?.rebase?.yaw,plot:plotFrame)
     }
     @State private var session: TrackingSession?
     @State private var chartPoints: [TrackingPoint] = []
@@ -392,12 +400,12 @@ struct SessionDetailView: View {
         .onChange(of:recordGNSS) { _,enabled in if !enabled && display == 2 { display = 0 } }
         .task(id:sceneRequest) {
             savedScene = nil
-            sceneLoaded = false
+            loadedSceneRequest = nil
             guard let request = sceneRequest else { return }
             if request.endpoint || !request.slots.isEmpty {
                 let rebase = session?.rebase
                 let worker = Task.detached(priority:.utility) {
-                    Relocalization.savedScenePreview(request.id,rebase:rebase)
+                    Relocalization.savedScenePreview(request.id,rebase:rebase,plot:request.plot)
                 }
                 let snapshot = await withTaskCancellationHandler {
                     await worker.value
@@ -405,7 +413,7 @@ struct SessionDetailView: View {
                 guard !Task.isCancelled, sceneRequest == request else { return }
                 savedScene = snapshot
             }
-            sceneLoaded = true
+            loadedSceneRequest = request
         }
         .toolbar {
             ToolbarItem(placement:.topBarTrailing) { actions }
@@ -640,16 +648,22 @@ struct SessionDetailView: View {
                     WorldMapView(data:mapSnapshot)
                 } else if display == 0 {
                     VStack(spacing:0) {
-                        OrbitPanel(path:route,hud:hud,destination:nil,memory:savedScene)
-                        if sceneLoaded {
+                        // Keep manual return, goals, chart data and raw export in their
+                        // recorded coordinates. Only the orbit and its generated grid change.
+                        let ready = loadedSceneRequest != nil && loadedSceneRequest == sceneRequest
+                        OrbitPanel(path:plotFrame == nil ? route : geographicRoute,hud:hud,destination:nil,
+                                   memory:ready ? savedScene : nil)
+                        if ready {
                             Text(verbatim:savedScene.map { LF("历史地图特征点 %lld",Int64($0.points.count)) } ?? L("仅轨迹：无可用历史点云"))
                                 .font(.caption2).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("history.cloud.source")
+                            Text(verbatim:L(plotFrame == nil ? "本地场景坐标（未定地理方向）" : "本地米制坐标（已按地理北向定轴）"))
+                                .font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("history.cloud.axes")
                         }
                     }
                 } else {
                     TrajectoryCanvas(points:data.points,bounds:renderBounds,onPointSelected:{ selectedPoint = $0 },
-                                     previous:data.prefixPath ?? [],northAngle:data.geoReference?.sessionYaw ?? 0)
+                                     previous:data.prefixPath ?? [],northAngle:-(plotFrame?.yaw ?? 0),hasGeographicAxes:plotFrame != nil)
                         .padding(.horizontal,6)
                 }
             }
@@ -794,6 +808,10 @@ struct SessionDetailView: View {
             let cPoints = samples
             let route = (session.prefixPath ?? []) + rPts.map { Vector($0.x,$0.y,$0.z) }
 
+            let reference=session.geoReference
+            let plot=ReviewRigidFrame.geographicPlot(aligned:reference?.aligned == true,
+                            sessionYaw:reference?.sessionYaw,accuracy:reference?.accuracy)
+            let geographicRoute=plot.map { route.map($0.apply) } ?? []
             // Retain only the few fields needed for a selectable point. The
             // plotted preview remains bounded, but does not limit selection.
             let selectable = !pages.isEmpty ? SessionWriter.samples(in:url,pages:pages,id:session.id,rebase:session.rebase) : PersonalRouteSamples(session.points.map { raw -> PersonalRouteGoal.Sample in
@@ -813,6 +831,7 @@ struct SessionDetailView: View {
                 self.archiveID = preview.id
                 self.mapStored = saved
                 self.slots = availableSlots
+                self.geographicFrame=plot; self.geographicRoute=geographicRoute
                 self.session = preview; self.route = route; self.renderBounds = bounds; self.chartPoints = cPoints; self.isLoading = false
             }
         }

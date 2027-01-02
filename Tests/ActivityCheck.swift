@@ -113,6 +113,17 @@ import Foundation
         precondition(noPose.snapshotDeadline(at:wall(2)) == wall(4))
         var shortPose=make(2); shortPose.motionValidUntil=wall(2.5)
         precondition(shortPose.snapshotDeadline(at:wall(2)) == wall(2.5))
+        var reason=make(24,nil)
+        reason.speedMissingReason="无有效机身标定，无法估算速度变化"
+        precondition(!reason.carriesSpeed && reason.speedText(at:wall(24),stale:false)==reason.speedMissingReason)
+        var cabin = make(25), earth = make(25.01)
+        cabin.speedFrameLabel="乘车场景相对速度"; earth.speedFrameLabel="地速"
+        var frames = ActivityCadence()
+        precondition(frames.accept(cabin,at:25,wall:wall(25)))
+        // A numerically identical zero changes reference, so bypass debounce.
+        precondition(frames.accept(earth,at:25.01,wall:wall(25.01)))
+        let restored = try JSONDecoder().decode(NavigationReadout.self,from:JSONEncoder().encode(cabin))
+        precondition(restored.speedFrameLabel==cabin.speedFrameLabel && restored.speedText(at:wall(27),stale:false)=="等待更新")
         print("PASS 1 Hz same-speed renewal, original observation time, hard deadline, instant withdrawal and storage failure, bounded local cadence")
     }
 }
