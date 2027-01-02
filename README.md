@@ -1,6 +1,6 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.2.8 候选
+# IMUNavigator · Raysec 4.2.9 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
@@ -8,9 +8,9 @@ iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Lo
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
 
-## 429 独立候选 · 审计真实图像、深度与位姿
+## 4.2.9（429）独立候选 · 行程画中画与真实图像、深度、位姿
 
-[自动画中画、可选的 AVFoundation 同步采集和真机验收](docs/Camera-handoff-429.md)：原行程的记录和前台 ARKit 保留。系统允许才尝试继续图像/深度采集，侧载不改变资格。确有系统窗口和同步采样回调才记为获取；相机局部深度不等于后台 SLAM。未发布、未做真机跨 App 验收。
+[自动画中画、可选的 AVFoundation 同步采集和真机验收](docs/Camera-handoff-429.md)：原行程的记录和前台 ARKit 保留。系统允许才尝试继续图像/深度采集，侧载不改变资格。确有系统窗口和同步采样回调才记为获取；相机局部深度不等于后台 SLAM。未发布、未做真机跨 App 验收。[原行程小窗的实体 SceneKit 组件及后台轻量回退](docs/Trip-inset-429.md)。
 
 ## 4.2.8（428）· 途中校准、三维交互与自动画中画
 
