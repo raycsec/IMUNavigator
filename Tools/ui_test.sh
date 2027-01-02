@@ -15,6 +15,10 @@ collect_ui_evidence() {
   local status=$?
   trap - EXIT
   set +e
+  if [[ -n "${RUNNER_TEMP:-}" && -f "$results/native-test.log" ]]; then
+    mkdir -p "$RUNNER_TEMP/imu-ui-evidence"
+    python3 -B Tools/native_ui_deadline.py observe "$results/native-test.log" "$RUNNER_TEMP/imu-ui-evidence/observed-cases.json"
+  fi
   if [[ -n "${RUNNER_TEMP:-}" && -d "$results/Slider.xcresult" ]]; then
     local out="$RUNNER_TEMP/imu-ui-evidence"
     mkdir -p "$out"
@@ -49,6 +53,10 @@ if (root/"manifest.json").is_file():
 EXPORT
   fi
   if [[ "${owns_history_fixtures:-0}" == 1 ]]; then
+    if [[ -n "${RUNNER_TEMP:-}" ]]; then
+      mkdir -p "$RUNNER_TEMP/imu-ui-evidence"
+      python3 -B Tools/history_fixture_receipt.py "$documents" "$RUNNER_TEMP/imu-ui-evidence/fixture-after.json"
+    fi
     python3 -B Tools/history_delete_fixture.py cleanup "$documents"
   fi
   exit "$status"
@@ -56,7 +64,11 @@ EXPORT
 trap collect_ui_evidence EXIT
 python3 -B Tools/history_delete_fixture.py seed "$documents"
 owns_history_fixtures=1
-xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
+if [[ -n "${RUNNER_TEMP:-}" ]]; then
+  mkdir -p "$RUNNER_TEMP/imu-ui-evidence"
+  python3 -B Tools/history_fixture_receipt.py "$documents" "$RUNNER_TEMP/imu-ui-evidence/fixture-before.json"
+fi
+python3 -B Tools/native_ui_deadline.py run xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -scheme SliderUITests -sdk iphonesimulator -configuration Debug \
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
   -derivedDataPath "$results/DerivedData" -resultBundlePath "$results/Slider.xcresult" \
@@ -88,7 +100,7 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testHistoryInlineConfirmAndPersistence \
   -only-testing:SliderUITests/SliderUITests/testHistorySecondSwipeAndRowIsolation \
   -only-testing:SliderUITests/SliderUITests/testHistoryDetailCenteredConfirmationAndCancel \
-  CODE_SIGN_IDENTITY=-
+  CODE_SIGN_IDENTITY=- 2>&1 | tee "$results/native-test.log"
 # xcodebuild may exit cleanly for a partial selection. Never release such a run.
 xcrun xcresulttool get test-results summary --path "$results/Slider.xcresult" > "$results/strict-summary.json"
 python3 -B Tools/verify_phone_ui_run.py "$results/strict-summary.json"

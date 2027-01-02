@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/phone-navigation-b428, feature/phone-navigation-b429, feature/phone-navigation-b430]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427, feature/phone-navigation-b428, feature/phone-navigation-b429, feature/phone-navigation-b430, feature/phone-navigation-b431]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
 jobs:
   ios:
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 105
     outputs:
       version: ${{ steps.package.outputs.version }}
     steps:
@@ -33,6 +33,8 @@ jobs:
           /tmp/imu-trip-rgbd
           swiftc -O -default-isolation MainActor IMUNavigator/Engine/TripRGBDPolicy.swift Tests/TripRGBDPairsCheck.swift -o /tmp/imu-native-rgbd
           /tmp/imu-native-rgbd
+          python3 -B Tests/NativeUIDeadlineCheck.py
+          python3 -B Tests/HistoryFixtureReceiptCheck.py
           bash Tools/check_archive_inline.sh
           bash Tools/verify_trip_rgbd_apple.sh
           python3 Tests/TripRGBDReceiptToolCheck.py
@@ -272,7 +274,7 @@ jobs:
       - name: Live mode switch and slider under sensor load
         id: ui
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        timeout-minutes: 30
+        timeout-minutes: 55
         run: bash Tools/ui_test.sh "$SIMULATOR_ID"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && (steps.ui.outcome == 'success' || steps.ui.outcome == 'failure') }}
@@ -285,8 +287,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B Tools/verify_phone_ui_run.py --require-count 25 "$RUNNER_TEMP/imu-ui-evidence/summary.json"
-      - name: Pin the complete 430 UI acceptance gate
-        if: ${{ success() && github.ref == 'refs/heads/feature/phone-navigation-b430' }}
+      - name: Pin the complete 28-case UI acceptance gate
+        if: ${{ success() && (github.ref == 'refs/heads/feature/phone-navigation-b430' || github.ref == 'refs/heads/feature/phone-navigation-b431') }}
         run: |
           set -euo pipefail
           python3 -B Tools/verify_phone_ui_run.py --require-count 28 "$RUNNER_TEMP/imu-ui-evidence/summary.json"
@@ -316,6 +318,13 @@ jobs:
               test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "430"
             done
           fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b431" ]]; then
+            test "$VERSION" = "4.3.1"
+            for info in Payload/IMUNavigator.app/Info.plist Payload/IMUNavigator.app/PlugIns/INSLiveActivityExtension.appex/Info.plist; do
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "4.3.1"
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "431"
+            done
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           shasum -a 256 IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -327,7 +336,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/phone-navigation-b428' || github.ref == 'refs/heads/feature/phone-navigation-b429' || github.ref == 'refs/heads/feature/phone-navigation-b430') && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427' || github.ref == 'refs/heads/feature/phone-navigation-b428' || github.ref == 'refs/heads/feature/phone-navigation-b429' || github.ref == 'refs/heads/feature/phone-navigation-b430' || github.ref == 'refs/heads/feature/phone-navigation-b431') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -349,6 +358,7 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b428" ]]; then TAG="v4.2.8-b428-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" ]]; then TAG="v4.2.9-b429-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b430" ]]; then TAG="v4.3.0-b430-beta.1"; fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b431" ]]; then TAG="v4.3.1-b431-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
@@ -379,8 +389,14 @@ jobs:
           All 28 native UI cases on the tested iOS Simulator must pass. This does not confirm physical-device cross-app PiP, background LiDAR, or every accessibility setting.
           EOF
           fi
+          if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b431" ]]; then
+            cat >> notes.md <<'EOF'
+
+          431：保留行内删除确认，修订画中画设置与转场验证、三维相机矩阵和相机状态的可访问性。仅完整 28 项原生测试、文件内容及其他门全部通过后发布；模拟器不等于真机后台 PiP 或 LiDAR。
+          EOF
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b430" ]]; then
+            if [[ "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b429" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b430" || "$GITHUB_REF" == "refs/heads/feature/phone-navigation-b431" ]]; then
               test "$(gh release view "$TAG" --json isPrerelease -q .isPrerelease)" = true
             fi
             test "$(gh release view "$TAG" --json targetCommitish -q .targetCommitish)" = "$GITHUB_SHA"
