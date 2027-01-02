@@ -29,16 +29,17 @@ nonisolated struct ArchiveFile: Identifiable, Equatable, Sendable {
         return nil
     }
 
-    static func delete(_ url:URL, expected: Self? = nil) async throws {
+    static func revision(at url:URL) throws -> Self? {
+        // Enumerated URLs cache resource values. Compare a new URL at commit time.
+        try snapshot(URL(fileURLWithPath:url.path))
+    }
+
+    static func delete(_ url:URL, expected: Self) async throws {
         try await Task.detached(priority:.utility) {
-            if let expected {
-                // Re-read from a fresh URL; enumerated URLs cache resource metadata.
-                let fresh = URL(fileURLWithPath:url.path)
-                guard expected.id == url, let actual = try snapshot(fresh), actual == expected else {
-                    throw NSError(domain:"TripLibrary",code:1,userInfo:[
-                        NSLocalizedDescriptionKey:L("轨迹文件已更改，请重新选择。")
-                    ])
-                }
+            guard expected.id == url, let actual = try revision(at:url), actual == expected else {
+                throw NSError(domain:"TripLibrary",code:1,userInfo:[
+                    NSLocalizedDescriptionKey:L("轨迹文件已更改，请重新选择。")
+                ])
             }
             let id = SessionWriter.archiveID(at:url)
             try FileManager.default.removeItem(at:url)

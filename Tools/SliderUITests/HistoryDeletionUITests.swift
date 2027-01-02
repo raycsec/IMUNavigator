@@ -117,6 +117,83 @@ extension SliderUITests {
         let (_,restored)=try libraryMetric(app)
         XCTAssertEqual(try libraryMetric(app,"history.library.bytes").1,bytes-1024)
         XCTAssertEqual(restored,count-1);XCTAssertTrue(survivor.exists);XCTAssertFalse(victim.exists)
+        try exerciseEqualTitleRows(app)
+    }
+
+    // Both archives really have the displayed title "IMU430 Test Keep"; the URL
+    // identifiers and formats, rather than a label or position, identify the pair.
+    @MainActor private func exerciseEqualTitleRows(_ app:XCUIApplication) throws {
+        let stem="IMU430 Test Keep"
+        let a=app.buttons["history.archive."+stem+".json"], b=app.buttons["history.archive."+stem+".sqlite"]
+        let showA=app.buttons["history.row.actions."+stem+".json"], showB=app.buttons["history.row.actions."+stem+".sqlite"]
+        let confirm=app.buttons["history.row.confirmDelete"], remove=app.buttons["history.row.delete"]
+        let (badge,count)=try libraryMetric(app)
+        let (size,bytes)=try libraryMetric(app,"history.library.bytes")
+
+        // Exercise actual vertical scrolling with an accessible text size so the
+        // full, unfiltered library extends beyond the viewport. Scrolling the
+        // selected row away must cancel, not act like a second horizontal swipe.
+        let normalArguments=app.launchArguments
+        app.terminate()
+        app.launchArguments=normalArguments+["-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXXL"]
+        app.launch()
+        let list=app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout:15),app.debugDescription)
+        for _ in 0..<4 where !showA.exists { list.swipeUp() }
+        XCTAssertTrue(showA.exists,app.debugDescription)
+        showA.tap(); XCTAssertTrue(remove.waitForExistence(timeout:6));remove.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout:6))
+        list.swipeUp()
+        if !confirm.waitForNonExistence(timeout:3) { list.swipeDown() }  // already at bottom
+        XCTAssertTrue(confirm.waitForNonExistence(timeout:8))
+        app.terminate()
+        app.launchArguments=normalArguments
+        app.launch()
+        XCTAssertEqual(try libraryMetric(app).1,count)
+        XCTAssertEqual(try libraryMetric(app,"history.library.bytes").1,bytes)
+
+        // The large-title search drawer may be collapsed after the fresh launch.
+        let search=app.searchFields.firstMatch
+        for _ in 0..<3 {
+            if search.exists && search.isHittable { break }
+            app.collectionViews.firstMatch.swipeDown()
+        }
+        XCTAssertTrue(search.waitForExistence(timeout:8),app.debugDescription)
+        search.tap(); search.typeText(stem+"\n")
+        XCTAssertTrue(a.waitForExistence(timeout:8) && b.exists,app.debugDescription)
+        XCTAssertTrue(a.label.hasPrefix(stem) && b.label.hasPrefix(stem))
+        XCTAssertTrue(a.label.contains("JSON") && b.label.contains("SQLite"))
+
+        // Activate ordinary keyboard/VoiceOver-accessible buttons, not a swipe.
+        showA.tap(); XCTAssertTrue(remove.waitForExistence(timeout:6));remove.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout:6));XCTAssertTrue(confirm.label.contains("JSON"));assertNoDeleteModal(app)
+        // Switch directly to the other equal-title row. Its first activation can
+        // only reveal its own tray; it must not accept the old row's confirmation.
+        showB.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout:6))
+        XCTAssertTrue(remove.exists && a.exists && b.exists)
+        XCTAssertEqual(badge.value as? String,String(count))
+        // Arm A again, then change the actual search while its confirm button is up.
+        showA.tap(); remove.tap();XCTAssertTrue(confirm.waitForExistence(timeout:6))
+        search.tap()
+        let clear=search.buttons.matching(NSPredicate(format:"label CONTAINS[c] %@", "Clear")).firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout:6),app.debugDescription)
+        clear.tap(); search.typeText("SQLite\n")
+        XCTAssertTrue(a.waitForNonExistence(timeout:6) && b.exists)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout:6))
+        XCTAssertEqual(badge.value as? String,String(count))
+        XCTAssertEqual(size.value as? String,String(bytes))
+        showB.tap();XCTAssertTrue(remove.waitForExistence(timeout:6));XCTAssertFalse(confirm.exists)
+        remove.tap();XCTAssertTrue(confirm.waitForExistence(timeout:6));assertNoDeleteModal(app)
+        XCTAssertTrue(confirm.label.contains(stem) && confirm.label.contains("SQLite"))
+        captureDeleteUI(app,"Equal-title SQLite confirmation after filtering out armed JSON")
+        confirm.tap()
+        awaitCount(badge,count-1); awaitCount(size,bytes-4096)
+        XCTAssertTrue(b.waitForNonExistence(timeout:8))
+        app.terminate();app.launch()
+        XCTAssertEqual(try libraryMetric(app).1,count-1)
+        XCTAssertEqual(try libraryMetric(app,"history.library.bytes").1,bytes-4096)
+        XCTAssertTrue(a.exists);XCTAssertFalse(b.exists)
     }
 
     @MainActor func testHistoryDetailCenteredConfirmationAndCancel() throws {
@@ -124,10 +201,17 @@ extension SliderUITests {
         let app=deleteTestApp("en")
         defer {app.terminate()}
         let row=archiveID(app,"Detail")
-        XCTAssertTrue(row.waitForExistence(timeout:15) && row.isHittable,app.debugDescription)
+        // At launch the AX tree briefly publishes window/row frames at 1/3
+        // scale. Native tap retries its hit test (including scroll-to-visible);
+        // a single isHittable read gave a false negative before tap even ran.
+        XCTAssertTrue(row.waitForExistence(timeout:15),app.debugDescription)
         let (_,before)=try libraryMetric(app)
         row.tap()
+        let detail=app.navigationBars["IMU430 Test Detail"]
+        XCTAssertTrue(detail.waitForExistence(timeout:15),app.debugDescription)
         let menu=app.buttons["history.manage"];XCTAssertTrue(menu.waitForExistence(timeout:15))
+        let ready=NSPredicate(format:"enabled == true AND hittable == true")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:menu)],timeout:12),.completed)
         menu.tap()
         let action=app.buttons["Delete"].firstMatch;XCTAssertTrue(action.waitForExistence(timeout:8));action.tap()
         let alert=app.alerts.firstMatch

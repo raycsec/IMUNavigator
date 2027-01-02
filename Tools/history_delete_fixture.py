@@ -4,16 +4,21 @@ from __future__ import annotations
 from pathlib import Path
 import argparse
 import json
+import sqlite3
+import struct
+from tempfile import TemporaryDirectory
 import uuid
 
 NAMES = {
+    # Seed the extra archive first so old fixtures keep their relative list positions.
+    "IMU430 Test Keep.sqlite": True,
     "IMU430 Test Tap.json": True,
     "IMU430 Test Swipe.json": True,
     "IMU430 Test Keep.json": False,
     "IMU430 Test Detail.json": False,
 }
 
-def archive(name: str) -> bytes:
+def session_json(name: str) -> bytes:
     point = {"id": 0, "timestamp": 0.0, "source": "PDR", "x": 0, "y": 0, "z": 0,
              "speed": 0, "heading": 0, "stepDisplacement": 0, "headingChange": 0,
              "distanceFromStart": 0, "bearingFromStart": 0, "cumulativeError": 0,
@@ -31,6 +36,29 @@ def archive(name: str) -> bytes:
         raise ValueError("synthetic archive exceeded its 1 KiB fixture contract")
     return encoded.ljust(1024, b" ")
 
+def archive(name: str) -> bytes:
+    data = session_json(name)
+    if not name.endswith(".sqlite"):
+        return data
+    # SessionWriter's real chunks(payload BLOB NOT NULL) format. LZFSE's
+    # uncompressed block carries this small JSON verbatim, followed by end of stream.
+    chunk = b"bvx-" + struct.pack("<I", len(data)) + data + b"bvx$"
+    with TemporaryDirectory() as folder:
+        file = Path(folder) / "fixture.sqlite"
+        db = sqlite3.connect(file)
+        try:
+            db.execute("PRAGMA page_size=2048")
+            db.execute("CREATE TABLE chunks(payload BLOB NOT NULL)")
+            db.execute("INSERT INTO chunks(rowid,payload) VALUES (1,?)", (chunk,))
+            db.commit()
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        finally:
+            db.close()
+        body = file.read_bytes()
+    if len(body) != 4096:
+        raise ValueError("synthetic SQLite archive exceeded its two-page contract")
+    return body
+
 def seed(documents: Path) -> None:
     # xcodebuild test uses a disposable simulator. Refuse even a same-name symlink.
     for name in NAMES:
@@ -42,7 +70,7 @@ def seed(documents: Path) -> None:
             out.write(archive(name))
 
 def cleanup(documents: Path) -> None:
-    # Called only after this invocation successfully created this four-file set.
+    # Called only after this invocation successfully created this fixture set.
     # Leave changed/unexpected objects untouched for inspection.
     for name in NAMES:
         path = documents / name
@@ -59,7 +87,7 @@ def verify(documents: Path) -> None:
                 raise ValueError(f"confirmed fixture still present: {name}")
         elif not path.is_file() or path.read_bytes() != archive(name):
             raise ValueError(f"non-target fixture missing or changed: {name}")
-    print("PASS: only the two confirmed synthetic archives were deleted; both controls are byte-identical.")
+    print(f"PASS: only {sum(NAMES.values())} confirmed synthetic archives were deleted; all controls are byte-identical.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -7,6 +7,10 @@ nonisolated struct ArchiveDeleteInteraction<ID: Hashable & Sendable> {
     enum Phase: Equatable {
         case closed, revealed(ID), confirming(ID)
     }
+    struct Confirmation {
+        fileprivate let id: ID
+        fileprivate let generation: UInt64
+    }
     struct Touch {
         fileprivate let id: ID
         fileprivate let phase: Phase
@@ -43,9 +47,14 @@ nonisolated struct ArchiveDeleteInteraction<ID: Hashable & Sendable> {
         guard !inFlight.contains(id) else { return }
         advance(to: .confirming(id))
     }
-    mutating func confirm(_ id: ID) -> ID? {
-        guard phase == .confirming(id) else { return nil }
-        return claim(id)
+    // A queued button/assistive activation cannot inherit a later confirmation, even
+    // if search/scroll closes the tray and the very same URL is armed again (ABA).
+    func confirmation(for id: ID) -> Confirmation? {
+        phase == .confirming(id) ? Confirmation(id:id,generation:generation) : nil
+    }
+    mutating func confirm(_ selection: Confirmation) -> ID? {
+        guard selection.generation == generation, phase == .confirming(selection.id) else { return nil }
+        return claim(selection.id)
     }
     mutating func reset() { advance(to: .closed) }
     mutating func finish(_ id: ID) { inFlight.remove(id) }

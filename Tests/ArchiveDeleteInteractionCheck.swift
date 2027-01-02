@@ -21,7 +21,7 @@ nonisolated enum Relocalization {
         let stale = m.begin("A")!
         m.arm("A")
         precondition(m.end(stale,id:"A",leading:300,cross:0,width:350) == nil)
-        precondition(m.confirm("B") == nil && m.phase == .confirming("A"))
+        precondition(m.confirmation(for:"B") == nil && m.phase == .confirming("A"))
         let switchRow = m.begin("B")!
         precondition(m.end(switchRow,id:"B",leading:215,cross:8,width:350) == nil)
         precondition(m.phase == .revealed("B") && !m.active("A"))
@@ -40,9 +40,10 @@ nonisolated enum Relocalization {
         precondition(m.end(follow,id:"A",leading:205,cross:15,width:350) == "A")
         precondition(m.begin("A") == nil && m.end(follow,id:"A",leading:240,cross:0,width:350) == nil)
         m.arm("A")
-        precondition(m.phase == .closed && m.confirm("A") == nil)
+        precondition(m.phase == .closed && m.confirmation(for:"A") == nil)
         m.finish("A"); m.reveal("B"); m.arm("B")
-        precondition(m.confirm("B") == "B" && m.confirm("B") == nil)
+        let pendingB=m.confirmation(for:"B")!
+        precondition(m.confirm(pendingB) == "B" && m.confirm(pendingB) == nil)
         m.finish("B")
         m.arm("A")
         precondition(m.end(m.begin("A")!,id:"A",leading:150,cross:0,width:350) == "A")
@@ -81,5 +82,60 @@ nonisolated enum Relocalization {
         precondition(remaining.count==1 && remaining[0].id.lastPathComponent=="keep.json" && remaining[0].size==4)
         precondition(bytes==original && !FileManager.default.fileExists(atPath:remove.path))
         print("PASS actual filesystem: mutation and wrong target refused, exact delete, survivor bytes/count/size after reread; symlink excluded")
+        if let argument = CommandLine.arguments.dropFirst().first {
+            try await equalTitles(in:URL(fileURLWithPath:argument,isDirectory:true))
+        }
+    }
+
+    // The caller supplies two read-only synthetic source files. Only operate on our
+    // own newly-created copies (refuse a pre-existing output directory or files).
+    nonisolated static func equalTitles(in source:URL) async throws {
+        let stem = "IMU430 Test Keep"
+        let root = source.appendingPathComponent("fresh-twin-copies",isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        let a=root.appendingPathComponent(stem+".json"), b=root.appendingPathComponent(stem+".sqlite")
+        let ab=try Data(contentsOf:source.appendingPathComponent(a.lastPathComponent))
+        let bb=try Data(contentsOf:source.appendingPathComponent(b.lastPathComponent))
+        try ab.write(to:a,options:.withoutOverwriting)
+        try bb.write(to:b,options:.withoutOverwriting)
+        let pair=try ArchiveFile.read(in:root)
+        let aa=pair.first { $0.id==a }!, ba=pair.first { $0.id==b }!
+        precondition(pair.count==2 && aa.name==stem && ba.name==stem && aa.format != ba.format)
+        precondition(ab != bb)
+        var state=ArchiveDeleteInteraction<URL>()
+        // Actual identities in a changed presentation: after reversing rows the same
+        // ordinal names the OTHER archive, and filtering for SQLite hides A entirely.
+        let byFormat=pair.sorted { $0.format < $1.format }
+        precondition(byFormat[0]==aa && byFormat.reversed().first==ba && byFormat.filter { $0.format=="SQLite" }==[ba])
+        func intact() throws {
+            let x=try Data(contentsOf:a), y=try Data(contentsOf:b)
+            precondition(x==ab && y==bb)
+        }
+        let first=state.begin(a)!
+        precondition(state.end(first,id:a,leading:300,cross:0,width:350)==nil)
+        try intact()
+        state.arm(a)
+        let oldA=state.confirmation(for:a)!, sameRowTouch=state.begin(a)!
+        state.reveal(b) // Switch to a differently identified row with the exact same title.
+        precondition(state.confirm(oldA)==nil && state.confirmation(for:b)==nil)
+        precondition(state.end(sameRowTouch,id:b,leading:300,cross:0,width:350)==nil)
+        try intact()
+        state.arm(a)
+        precondition(state.confirm(oldA)==nil) // same URL, different generation
+        let beforeFilter=state.confirmation(for:a)!
+        state.reset() // search change, scroll/reorder or reload invalidates both leases
+        precondition(state.confirm(beforeFilter)==nil && state.confirmation(for:b)==nil)
+        state.reveal(b); precondition(state.confirm(beforeFilter)==nil)
+        state.arm(b)
+        precondition(state.confirm(oldA)==nil && state.confirm(beforeFilter)==nil)
+        try intact()
+        let newB=state.confirmation(for:b)!
+        let committed=state.confirm(newB)
+        precondition(committed==b && state.confirm(newB)==nil && state.inFlight==[b])
+        try await ArchiveFile.delete(committed!,expected:ba)
+        let remaining=try ArchiveFile.read(in:root)
+        let original=try Data(contentsOf:a)
+        precondition(remaining==[aa] && original==ab && !FileManager.default.fileExists(atPath:b.path))
+        print("PASS equal titles, distinct URL/format/revisions: first swipe, stale A and switched-index activations, same-URL re-arm, reset, one exact B commit; A byte-identical on disk")
     }
 }

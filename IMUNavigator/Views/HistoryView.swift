@@ -150,23 +150,16 @@ private struct ArchiveList: View, Equatable {
     @ViewBuilder
     private func interactiveRow(_ file:ArchiveFile) -> some View {
         let id = file.id
-        let armed = actions.phase == .confirming(id)
+        let confirmation = actions.confirmation(for:id)
         HStack(spacing:8) {
-            if !armed {
+            if confirmation == nil {
                 Button {
                     if actions.phase != .closed { actions.reset() }
                     else { path.append(id) }
                 } label: {
-                    HStack {
-                        archiveRow(file)
-                        Spacer(minLength:0)
-                        if !actions.active(id) {
-                            Image(systemName:"chevron.forward").font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary).accessibilityHidden(true)
-                        }
-                    }
-                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
-                    .contentShape(Rectangle())
+                    archiveRow(file)
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("history.archive."+id.lastPathComponent)
@@ -174,15 +167,16 @@ private struct ArchiveList: View, Equatable {
                 .accessibilityAction(named:Text("删除")) { actions.arm(id) }
                 .onKeyPress(.delete) { actions.arm(id); return .handled }
             }
-            if armed {
+            if let confirmation {
                 Button(role:.destructive) {
-                    if actions.confirm(id) != nil { deleteClaimed(file) }
+                    if actions.confirm(confirmation) == id { deleteClaimed(file) }
                 } label: {
                     Label("确认删除",systemImage:"trash").font(.body.weight(.semibold))
                         .frame(maxWidth:.infinity,minHeight:44)
                 }
                 .buttonStyle(.borderedProminent).tint(.red)
-                .accessibilityHint(Text(verbatim:(file.name ?? file.date.formatted(date:.numeric,time:.standard))+" · "+L("永久删除这条轨迹？")))
+                .accessibilityLabel(Text(verbatim:L("确认删除")+" · "+archiveDescription(file)))
+                .accessibilityHint(Text("永久删除这条轨迹？"))
                 .accessibilityFocused($confirmationFocus,equals:id)
                 .onAppear { confirmationFocus = id }
                 .accessibilityIdentifier("history.row.confirmDelete")
@@ -200,6 +194,16 @@ private struct ArchiveList: View, Equatable {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("删除")).accessibilityIdentifier("history.row.delete")
+            } else {
+                // A standard focusable button opens the same tray without requiring a
+                // swipe or a custom VoiceOver action. Its first activation never deletes.
+                Button { actions.reveal(id) } label: {
+                    Image(systemName:"ellipsis.circle")
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim:L("显示操作")+" · "+archiveDescription(file)))
+                .accessibilityIdentifier("history.row.actions."+id.lastPathComponent)
             }
         }
         .frame(maxWidth:.infinity,minHeight:52)
@@ -214,6 +218,10 @@ private struct ArchiveList: View, Equatable {
             actions.reset(); return .handled
         }
         .onDisappear { if actions.active(id) { actions.reset() } }
+    }
+
+    private func archiveDescription(_ file:ArchiveFile) -> String {
+        (file.name ?? file.date.formatted(date:.numeric,time:.standard))+" · "+file.format
     }
 
     private func trayLabel(_ title:LocalizedStringKey,symbol:String,color:Color) -> some View {
@@ -344,7 +352,7 @@ struct SessionDetailView: View {
     @State private var exportOnly = false
     @State private var showRenameAlert = false
     private enum Removal {
-        case archive(URL)
+        case archive(ArchiveFile)
         case waypoint(UUID, Int)
         case endpoint(UUID)
 
@@ -356,6 +364,7 @@ struct SessionDetailView: View {
             }
         }
     }
+    @State private var revision: ArchiveFile?
     @State private var removal: Removal?
     @State private var showCharts = false
     @State private var showReplay = false
@@ -459,13 +468,14 @@ struct SessionDetailView: View {
     /// Menu commands snapshot the indicated target; never infer it from a newer selection.
     private func remove(_ target: Removal) {
         switch target {
-        case .archive(let url):
-            guard url == currentURL,
+        case .archive(let selected):
+            let url = selected.id
+            guard selected == revision, url == currentURL,
                   engine.currentArchive?.lastPathComponent != url.lastPathComponent,
                   !engine.finishingArchives.contains(where:{ $0.lastPathComponent == url.lastPathComponent }) else { return }
             Task {
                 do {
-                    try await ArchiveFile.delete(url)
+                    try await ArchiveFile.delete(url,expected:selected)
                     dismiss()
                     onDeleted()
                 } catch { failure = error.localizedDescription }
@@ -543,7 +553,10 @@ struct SessionDetailView: View {
                 showRenameAlert = true
             } label: { Label("重命名",systemImage:"pencil") }.disabled(ArchiveFile.legacyPartial(currentURL))
             ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
-            Button(role:.destructive) { removal = .archive(currentURL) } label: { Label("删除",systemImage:"trash") }
+            Button(role:.destructive) {
+                if let revision { removal = .archive(revision) }
+            } label: { Label("删除",systemImage:"trash") }
+            .disabled(revision == nil)
         } label: {
             Image(systemName:"ellipsis.circle")
         }.disabled(isLoading).accessibilityLabel("管理轨迹").accessibilityIdentifier("history.manage")
@@ -690,9 +703,11 @@ struct SessionDetailView: View {
 
     private func loadSessionDataAsync() {
         isLoading = true
+        revision = nil
         exportOnly = false
         let url = currentURL
         DispatchQueue.global(qos: .userInitiated).async {
+            let opened = try? ArchiveFile.revision(at:url)
             let limit = 32 * 1024 * 1024
             var tooLarge = false
             var pages=[SessionWriter.SamplePage]()
@@ -758,6 +773,7 @@ struct SessionDetailView: View {
                 let availableSlots = id.map(Relocalization.waypointSlots) ?? []
                 DispatchQueue.main.async {
                     guard self.currentURL == url else { return }
+                    self.revision = opened
                     self.session = nil
                     self.archiveID = id
                     self.mapStored = saved
@@ -809,6 +825,7 @@ struct SessionDetailView: View {
             let availableSlots = Relocalization.waypointSlots(session.id)
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
+                self.revision = opened
                 self.goalSamples=selectable
                 self.mapSnapshot = observations
                 self.archiveID = preview.id
