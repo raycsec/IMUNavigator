@@ -328,7 +328,15 @@ private final class DepthSurface: UIView, MTKViewDelegate {
         let local = mode == .currentFrame
         // A local view uses calibrated depth in this one camera frame. No
         // world transform, prior GPU slices or recalled cloud may be rendered.
-        camera.pose = local ? matrix_identity_float4x4 : pose
+        if local {
+            let size = metal.bounds.size
+            guard size.width>0,size.height>0,let orientation=window?.windowScene?.effectiveGeometry.interfaceOrientation,
+                  orientation != .unknown,let framing=CameraFraming(frame.displayTransform(for:orientation,viewportSize:size)),
+                  let axes=framing.localAxes(view:.init(size.width,size.height)) else { clearCloud(); show("等待深度"); return nil }
+            camera.pose = matrix_identity_float4x4
+            camera.pose.columns.0 = SIMD4(Float(axes.x.x),Float(axes.x.y),0,0)
+            camera.pose.columns.1 = SIMD4(Float(axes.y.x),Float(axes.y.y),0,0)
+        } else { camera.pose = pose }
         if local || previousWasLocal || dt>0.35 {
             count = 0; cursor = 0
         }

@@ -98,6 +98,7 @@ struct TrajectoryCanvas: View {
     var onPointSelected: ((TrackingPoint) -> Void)? = nil
     var previous: [Vector] = []
     var heading: Double? = nil
+    var usesLiveHeading = false
     var northAngle = 0.0
     var destination: Vector? = nil
     @AppStorage("autoRotateCanvas") private var followHeading = true
@@ -119,7 +120,10 @@ struct TrajectoryCanvas: View {
         let base = min(2,Int(fraction))
         return colors[base].mix(with:colors[base+1],by:fraction-Double(base))
     }
-    private var bearing: Double { heading ?? points.last?.heading ?? 0 }
+    private var bearing: Double? {
+        let candidate = usesLiveHeading ? heading : (heading ?? points.last?.displayedHeading)
+        return candidate.flatMap { $0.isFinite ? $0 : nil }
+    }
     private var interacting: Bool { pan != .zero || magnification != 1 || rotation != .zero }
     private func reset() { manual = nil; selected = nil }
 
@@ -127,7 +131,7 @@ struct TrajectoryCanvas: View {
         GeometryReader { geo in
             let compact = geo.size.height<190
             let size = XY(max(1,geo.size.width),max(1,geo.size.height-(compact ? 38 : 83)))
-            let angle = manual?.angle ?? (followHeading ? -bearing * .pi/180 : northAngle)
+            let angle = manual?.angle ?? (followHeading ? bearing.map { -$0 * .pi/180 } ?? northAngle : northAngle)
             let key = PlotInput.Key(size:size,angle:angle,scale:manual?.scale,
                                     low:bounds.minZ,high:bounds.maxZ,count:points.count,firstTime:points.first?.timestamp,
                                     lastID:points.last?.id,lastTime:points.last?.timestamp,
@@ -209,11 +213,11 @@ struct TrajectoryCanvas: View {
                 HStack(spacing:7) {
                     Image(systemName:"location.north.fill").rotationEffect(.radians(t.angle-northAngle))
                         .foregroundStyle(Color.rayAccent)
-                    Text(L(manual != nil ? "自由视角" : followHeading ? "航向向上" : "北向上"))
+                    Text(L(manual != nil ? "自由视角" : followHeading && bearing != nil ? "航向向上" : "北向上"))
                 }.frame(minHeight:44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(Color.rayMuted).accessibilityLabel("切换航向跟随与北向上")
             Spacer()
-            Text("\(Int(NavigationReadout.normalized(bearing+northAngle*180 / .pi).rounded())%360)°").monospacedDigit().foregroundStyle(.secondary)
+            Text(verbatim:bearing.map { "\(Int(NavigationReadout.normalized($0+northAngle*180 / .pi).rounded())%360)°" } ?? "—").monospacedDigit().foregroundStyle(.secondary)
             Button { reset() } label: {
                 Image(systemName:"viewfinder").font(.body).frame(width:44,height:44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(Color.rayAccent).accessibilityLabel("显示完整轨迹")
@@ -248,7 +252,7 @@ struct TrajectoryCanvas: View {
         let palette = Self.palette
         let selected = self.selected
         let target = destination.map { XY($0.x,$0.y) }
-        let headingAngle = t.angle+bearing * .pi/180
+        let headingAngle = bearing.map { t.angle+$0 * .pi/180 }
         return Canvas(rendersAsynchronously:true) { ctx,canvas in
             func project(_ xy:XY) -> CGPoint {
                 let s = t.project(xy,size:size)
@@ -284,11 +288,11 @@ struct TrajectoryCanvas: View {
             if let start = geometry.start,let flag = ctx.resolveSymbol(id:0) {
                 ctx.draw(flag,at:project(start))
             }
-            if let end = geometry.end,let arrow = ctx.resolveSymbol(id:1) {
+            if let end = geometry.end,let arrow = ctx.resolveSymbol(id:headingAngle == nil ? 4 : 1) {
                 var pin = ctx
                 let p = project(end)
                 pin.translateBy(x:p.x,y:p.y)
-                pin.rotate(by:.radians(headingAngle))
+                if let headingAngle { pin.rotate(by:.radians(headingAngle)) }
                 pin.draw(arrow,at:.zero)
             }
             if let target,let pin = ctx.resolveSymbol(id:3) {
@@ -304,6 +308,8 @@ struct TrajectoryCanvas: View {
                 .foregroundStyle(.black,Color.rayAccent).font(.title).accessibilityLabel("当前航向").tag(1)
             Image(systemName:"circle").font(.title).foregroundStyle(.white).shadow(color:.black,radius:2)
                 .accessibilityLabel("选中的轨迹点").tag(2)
+            Image(systemName:"circle.fill").foregroundStyle(Color.rayAccent)
+                .font(.caption).accessibilityLabel("方向不可用").tag(4)
             Image(systemName:"scope").font(.title2.bold()).foregroundStyle(Color.rayWarm).shadow(color:.black,radius:2)
                 .accessibilityLabel("回溯目标").tag(3)
         }

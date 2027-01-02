@@ -69,6 +69,44 @@ nonisolated struct NavigationReadout: Codable, Hashable, Sendable {
     var speedEstimated: Bool? = nil
     var cameraFeed: CameraFeed? = nil
 
+    // Optional so the extension can still decode activities started before this build.
+    var speedValidUntil: Date? = nil
+    var speedExpired: Bool? = nil
+    var speedMeasuredAt: Date? = nil
+    var motionValidUntil: Date? = nil
+
+    var carriesSpeed: Bool {
+        speedAvailable == true && phase != .ended && phase != .storage && speedExpired != true &&
+        speed.isFinite && speed >= 0
+    }
+
+    /// ActivityKit has a single snapshot-wide staleDate. Set it to the earliest
+    /// still-relevant deadline. With fresh GNSS alone the scalar remains useful;
+    /// motion/pose are independently hidden in the widget. Never extend a sample.
+    func snapshotDeadline(at wall: Date) -> Date? {
+        guard phase != .ended && phase != .storage else { return nil }
+        let motion = motionValidUntil ?? wall
+        guard carriesSpeed, let end = speedValidUntil else { return motion }
+        if motion <= wall { return end }
+        return min(end,motion)
+    }
+
+    /// ActivityKit snapshots are not a continuously running speedometer. Render
+    /// numeric observations as the last reading, never as proof the user is still
+    /// moving (or stopped). The deadline stays tied to the original measurement.
+    func speedText(at date: Date, stale: Bool) -> String {
+        if phase == .ended || phase == .storage { return "—" }
+        if speedExpired == true || speedValidUntil.map({ date >= $0 }) == true { return L("等待更新") }
+        let legacyReady = phase != .starting && phase != .interrupted && phase != .searching && phase != .uncertain
+        guard speedAvailable ?? legacyReady else { return L("待测速") }
+        // A stale navigation snapshot doesn't mean we previously had a speed.
+        // Only report expiry for an observation, not for a never-observed speed.
+        if stale { return L("等待更新") }
+        guard speed >= 0,
+              let digits = Self.decimal(transit ? speed*3.6 : speed) else { return L("待测速") }
+        return (speedEstimated == true ? "≈" : "") + digits + (transit ? " km/h" : " m/s")
+    }
+
     enum CameraFeed: String, Codable, Hashable, Sendable {
         case idle, paused, interrupted, waiting, receiving
         static func state(recording: Bool, foreground: Bool, camera: Bool, interrupted: Bool,
@@ -140,13 +178,32 @@ nonisolated struct ActivityCadence {
     private var last: NavigationReadout?
     private var time = -Double.infinity
 
-    mutating func accept(_ next: NavigationReadout, at now: Double, force: Bool = false) -> Bool {
+    mutating func accept(_ next: NavigationReadout, at now: Double, wall: Date = Date(), force: Bool = false) -> Bool {
+        guard now.isFinite else { return false }
         let dt = now-time
         if let last, !force, dt<5 {
-            guard dt>=1 else { return false }
+            // Invalidation (including permission loss), storage failure and end
+            // bypass debounce: an old numeric value must not outlive withdrawal.
+            let withdrawal = last.carriesSpeed && !next.carriesSpeed
+            let terminal = next.phase != last.phase && (next.phase == .ended || next.phase == .storage)
+            // Equal scalar doesn't imply equal evidence. Renew only an actually
+            // newer observation with a later original deadline; repeated IMU ticks
+            // reusing one GNSS sample cannot keep that measurement alive. A 1 Hz
+            // ground fix renews each second. Fast local observations are coalesced.
+            var renew = false
+            if next.carriesSpeed, last.carriesSpeed,
+               let old = last.speedMeasuredAt, let new = next.speedMeasuredAt,
+               let oldEnd = last.speedValidUntil, let newEnd = next.speedValidUntil,
+               new.timeIntervalSince(old) > 0.005, newEnd.timeIntervalSince(oldEnd) > 0.005 {
+                let pace = min(0.90,max(0.45,oldEnd.timeIntervalSince(old)*0.45))
+                renew = (dt >= pace && new.timeIntervalSince(old) >= pace-0.04) || wall >= oldEnd
+            }
+            let firstObservation = !last.carriesSpeed && next.carriesSpeed
+            let priority = withdrawal || terminal || renew || firstObservation
+            guard priority || dt>=1 else { return false }
             let mode = next.phase != last.phase || next.background != last.background || next.cameraFeed != last.cameraFeed ||
                 next.heightUncertain != last.heightUncertain || next.speedAvailable != last.speedAvailable ||
-                next.speedEstimated != last.speedEstimated ||
+                next.speedEstimated != last.speedEstimated || next.speedExpired != last.speedExpired ||
                 (next.leg == nil) != (last.leg == nil)
             let current: Double = next.leg?.turn ?? next.heading ?? 0.0
             let previous: Double = last.leg?.turn ?? last.heading ?? 0.0
@@ -154,7 +211,7 @@ nonisolated struct ActivityCadence {
             let from: Double = last.leg?.distance ?? last.distance
             let to: Double = next.leg?.distance ?? next.distance
             let move = abs(to-from)
-            guard mode || turn>=15 || move>=(next.transit ? 12 : 2) || abs(next.speed-last.speed)>=1 else { return false }
+            guard priority || mode || turn>=15 || move>=(next.transit ? 12 : 2) || abs(next.speed-last.speed)>=1 else { return false }
         }
         time = now
         last = next

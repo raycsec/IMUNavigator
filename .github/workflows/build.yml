@@ -1,7 +1,7 @@
 name: Navigation verification
 on:
   push:
-    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426]
+    branches: [main, feature/raysec-navigation, feature/raysec-underground, feature/raysec-slate, feature/raysec-memory, work/consumer-phone-b130, work/consumer-phone-424, work/consumer-phone-425, fix/3d-hud-b426, fix/phone-navigation-b427]
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,6 +57,22 @@ jobs:
           /tmp/phone-display
           swiftc -O IMUNavigator/Engine/PhoneSpeedDisplay.swift Tests/PhoneSpeedDisplayCheck.swift -o /tmp/phone-speed
           /tmp/phone-speed
+          swiftc -O IMUNavigator/Views/TripMapLayers.swift Tests/TripMapLayersCheck.swift -o /tmp/dual-map
+          /tmp/dual-map
+          swiftc -O IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Views/TripMapLayers.swift IMUNavigator/Views/TripMapArchive.swift Tests/TripMapArchiveClockCheck.swift -o /tmp/dual-map-clock
+          /tmp/dual-map-clock
+          swiftc -Onone IMUNavigator/Engine/TripPositionUncertainty.swift Tests/TripUncertaintyCheck.swift -o /tmp/trip-uncertainty
+          /tmp/trip-uncertainty
+          swiftc -O IMUNavigator/Models/TripSpeedTransitions.swift Tests/TripSpeedTransitionsCheck.swift -o /tmp/trip-speed-transitions
+          /tmp/trip-speed-transitions
+          swiftc -O IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/ObservationPolicy.swift IMUNavigator/Engine/PhoneSpeedDisplay.swift IMUNavigator/Engine/PhoneSceneSpeed.swift Tests/PhoneSpeed427Check.swift -o /tmp/phone-speed-427
+          /tmp/phone-speed-427
+          swiftc -O IMUNavigator/Engine/CameraFraming.swift Tests/CameraFramingCheck.swift -o /tmp/phone-camera-geometry
+          /tmp/phone-camera-geometry
+          swiftc -O IMUNavigator/Engine/CameraFraming.swift IMUNavigator/Engine/CameraFocusRequest.swift Tests/CameraFocusRequestCheck.swift -o /tmp/phone-camera-focus
+          /tmp/phone-camera-focus
+          xcrun swiftc IMUNavigator/Engine/CameraFraming.swift IMUNavigator/Views/CameraPreviewPixels.swift Tests/CameraFramingAppleCheck.swift -o /tmp/phone-camera-apple
+          /tmp/phone-camera-apple
           swiftc -Onone -g IMUNavigator/Engine/Navigation.swift Tests/TunnelCheck.swift -o /tmp/tunnels
           /tmp/tunnels
           swiftc -Onone -g IMUNavigator/Engine/TravelClassifier.swift Tests/TravelCheck.swift -o /tmp/travel
@@ -95,9 +111,7 @@ jobs:
           /tmp/route
           swiftc -Onone -g IMUNavigator/Engine/JourneyBookmarks.swift IMUNavigator/Engine/DepthDisplayPolicy.swift IMUNavigator/Engine/PersonalRouteGoal.swift Tests/JourneyBookmarksCheck.swift -o /tmp/imu-journey
           /tmp/imu-journey
-          sed -n '/^nonisolated enum StorageFormat/p' IMUNavigator/Models/AppSettings.swift > /tmp/Format.swift
-          swiftc -Onone -g IMUNavigator/Engine/Navigation.swift IMUNavigator/Engine/WorldBinding.swift /tmp/Format.swift IMUNavigator/Models/TrackingData.swift IMUNavigator/Engine/StorageManager.swift IMUNavigator/Engine/PersonalRouteGoal.swift Tests/Archive.swift -o /tmp/archive
-          /tmp/archive
+          bash Tools/archive_recovery_check.sh
       - name: Model and diagnostics
         id: model
         if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
@@ -249,9 +263,9 @@ jobs:
           cp -R build/Release-iphoneos/IMUNavigator.app Payload/
           python3 -B Tools/audit_phone_inference_signing.py Payload/IMUNavigator.app --expect-default
           zip -qr IMUNavigator_Unsigned.ipa Payload
-          python3 Tools/verify_ipa.py IMUNavigator_Unsigned.ipa
+          python3 Tools/verify_ipa.py IMUNavigator_Unsigned.ipa --require-iphone-landscape
           python3 Tools/store_ipa.py IMUNavigator_Unsigned.ipa IMUNavigator_Feather_STORE.ipa
-          python3 Tools/verify_ipa.py IMUNavigator_Feather_STORE.ipa
+          python3 Tools/verify_ipa.py IMUNavigator_Feather_STORE.ipa --require-iphone-landscape
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/IMUNavigator.app/Info.plist)
           [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -265,7 +279,7 @@ jobs:
             IMUNavigator_Feather_STORE.ipa
             SHA256SUMS.txt
   release:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426') && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/work/consumer-phone-425' || github.ref == 'refs/heads/fix/3d-hud-b426' || github.ref == 'refs/heads/fix/phone-navigation-b427') && github.event_name == 'push'
     needs: ios
     runs-on: ubuntu-latest
     permissions:
@@ -283,6 +297,7 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_REF" == "refs/heads/work/consumer-phone-425" ]]; then TAG="v4.2.5-b425-beta.1"; fi
           if [[ "$GITHUB_REF" == "refs/heads/fix/3d-hud-b426" ]]; then TAG="v4.2.6-b426-beta.1"; fi
+          if [[ "$GITHUB_REF" == "refs/heads/fix/phone-navigation-b427" ]]; then TAG="v4.2.7-b427-beta.1"; fi
           sha256sum -c SHA256SUMS.txt
           cat > notes.md <<EOF
           IMUNavigator · iOS 26+ · arm64 · com.raysec.IMUNavigator
@@ -291,6 +306,8 @@ jobs:
           简体中文 / English。原生行程视频画中画、已有路线和场景点的显示、可缩放和平移的统一三维视图；历史播放器另保留。后台相机与 LiDAR 不因画中画获得额外采集权限。
           在历史记录中按原始记录点选目的地；已验证的途中定位点显示原始序号，过期/无匹配不提供虚构引导。新增原生权限与能力页。通用未签 IPA 不申请后台 Neural Engine entitlement。普通和 Feather STORE 两包内容相同。
           回放、Core ML、归档、iPhoneOS 编译与模拟器验收按本次工作流记录。此包未因此证明 A19 Pro 实际 ANE 占用、地下真值精度或当地底图对准。
+
+          427 在用户选择的位置记录范围内同屏显示系统与融合轨迹，区分有效与未知地速，改进停车漂移校正、结束/中断后的行程恢复和车载取景；实际通过的 Apple 门以本工作流为准，不能替代真实路测或镜头清晰度测量。
 
           Commit ${GITHUB_SHA}
           [GitHub Actions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})

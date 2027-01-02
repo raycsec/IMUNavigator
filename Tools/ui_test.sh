@@ -61,6 +61,9 @@ xcodebuild test -project Tools/SliderUITests/SliderUITests.xcodeproj \
   -only-testing:SliderUITests/SliderUITests/testTripOverviewFollowsTabs \
   -only-testing:SliderUITests/SliderUITests/testFiniteHistoryMovieAtSystemPlayerEntry \
   -only-testing:SliderUITests/SliderUITests/testPhonePassengerSpeedStates \
+  -only-testing:SliderUITests/SliderUITests/testGeographicOverlayAndFocus \
+  -only-testing:SliderUITests/SliderUITests/testCameraFocusControlWithoutHardware \
+  -only-testing:SliderUITests/SliderUITests/testHistoryReadsCommittedTripAfterProcessTermination \
   -only-testing:SliderUITests/SliderUITests/testMemoryAndStatistics \
   -only-testing:SliderUITests/SliderUITests/testOrbitGeometryWithoutFPS \
   -only-testing:SliderUITests/SliderUITests/testOrbitHeaderLargerText \

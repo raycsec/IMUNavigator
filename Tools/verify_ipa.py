@@ -32,6 +32,9 @@ with ZipFile(ipa) as bundle:
         assert base+'embedded.mobileprovision' not in bundle.namelist()
         assert base+'_CodeSignature/CodeResources' not in bundle.namelist()
         if not suffix:
+            if "--require-iphone-landscape" in sys.argv[2:]:
+                orientations=info.get("UISupportedInterfaceOrientations~iphone",info.get("UISupportedInterfaceOrientations",[]))
+                assert {"UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"} <= set(orientations), orientations
             assert set(info.get('UIBackgroundModes',[])) == {'location','audio'}, 'Unexpected background modes'
             assert info.get('NSSupportsLiveActivities') is True, 'Live Activities missing'
             assert info['CFBundleIcons']['CFBundlePrimaryIcon']['CFBundleIconName']=='AppIcon'

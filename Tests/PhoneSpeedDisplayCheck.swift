@@ -24,13 +24,17 @@ import Foundation
         display.observeLocation(speed:0.18,accuracy:0.2,time:13.1,now:15.2)
         precondition(display.reading(at:15.3) == .stale)
         display.forgetLocation()
-        for (kind,source) in [(0,PhoneSpeedDisplay.Source.visual),(1,.steps),(2,.model),(3,.stationary)] {
+        for (kind,source) in [(0,PhoneSpeedDisplay.Source.visual),(1,.steps),(2,.model)] {
             let t = Double(kind)+20
             display.observeLocal(speed:1.2,time:t,riding:false,anchoredCoast:false,stopped:kind==3,
                                  visual:kind==0,steps:kind==1,model:kind==2)
             precondition(display.reading(at:t).source == source)
             precondition(display.reading(at:t).speed == (kind==3 ? 0 : 1.2))
         }
+        // Filter ZUPT is an available drift constraint, not ground truth.
+        display.observeLocal(speed:0,time:23,riding:false,anchoredCoast:false,stopped:true,
+                             visual:false,steps:false,model:false,pedestrian:true)
+        precondition(display.reading(at:23).speed==nil)
         display.forgetLocal()
         precondition(display.reading(at:24) == .waiting)
         display.observeLocal(speed:.nan,time:25,riding:false,anchoredCoast:false,stopped:false,visual:true,steps:false,model:false)

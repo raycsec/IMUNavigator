@@ -49,7 +49,7 @@ private struct NavigationWorkspace: View, Equatable {
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.scenePhase) private var phase
     private var displayActive: Bool { visible && phase == .active && !showDetails && !calibrate && !showControls }
-    private var showMap: Bool { canMap && gps }
+    private var showMap: Bool { (canMap || recording) && gps }
     private var previewDepth: Bool {
         #if DEBUG && targetEnvironment(simulator)
         return ProcessInfo.processInfo.arguments.contains("--preview-depth")
@@ -192,7 +192,7 @@ private struct SignalStatus: View {
         if engine.isRecording {
             if engine.transit || engine.motionStateStr == "Transit" { return "乘车" }
             if engine.localization.returning && !engine.positionUnreliable { return "原路回溯" }
-            if engine.isZUPTActive { return "静止" }
+            if engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime).source == .stationary { return "静止" }
             if engine.travelMode == .automatic {
                 switch engine.detectedTravel {
                 case .running: return "跑步"
@@ -246,10 +246,14 @@ private struct Readings: View {
                 TimelineView(.periodic(from:.now,by:1)) { _ in
                     let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
                     value("速度",reading.speed,reading.speed == nil ? "" : "m/s",estimated:reading.source.estimated,
-                          source:reading.speed == nil ? nil : reading.source.rawValue,empty:reading.source.rawValue)
+                          source:reading.speed == nil ? (reading.source == .stale ? "读数已过期" : "无可靠地速") : reading.source.rawValue,
+                          empty:reading.source.rawValue)
                 }.accessibilityIdentifier("navigation.currentSpeed")
             } else {
-                value("速度",engine.currentSpeed,"m/s")
+                let point = engine.finalSpeedPoint
+                let speed = point?.recordedSpeed
+                value("末次记录速度",speed,speed == nil ? "" : "m/s",source:point?.groundSpeedSource)
+                    .accessibilityIdentifier("navigation.finalSpeed")
             }
             value("相对高度",engine.currentPoint?.z ?? engine.previewHeight,"m",estimated:engine.heightUncertain)
         }.padding(.horizontal,17).padding(.vertical,15)
@@ -355,6 +359,12 @@ private struct NavigationStage: View {
     @AppStorage("tripOverviewVisible") private var tripOverview = false
     private var movingVehicle: Bool { engine.transit || engine.motionStateStr == "Transit" }
     private var depth: Bool { previewDepth || (camera && engine.hasSceneDepth && showDepth) }
+    private var showCameraBackdrop:Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if previewDepth && ProcessInfo.processInfo.arguments.contains("--preview-camera-controls") { return true }
+        #endif
+        return !previewDepth
+    }
     private var cameraMode: Bool { display == .camera && (camera || previewDepth) }
     #if DEBUG && targetEnvironment(simulator)
     private static let sampleCloud: CloudSnapshot = {
@@ -393,20 +403,19 @@ private struct NavigationStage: View {
             ZStack(alignment:.bottomTrailing) {
                 Group {
                     if display == .map {
-                        WorldMapView(reference:engine.geoReference,points:engine.trace,measurements:WorldMapView.systemTrace(engine.renderPoints),
-                                     target:goal,live:engine.isRecording)
+                        TripWorldMap(engine:engine,target:goal,live:engine.isRecording)
                             .equatable()
-                    } else if cameraMode && !previewDepth {
+                    } else if cameraMode && showCameraBackdrop {
                         CameraFeed(session:engine.arSession,engine:engine,revision:revision)
                     } else {
                         if display == .plane {
                             TrajectoryCanvas(points:engine.renderPoints,bounds:engine.renderBounds,
-                                             previous:engine.priorTrace,heading:engine.currentPoint?.heading,
+                                             previous:engine.priorTrace,heading:engine.currentPoint?.displayedHeading,usesLiveHeading:true,
                                              northAngle:engine.geoReference?.sessionYaw ?? 0,destination:goal)
                         } else {
                             VStack(spacing:0) {
                                 if let p = engine.currentPoint, !cameraMode {
-                                    OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0,localHeading:engine.historyGuidanceRequested ? engine.selectedGoalHeading : p.heading)
+                                    OrbitLegend(point:p,north:engine.geoReference?.sessionYaw ?? 0,localHeading:engine.historyGuidanceRequested ? engine.selectedGoalHeading : p.displayedHeading)
                                         .fixedSize(horizontal:false,vertical:true)
                                 }
                                 OrbitPanel(path:engine.trace,hud:statistics,destination:goal,memory:memory)

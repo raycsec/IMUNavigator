@@ -3,15 +3,16 @@ import SwiftUI
 struct ActivityPresentation {
     let state: NavigationReadout
     let stale: Bool
+    private var poseExpired: Bool { state.motionValidUntil.map { Date() >= $0 } ?? false }
 
-    var unavailable: Bool { stale || state.phase == .interrupted || state.phase == .starting || state.phase == .uncertain || state.phase == .searching }
+    var unavailable: Bool { stale || poseExpired || state.phase == .interrupted || state.phase == .starting || state.phase == .uncertain || state.phase == .searching }
     var leg: NavigationReadout.Leg? { unavailable ? nil : state.leg }
     var tint: Color {
         if !stale && state.phase == .storage { return .red }
         return stale || state.phase.warning ? Color.rayWarm : Color.rayAccent
     }
     var status: String {
-        if stale { return L("数据已过期") }
+        if stale || (poseExpired && state.phase != .starting && state.phase != .ended && state.phase != .storage) { return L("数据已过期") }
         if state.phase.warning { return L(state.phase.label) }
         if leg != nil { return L("原路回溯") }
         return L(state.phase.label)
@@ -29,12 +30,7 @@ struct ActivityPresentation {
         return state.cardinal + " " + state.degrees
     }
     var range: String { NavigationReadout.range(state.distance) }
-    var speed: String {
-        guard !stale, state.speedAvailable ?? !unavailable else { return L("待测速") }
-        let value = state.transit ? state.speed*3.6 : state.speed
-        guard value >= 0, let digits = NavigationReadout.decimal(value) else { return L("待测速") }
-        return (state.speedEstimated == true ? "≈" : "") + digits + (state.transit ? " km/h" : " m/s")
-    }
+    var speed: String { state.speedText(at:Date(),stale:stale) }
     var height: String {
         guard !unavailable,let digits = NavigationReadout.decimal(leg?.climb ?? state.height,signed:true) else { return "—" }
         return (state.heightUncertain == true ? "≈" : "") + digits + " m"
@@ -123,7 +119,15 @@ struct ActivityMetrics: View {
     var body: some View {
         HStack(spacing:8) {
             ActivityDatum(title:"累计距离",value:data.range)
-            ActivityDatum(title:"速度",value:data.speed)
+            VStack(alignment:.leading,spacing:2) {
+                ActivityDatum(title:"上次测速",value:data.speed)
+                // Absolute source time (including seconds), not payload delivery
+                // time. Even a frozen/suspended widget is explicitly historical.
+                if let stamp = data.state.speedMeasuredAt, data.state.carriesSpeed {
+                    Text(stamp,format:.dateTime.hour().minute().second())
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).accessibilityElement(children:.combine)
             ActivityDatum(title:data.leg == nil ? "相对高度" : "目标高差",value:data.height)
         }
     }

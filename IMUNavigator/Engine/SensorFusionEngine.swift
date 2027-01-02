@@ -105,17 +105,15 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     var windowAR: [(TimeInterval, simd_double3)] = []; var windowBlind: [(TimeInterval, simd_double3)] = []
     
     var currentPoint: TrackingPoint?
-    var totalDistance: Double = 0.0; var currentSpeed: Double = 0.0
+    var totalDistance: Double = 0.0
     private var phoneSpeed = PhoneSpeedDisplay()
     func displayedSpeed(at uptime: Double) -> PhoneSpeedDisplay.Reading {
-        phoneSpeed.reading(at:uptime)
+        guard isRecording else { return .waiting }
+        return phoneSpeed.reading(at:uptime)
     }
-    var cumulativeError: Double = 0.0; var currentResidual: Double = 0.0
-    var currentAccResidual: Double = 0.0
-    
-    var currentResX: Double = 0.0
-    var currentResY: Double = 0.0
-    
+    /// Final archived sample, not a claim that ending recording stopped the phone.
+    var finalSpeedPoint: TrackingPoint? { isRecording ? nil : lastPoint ?? currentPoint }
+
     @Published var statusText: String = "Ready"
     
     var activeEngine: String = "Initializing"
@@ -143,6 +141,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     func setTravelMode(_ value: TravelMode) {
         guard value != travelMode else { return }
         if isRecording { drainMotion() }
+        footEvidenceUntil = -.infinity
+        sceneSpeed = PhoneSceneSpeed()
+        footStopWitness = FootSceneStopWitness()
+        phoneSpeed.forgetLocal()
         travelMode = value
         guard isRecording else { return }
         Diagnostics.shared.event("mode.travel",["selection":value.rawValue])
@@ -172,6 +174,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
 
     @Published var cameraActive = false
     @Published var archiveError: String?
+    #if DEBUG && targetEnvironment(simulator)
+    @Published var interruptedTripProbe: String?
+    #endif
     var depthLabel = L("视觉惯导")
     var interruptedSamples = false
     var travelStatus: String {
@@ -301,7 +306,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private func publish(_ output: PresentationPolicy.Output) {
         tripMediaDidChange?()
         guard dashboardVisible && awake && !backgroundMode && !output.isEmpty else { return }
-        presentation.update(output,path:!renderPoints.isEmpty || !prefixPath.isEmpty,map:geoReference != nil,
+        presentation.update(output,path:!renderPoints.isEmpty || !prefixPath.isEmpty,map:geoReference != nil || tripMapHasFix,
                             riding:isRecording && nav.isRiding)
     }
 
@@ -463,7 +468,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         // save still updates the global checkpoint and explains the limit.
         let slot = JourneyBookmarks.slots.first(where:{ !occupied.contains($0) })
         if waypointOnly && slot == nil { return }
-        if finish { closingAt = Date() }
+        if finish {
+            closingAt = Date()
+            writer?.flush(nav.distance) // Map capture can take seconds; the route must not wait.
+        }
         localization.save(arSession,epoch:epoch,position:nav.position,distance:nav.distance,path:path,
                           reference:AppSettings.shared.recordGNSS ? geoReference : nil,frameYaw:bridge.cameraYaw,
                           saveEndpoint:finish,automatic:automatic,waypointOnly:waypointOnly,archiveSlot:slot,routeSampleID:lastPoint?.id,failure:{ [weak self] in
@@ -549,9 +557,20 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var stillness = Stillness()
     private var pressure = PressureAid()
     private var satellite: SatelliteFix?
+    private var mapArchive = TripMapArchive()
+    private var lastMapDeliveredAt = -Double.infinity
+    private var latestMapFix:CLLocation?
+    private var tripMapHasFix = false
+    private var mapAuthorized = false
+    var liveMapPermitted: Bool { mapAuthorized && AppSettings.shared.recordGNSS }
+    func tripMapSnapshot() -> TripMapSnapshot {
+        guard AppSettings.shared.recordGNSS, !isRecording || mapAuthorized else { return .init() }
+        return mapArchive.snapshot()
+    }
     private var currentGNSS: CLLocation?
     private var barometerID = UUID()
-    private var acceptLocationFrom = Date.distantPast
+    private var acceptLocationUptime = -Double.infinity
+    private var groundClock = GroundClock()
     private var currentBaroAlt: Double?
     private var mode: CMMotionActivity?
     private var writer: SessionWriter?
@@ -578,6 +597,17 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var stepLedger = StepLedger()
     private var ground: GroundObservation?
     private var lastGround: GroundObservation?
+    private var footEvidenceUntil = -Double.infinity
+    private var sceneSpeed = PhoneSceneSpeed()
+    private var footStopWitness = FootSceneStopWitness()
+    private func pedestrianFrame(at t: Double) -> Bool {
+        guard !transit, !nav.isRiding else { return false }
+        // A relative pose on a train is not an Earth-frame velocity, even if
+        // tracking and every LiDAR pixel look perfect. Require a foot context.
+        if mode?.confidence != .low, mode?.automotive == true || mode?.cycling == true { return false }
+        if let g=ground, let stamp=g.measuredUptime, (0.0..<2.0).contains(t-stamp), g.speed>5 { return false }
+        return travelMode == .pedestrian || t<footEvidenceUntil
+    }
     private var cameraStart = Double.infinity
     private var resumePausedSession = false
     private var draining = false
@@ -587,10 +617,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private var walkingAlignment = WalkingAlignment()
     private var confidence = "N/A"
     private var arPosition = Vector.zero
-    private var errorEstimate = 0.0
-    private var lastError = 0.0
-    private var errorTime = 0.0
-    private var secondError = 0.0
+    private var uncertainty = TripPositionUncertainty()
 
     override init() {
         super.init()
@@ -600,6 +627,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         arSession.delegate = self
         arSession.delegateQueue = .main
+        mapAuthorized = location.authorizationStatus == .authorizedAlways || location.authorizationStatus == .authorizedWhenInUse
         location.delegate = self
         location.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         location.pausesLocationUpdatesAutomatically = false
@@ -614,7 +642,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if ProcessInfo.processInfo.arguments.contains("--verify-handoff") { startLifecycleProbe() }
         if let mode = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--preview-phone-speed-") }) {
             isRecording = true
-            acceptLocationFrom = .distantPast
+            acceptLocationUptime = -.infinity
             // Drive actual Core Location delegate, selection policy and dashboard.
             // Deliberately poor position accuracy with good scalar speed.
             Task { @MainActor [weak self] in
@@ -686,6 +714,12 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                     renderPoints.append(point)
                 }
             }
+            if let fixture=ProcessInfo.processInfo.arguments.first(where:{ $0.hasPrefix("--map-fixture-") }) {
+                renderPoints = TripMapUITestFixture.points(fixture)
+                for point in renderPoints { mapArchive.observeSaved(point) }
+                tripMapHasFix = mapArchive.snapshot().system.tip != nil
+                presentation.update([.stage,.readings],path:true,map:true)
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-resume-cloud") {
                 // One bounded input only. Nothing injects another sample on resume.
                 let now = ProcessInfo.processInfo.systemUptime
@@ -695,7 +729,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 isRecording = true
             }
             currentPoint = renderPoints.last
-            currentSpeed = 1.4
             chartPoints = Array(renderPoints.suffix(150))
             renderBounds.minZ = 0
             renderBounds.maxZ = 4.8
@@ -779,6 +812,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         config = SamplingPolicy()
         scene.clearAll()
         scene.configure(.saved())
+        debugState = SystemDebugState()
+        autoAlignValueDisplay = 0
+        navState = "Initializing"
+        slamConfidence = "N/A"
+        sensorStatus = "Gyro/Mag Init"
         setModelContext(.foreground)
         modelFusion.reset(calibration:true)
         resetModelCounters()
@@ -786,6 +824,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastGround = nil
         ground = nil
         phoneSpeed = PhoneSpeedDisplay()
+        groundClock = GroundClock()
+        footEvidenceUntil = -.infinity
+        sceneSpeed = PhoneSceneSpeed()
+        footStopWitness = FootSceneStopWitness()
         depthTime = -.infinity
         depthCoverage = nil
         shakeUntil = -.infinity
@@ -812,7 +854,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastContext = ""
         backgroundMode = false
         burstUntil = started+4
-        sessionClock = SessionClock(uptime:started,wall:Date())
+        let firstWall=Date()
+        sessionClock = SessionClock(uptime:started,wall:firstWall)
+        _ = groundClock.refresh(wall:firstWall.timeIntervalSince1970,uptime:started)
         savedDistance = 0
         lastSave = -.infinity
         lastUI = 0
@@ -826,7 +870,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         currentPoint = nil
         lastPoint = nil
         pointCounter = 1
-        currentSpeed = 0
         totalDistance = 0
         isZUPTActive = false
         currentGNSS = nil
@@ -842,10 +885,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         blind = .zero
         blindV = .zero
         walkingAlignment = WalkingAlignment()
-        errorEstimate = 0
-        lastError = 0
-        secondError = 0
-        errorTime = started
+        uncertainty = TripPositionUncertainty()
+        interruptedSamples = false
+        depthLabel = L("视觉惯导")
+        mapArchive = TripMapArchive(); lastMapDeliveredAt = -.infinity; latestMapFix = nil; tripMapHasFix = false
         binding = WorldBinding()
         geoReference = nil
         timeline = LocalTimeline()
@@ -882,9 +925,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
         }
         isRecording = true
+        writer?.flush(0) // A started trip with no delivered sample is still an honest empty trip.
         configureMotion()
         publish([.stage,.signal,.readings])
-        acceptLocationFrom = Date()
+        acceptLocationUptime = ProcessInfo.processInfo.systemUptime
         configureLocation()
         continuity.begin(token,allowed:s.enableBackgroundRecording)
         configureBeaconObservation()
@@ -911,6 +955,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let token = stepGeneration
         pedometer.stopUpdates()
         stepLedger.begin(at:start)
+        footEvidenceUntil = -.infinity
         footfalls = StepEvidence()
         footfalls.observe(total:0,at:start.timeIntervalSince1970)
         if CMPedometer.isStepCountingAvailable() || CMPedometer.isDistanceAvailable() {
@@ -955,6 +1000,14 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastReport = t
         func f(_ x: Double) -> String { String(format:"%.4f",x) }
         var fields = ["state":context,"sensor_s":f(t),"background":String(backgroundMode),"max_dt":f(maxDelta),"imu_hz":f(debugState.imuFPS),"speed":f(nav.reportedSpeed),"heading":f(headingFilter.degrees ?? 0),"sigma_v":f(sqrt(nav.variance)),"distance":f(nav.distance),"residual":f(length(nav.residual)),"thermal":String(ProcessInfo.processInfo.thermalState.rawValue)]
+        // 'speed' is the legacy filter diagnostic; never treat it as an observation.
+        let displayed = displayedSpeed(at:t)
+        fields["filter_speed_mps"] = f(nav.reportedSpeed)
+        fields["display_speed"] = displayed.speed.map(f) ?? "-"
+        fields["display_speed_source"] = displayed.source.rawValue
+        fields["position_uncertainty_m"] = f(uncertainty.cumulative)
+        fields["recent_uncertainty_m"] = uncertainty.lastSecond.map(f) ?? "-"
+        fields["zupt_applied"] = String(nav.stopped)
         maxDelta = 0
         if detail {
             fields["gyro_rad_s"] = f(rotationSpeed)
@@ -973,9 +1026,6 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             fields["travel_detected"] = String(describing:detectedTravel)
             fields["coast_seconds"] = f(nav.outageSeconds)
             fields["vehicle_sigma_m"] = f(nav.vehicleUncertainty)
-            let displayed = displayedSpeed(at:t)
-            fields["display_speed"] = displayed.speed.map(f) ?? "-"
-            fields["display_speed_source"] = displayed.source.rawValue
             fields["coast_exhausted"] = String(nav.coastExhausted)
             fields["gnss_recheck"] = String(nav.reacquiring)
             fields["gnss_sigma"] = currentGNSS.map { f($0.horizontalAccuracy) } ?? "-"
@@ -1029,7 +1079,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let stoppedEpoch = epoch
         let finalDistance = nav.distance
         let archive = writer
-        if let archive { finishingArchives.insert(archive.url) }
+        if let archive {
+            finishingArchives.insert(archive.url)
+            // Do not hold the final delivered points only in RAM during the pedometer timeout.
+            archive.flush(finalDistance)
+        }
         writer = nil
         totalDistance = finalDistance
         let task = UIApplication.shared.beginBackgroundTask(expirationHandler:nil)
@@ -1059,7 +1113,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         bleScanner = nil
         stopLiveActivity()
         statusText = "Stopped"
-        currentSpeed = 0
+        phoneSpeed = PhoneSpeedDisplay()
         activeEngine = "Stopped"
         navState = "Stopped"
         isZUPTActive = false
@@ -1116,20 +1170,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             configurePressure(next.recordBarometer)
         }
         if old.recordGNSS != next.recordGNSS {
-            phoneSpeed.forgetLocation()
-            classifier.forgetLocation()
-            acceptLocationFrom = Date()
-            currentGNSS = nil
-            ground = nil
-            lastGround = nil
-            satellite = nil
-            boundFixTime = -.infinity
-            timeline = LocalTimeline()
-            nav.positionAid = PositionAid()
+            invalidateGround(at:ProcessInfo.processInfo.systemUptime)
             binding.restore(geoReference)
             writer?.geoReference = next.recordGNSS ? geoReference : nil
             configureLocation()
-            modelFusion.reset(calibration:false)
         }
         if old.axisCalibration != next.axisCalibration || old.enableDynamicCalibration != next.enableDynamicCalibration {
             nav.resetCalibration()
@@ -1178,7 +1222,36 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         setModelContext(next)
     }
 
+    // A real wall/uptime discontinuity starts a new range of valid map
+    // timestamps; neither a normal location gap nor an old batched fix does.
+    @discardableResult
+    private func refreshMeasurementClock(uptime:Double,wall:Date,refreshSession:Bool = false)->Bool {
+        let changed=groundClock.refresh(wall:wall.timeIntervalSince1970,uptime:uptime)
+        if changed {
+            invalidateGround(at:uptime)
+            mapArchive.beginClockEpoch()
+        }
+        if changed || refreshSession { sessionClock.refresh(uptime:uptime,wall:wall) }
+        return changed
+    }
+
+    private func invalidateGround(at uptime:Double) {
+        acceptLocationUptime=uptime
+        mapArchive.split(); lastMapDeliveredAt = -.infinity; latestMapFix=nil
+        phoneSpeed.forgetLocation(); nav.discardGroundAnchor(); classifier.forgetLocation()
+        ground=nil; lastGround=nil; currentGNSS=nil; satellite=nil
+        boundFixTime = -.infinity; timeline=LocalTimeline(); nav.positionAid=PositionAid()
+        modelFusion.reset(calibration:true)
+        publish(.readings); updateLiveActivity(force:true)
+    }
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let permitted = manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse
+        if mapAuthorized != permitted {
+            mapAuthorized=permitted
+            invalidateGround(at:ProcessInfo.processInfo.systemUptime)
+            publish(.stage) // invalidateGround already withdraws the old speed immediately.
+        }
         refreshBackgroundModelContext()
     }
 
@@ -1214,6 +1287,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         return false
     }
     private func releaseVisual() {
+        sceneSpeed = PhoneSceneSpeed()
+        footStopWitness = FootSceneStopWitness()
         if confirmedReturnArchive != nil { resetHistoryPass() }
         nav.disconnect()
         walkingAlignment.interrupt()
@@ -1227,6 +1302,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         configureMotion()
         setModelContext(.inactive)
         guard isRecording else { return }
+        drainMotion()
+        writer?.flush(nav.distance)
         resumePausedSession = cameraActive && !localization.searching
         scene.sealForReview()
         suspendCamera()
@@ -1285,7 +1362,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         configureMotion()
         setModelContext(.foreground)
         guard isRecording, UIApplication.shared.applicationState == .active else { return }
-        sessionClock.refresh(uptime:ProcessInfo.processInfo.systemUptime,wall:Date())
+        refreshMeasurementClock(uptime:ProcessInfo.processInfo.systemUptime,wall:Date(),refreshSession:true)
         drainMotion()
         let wasBackground = backgroundMode
         backgroundMode = false
@@ -1613,31 +1690,59 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                 }
             }
         }
-        modelFusion.visual(time:frame.timestamp,point:accepted && confidence=="Normal" ? arPosition : nil)
+        let footFrame = pedestrianFrame(at:frame.timestamp)
+        let crediblePose = accepted && confidence=="Normal" && bridge.ready && rotationSpeed<1.6 &&
+            !localization.searching && !waitingForEndpoint && abs(bridge.yawResidual ?? 0)<0.22
+        if !footFrame || !crediblePose { sceneSpeed = PhoneSceneSpeed(); footStopWitness = FootSceneStopWitness() }
+        else if sceneSpeed.wantsFrame(frame.timestamp) {
+            let pose = PhoneSceneSpeed.Pose(time:frame.timestamp,point:arPosition,
+                forward:bridge.cameraToSession(-enu(c.2)),range:hot ? nil : SceneDepth.centralRange(frame))
+            sceneSpeed.observe(pose,pedestrian:true,tracking:true)
+        }
+        modelFusion.visual(time:frame.timestamp,point:footFrame && crediblePose ? arPosition : nil)
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard isRecording, AppSettings.shared.recordGNSS, let fix = locations.last,
-              fix.timestamp >= acceptLocationFrom else { return }
-        let age = -fix.timestamp.timeIntervalSinceNow
-        guard (0..<2).contains(age) else { return }
-        let stamp = fix.timestamp.timeIntervalSince1970
-        // Core Location reports separate position and speed uncertainty. A usable
-        // speed remains useful in a car when the map position is temporarily poor.
-        if let sample = GroundObservation.accept(time:stamp,speed:fix.speed,sigma:fix.speedAccuracy,
-                course:fix.course,accuracy:fix.courseAccuracy,previous:lastGround) {
-            let now = ProcessInfo.processInfo.systemUptime
-            let before = phoneSpeed.reading(at:now)
-            phoneSpeed.observeLocation(speed:sample.speed,accuracy:fix.speedAccuracy,time:now-age,now:now)
-            lastGround = sample
-            ground = sample
-            if before != phoneSpeed.reading(at:now) { publish(.readings) }
+        guard isRecording, AppSettings.shared.recordGNSS,
+              (manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse) else { return }
+        let wall = Date(), now = ProcessInfo.processInfo.systemUptime
+        if refreshMeasurementClock(uptime:now,wall:wall) {
+            publish(.stage)
         }
-        guard (0.0..<50.0).contains(fix.horizontalAccuracy),
-              fix.timestamp > (currentGNSS?.timestamp ?? .distantPast) else { return }
-        satellite = SatelliteFix(time:stamp,latitude:fix.coordinate.latitude,
-                                 longitude:fix.coordinate.longitude,accuracy:fix.horizontalAccuracy)
-        currentGNSS = fix
+        let before = phoneSpeed.reading(at:now)
+        var newGround = false
+        // A delivered batch may end in an unusable fix. Consume each distinct
+        // original sample chronologically; latency is not a new measurement.
+        for fix in locations.sorted(by:{ $0.timestamp<$1.timestamp }) {
+            let stamp=fix.timestamp.timeIntervalSince1970
+            guard let measured=GroundClock.measured(stamp:stamp,wall:wall.timeIntervalSince1970,uptime:now,
+                                                    notBefore:acceptLocationUptime) else { continue }
+            // Preserve each distinct original system fix before any trajectory decimation.
+            if mapAuthorized, stamp>lastMapDeliveredAt {
+                lastMapDeliveredAt=stamp
+                mapArchive.observeFix(lat:fix.coordinate.latitude,lon:fix.coordinate.longitude,time:stamp,
+                                      accuracy:fix.horizontalAccuracy)
+                if fix.horizontalAccuracy>0,fix.horizontalAccuracy<=10,CLLocationCoordinate2DIsValid(fix.coordinate) {
+                    latestMapFix=fix
+                    if !tripMapHasFix { tripMapHasFix=true; publish(.stage) }
+                } else { latestMapFix=nil }
+            }
+            if let sample=GroundObservation.accept(time:stamp,speed:fix.speed,sigma:fix.speedAccuracy,
+                course:fix.course,accuracy:fix.courseAccuracy,previous:lastGround,measuredUptime:measured) {
+                phoneSpeed.observeLocation(speed:sample.speed,accuracy:sample.speedSigma,time:measured,now:now)
+                lastGround=sample; ground=sample; newGround=true
+            }
+            if (0.0..<50.0).contains(fix.horizontalAccuracy), fix.timestamp>(currentGNSS?.timestamp ?? .distantPast) {
+                satellite = SatelliteFix(time:stamp,latitude:fix.coordinate.latitude,
+                                         longitude:fix.coordinate.longitude,accuracy:fix.horizontalAccuracy)
+                currentGNSS=fix
+            }
+        }
+        if newGround {
+            if before != phoneSpeed.reading(at:now) { publish(.readings) }
+            // New, same-speed fixes also renew the real measurement deadline.
+            updateLiveActivity(force:false)
+        }
     }
 
     func cancelCalibration() { isCalibrating = false; completion = nil; configureMotion() }
@@ -1737,6 +1842,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         lastFrameDate = wall
         if dt > 0.2 {
             phoneSpeed.forgetLocal()
+            sceneSpeed = PhoneSceneSpeed()
+            footStopWitness = FootSceneStopWitness()
+            footEvidenceUntil = -.infinity
             if dt.isFinite { gap = dt; lastGap = time; lastSave = -.infinity }
             closeStepInterval()
             blindV = .zero
@@ -1753,9 +1861,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         }
         let sessionYaw = geoReference?.sessionYaw ?? 0
         let fix = ground.flatMap { measurement -> GroundObservation? in
-            guard measurement.current(at:wall.timeIntervalSince1970) else { return nil }
+            guard let stamp=measurement.measuredUptime, (0.0..<2.0).contains(time-stamp) else { return nil }
             let velocity = measurement.velocity.map { FrameContinuity.rotate($0,by:sessionYaw) }
-            return GroundObservation(time:measurement.time,speed:measurement.speed,velocity:velocity,sigma:measurement.sigma)
+            return GroundObservation(time:measurement.time,speed:measurement.speed,velocity:velocity,sigma:measurement.sigma,
+                                     scalarSigma:measurement.speedSigma,measuredUptime:measurement.measuredUptime)
         }
         let activity = mode.flatMap { $0.confidence != .low && $0.startDate<=wall ? $0 : nil }
         let pedestrian = activity?.walking == true || activity?.running == true
@@ -1763,9 +1872,11 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let evidence = footfalls.walking(at:wall.timeIntervalSince1970)
         let automatic = classifier.update(time:time,automotive:activity?.automotive == true,
             pedestrian:pedestrian,stationary:activity?.stationary == true,cycling:cycling,
-            speed:fix?.speed,stamp:fix?.time,sigma:currentGNSS?.speedAccuracy ?? fix?.sigma ?? 2,steps:evidence)
+            speed:fix?.speed,stamp:fix?.time,sigma:fix?.speedSigma ?? 2,steps:evidence)
         let riding = travelMode == .automatic ? automatic : transit
         let foot = !riding && (pedestrian || (evidence && !cycling))
+        if riding || cycling || activity?.automotive == true { footEvidenceUntil = -.infinity }
+        else if foot { footEvidenceUntil = time+5 }
         let walking = !riding && !cycling && (foot || remaining>0)
         let previousRide = nav.isRiding
         let groundFix = !riding && !cycling && (fix?.speed ?? 0)>(activity?.running == true ? 10 : 5) ? nil : fix
@@ -1773,15 +1884,18 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if ui {
             let detected: TravelState = automatic ? .riding : cycling ? .cycling :
                 activity?.running == true ? .running : pedestrian || evidence ? .walking :
-                activity?.stationary == true || nav.stopped ? .stationary : .pending
+                phoneSpeed.reading(at:time).source == .stationary ? .stationary : .pending
             if detected != detectedTravel { detectedTravel = detected }
         }
         let visual = nav.visualReady && abs(time-nav.visualTime)<0.12 && confidence=="Normal" && !riding
+        let footScene = pedestrianFrame(at:time) ? sceneSpeed.current(at:time) : nil
+        let sceneReference = footScene.flatMap { $0.agrees(groundSpeed:fix?.speed,sigma:fix?.speedSigma) ? $0 : nil }
         let alignedYaw = bridge.angle
         let teacher = (nav.isRiding && (nav.outageSeconds>3.5 || nav.reacquiring)) ? nil : groundFix
         let trusted = modelFusion.tick(time:time,rotation:rotation,force:data.bodyForce,gyro:gyroDevice,
             specific:data.specificForce,globalRate:data.globalGyro,walking:walking,riding:riding,fix:teacher,
-            visual:visual,hot:hot,yaw:alignedYaw,diagnostics:diagnosticsVisible)
+            visual:visual && sceneReference != nil,hot:hot,yaw:alignedYaw,diagnostics:diagnosticsVisible,
+            measuredScene:sceneReference?.velocity)
         let right = MotionAxes.enu(Vector(1,0,0),attitude:rotation)
         let fallback: Double
         if hypot(right.x,right.y)>0.2 {
@@ -1843,7 +1957,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
                                learnedConfidence:modelFusion.confidence,
                                groundSpeed:groundFix?.speed,footActivity:foot,manualVehicle:transit,forceGap:shift>0.2,sessionYaw:sessionYaw,
                                vehicleGyro:gyroDevice,vehicleMounted:settings.vehicleMounted,
-                               pressureMotion:settings.recordBarometer && pressure.sustained,resolvedVehicle:riding)
+                               pressureMotion:settings.recordBarometer && pressure.sustained,resolvedVehicle:riding,
+                               groundUptime:groundFix?.measuredUptime,independentStop:groundFix != nil,
+                               footSceneStill:sceneReference.map { $0.horizontal<0.05 && abs($0.velocity.z)<0.08 } ?? false,
+                               groundedSceneVelocity:sceneReference?.velocity)
         guard elapsed > 0 else { return }
         if nav.usedLearned {
             modelFusion.recordAdoption()
@@ -1869,13 +1986,22 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         else { blindV = (blindV+base*elapsed)*exp(-elapsed) }
         blind += blindV*elapsed
         let source: TrackingSource = nav.usedVisual ? .arkitVIO : step != nil ? .pedometerPDR : nav.usedLearned ? .neuralNR : .imuFallback
-        let speedMag = nav.reportedSpeed
-        if !nav.stopped { errorEstimate += sqrt(nav.variance)*elapsed }
-        if time-errorTime >= 1 {
-            secondError = errorEstimate-lastError
-            lastError = errorEstimate
-            errorTime = time
-        }
+        // Select once on the sensor timebase, before persistence/UI throttles.
+        // Never relabel a 200 Hz held filter state as an independent VIO sample.
+        let footContext = !riding && !cycling && pedestrianFrame(at:time)
+        let sceneReading = visual ? sceneReference : nil
+        let sceneStop = footStopWitness.evaluate(sceneReading,time:time,footfalls:evidence,
+            quiet:quiet,allowed:footContext) && nav.stopped
+        let usableScene = sceneReading.flatMap { $0.horizontal>0.08 || sceneStop ? $0 : nil }
+        let coastDeadline = nav.coastReadoutDeadline
+        let localSpeed = usableScene?.horizontal ?? hypot(nav.velocity.x,nav.velocity.y)
+        phoneSpeed.observeLocal(speed:localSpeed,time:usableScene?.time ?? time,riding:riding,
+            anchoredCoast:coastDeadline != nil,stopped:nav.stopped,visual:usableScene != nil,
+            steps:step != nil,model:nav.usedLearned,pedestrian:footContext,depthAssisted:usableScene?.depthAssisted == true,
+            coastDeadline:coastDeadline,verifiedSceneStop:sceneStop)
+        let reading = phoneSpeed.reading(at:time)
+        let speedMag = reading.speed ?? 0 // nullable evidence is persisted below; 0 alone is not a stop
+        uncertainty.observe(time:time,elapsed:elapsed,variance:nav.variance,stopped:nav.stopped)
         let globalPosition = nav.position
         let course = nav.vehicleCourse ?? heading
         var stepDisp = 0.0
@@ -1885,12 +2011,30 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             hdgChange = (course-p.heading+540).truncatingRemainder(dividingBy:360)-180
         }
         let interval = settings.recordingMode == .time ? time-lastSave >= settings.recordIntervalTime : nav.distance-savedDistance >= settings.recordIntervalSpace
-        let save = coordinateBreakPending || recoveredDistance > 0 || gap > 0 || lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
+        let regular = coordinateBreakPending || recoveredDistance > 0 || gap > 0 || lastPoint == nil || lastPoint?.isZUPTActive != nav.stopped || (interval && (!nav.stopped || time-lastSave >= 2))
+        let save = PhoneSpeedArchiveGate.shouldSave(regular:regular,reading:reading,
+            lastAvailable:lastPoint?.groundSpeedAvailable,lastSpeed:lastPoint?.speed,lastSource:lastPoint?.groundSpeedSource)
         guard save || ui else { return }
         let bearingStart = (atan2(globalPosition.x,globalPosition.y)*180 / .pi+360).truncatingRemainder(dividingBy:360)
         let distStart = length(globalPosition)
         let residual1s = length(nav.residual)
-        let point = TrackingPoint(
+        let mapAllowed = settings.recordGNSS && mapAuthorized
+        // Keep the stored raw fix separate from the fusion engine's coasting state.
+        // Keep the general log's historical ≤50m observations; the comparison UI
+        // accepts ≤10m and uses their original Core Location acquisition timestamp.
+        let mapFix = mapAllowed ? currentGNSS : nil
+        var mapStamp = TrackingMapStamp(fixTime:mapFix?.timestamp.timeIntervalSince1970,
+            systemUsable:latestMapFix != nil && latestMapFix?.timestamp == mapFix?.timestamp)
+        mapStamp.clockEpoch = mapArchive.clockEpoch
+        if mapAllowed, let ref=geoReference, let c=ref.coordinate(globalPosition) {
+            mapStamp.fused = SIMD2(c.latitude,c.longitude)
+            mapStamp.fitAccuracy = ref.accuracy
+            mapStamp.aligned = ref.aligned
+            let systemPositionFresh=latestMapFix.map { (0..<2).contains(wall.timeIntervalSince($0.timestamp)) } ?? false
+            let missingVehicleDirection = riding && nav.vehicleCourse == nil && !systemPositionFresh
+            mapStamp.weak = positionUnreliable || time-lastGap < 8 || missingVehicleDirection
+        }
+        var point = TrackingPoint(
             id: pointCounter,
             timestamp: wall.timeIntervalSince1970,
             source: source,
@@ -1901,8 +2045,8 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             headingChange: hdgChange,
             distanceFromStart: distStart,
             bearingFromStart: bearingStart,
-            cumulativeError: errorEstimate,
-            instantaneousError: secondError,
+            cumulativeError: uncertainty.cumulative,
+            instantaneousError: uncertainty.lastSecond,
             residual: residual1s,
             accResidual: nav.accelerationResidual,
             isZUPTActive: nav.stopped,
@@ -1912,15 +2056,21 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             coordinateBreak:coordinateBreakPending ? true : nil,
             resX: nav.residual.x,
             resY: nav.residual.y,
-            latitude: settings.recordGNSS ? currentGNSS?.coordinate.latitude : nil,
-            longitude: settings.recordGNSS ? currentGNSS?.coordinate.longitude : nil,
-            gnssAccuracy: settings.recordGNSS ? currentGNSS?.horizontalAccuracy : nil,
-            gnssAltitude: settings.recordGNSS ? currentGNSS?.altitude : nil,
+            latitude: mapFix?.coordinate.latitude,
+            longitude: mapFix?.coordinate.longitude,
+            gnssAccuracy: mapFix?.horizontalAccuracy,
+            mapStamp:mapStamp,
+            gnssAltitude: mapFix?.altitude,
             barometerAltitude: settings.recordBarometer ? currentBaroAlt : nil,
             acceleration: settings.recordAcceleration ? accDevice : nil,
             rotationRate: settings.recordAcceleration ? gyroDevice : nil,
             bleDevices: time-lastSave > 1 || Int(time) != Int(lastSave.isFinite ? lastSave : 0) ? bleScanner?.currentDevices : nil
         )
+        point.vehicleCourseAvailable = riding ? (nav.vehicleCourse != nil) : nil
+        point.groundSpeedAvailable = reading.speed != nil
+        point.groundSpeedSource = reading.source.rawValue
+        if point.startsNewSegment { mapArchive.split() }
+        mapArchive.observeEstimate(point)
         if save {
             coordinateBreakPending=false
             recoveredDistance = 0
@@ -1946,18 +2096,9 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
             }
         }
         totalDistance = nav.distance
-        currentSpeed = speedMag
-        phoneSpeed.observeLocal(speed:hypot(nav.velocity.x,nav.velocity.y),time:time,riding:riding,
-            anchoredCoast:nav.hasGroundSpeedAnchor && !nav.reacquiring && !nav.coastExhausted,
-            stopped:nav.stopped,visual:nav.usedVisual,steps:step != nil,model:nav.usedLearned)
         currentPoint = point
-        currentResidual = residual1s
-        currentAccResidual = nav.accelerationResidual
-        currentResX = nav.residual.x
-        currentResY = nav.residual.y
-        cumulativeError = errorEstimate
         isZUPTActive = nav.stopped
-        motionStateStr = riding ? "Transit" : nav.stopped ? "Stationary" : walking ? "Walking" : "Moving"
+        motionStateStr = riding ? "Transit" : reading.source == .stationary ? "Stationary" : walking ? "Walking" : "Moving"
         let baseEngine = nav.usedVisual ? "VIO" : step != nil ? "PDR" : groundFix != nil ? "GNSS + INS" : "INS"
         let modelName = modelFusion.choice == "融合" ? "TartanIMU + RoNIN" : L(modelFusion.choice)
         activeEngine = nav.usedLearned ? baseEngine+" + "+modelName : baseEngine
@@ -2000,6 +2141,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     }
     private var activityStart = Date()
     private var activityUpdate: Task<Void,Never>?
+    private var pendingActivityContent: ActivityContent<NavigationReadout>?
 
     private var cadence = ActivityCadence()
 
@@ -2014,7 +2156,7 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         if transit || nav.isRiding { return .riding }
         if confidence=="晃动" { return .shaking }
         if cameraActive && confidence != "Interrupted" && !bridge.ready { return .matching }
-        if nav.stopped { return .still }
+        if displayedSpeed(at:ProcessInfo.processInfo.systemUptime).source == .stationary { return .still }
         return nav.usedVisual ? .fusion : .inertial
     }
 
@@ -2026,11 +2168,18 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         let delta = ready ? guidanceTarget.map { $0-nav.position } : nil
         let leg = historyGuidanceRequested && selectedGoalHeading == nil ? nil : NavigationReadout.Leg(delta:delta,localHeading:local)
         let engine = activeEngine == "Pure_IMU" ? "INS" : activeEngine
-        let reading = displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
+        let now = ProcessInfo.processInfo.systemUptime, wall = Date()
+        let reading = displayedSpeed(at:now)
+        let publishSpeed = !ended && phase != .storage && reading.speed != nil
+        let expiry = publishSpeed ? phoneSpeed.validUntil(at:now).map { wall.addingTimeInterval($0-now) } : nil
+        let measured = publishSpeed ? phoneSpeed.measuredAt(at:now).map { wall.addingTimeInterval($0-now) } : nil
+        let motionEnd = NavigationReadout.staleDate(wall:wall,uptime:now,lastSample:nav.last)
         return NavigationReadout(phase:phase,started:activityStart,background:backgroundMode,distance:nav.distance,
-            speed:ended ? 0 : (reading.speed ?? 0),height:nav.position.z,heading:heading,leg:leg,
+            speed:publishSpeed ? (reading.speed ?? 0) : 0,height:nav.position.z,heading:heading,leg:leg,
             transit:transit || nav.isRiding,source:engine,heightUncertain:heightUncertain,
-            speedAvailable:ended || reading.speed != nil,speedEstimated:!ended && reading.source.estimated,cameraFeed:cameraFeedPresentation)
+            speedAvailable:publishSpeed,speedEstimated:publishSpeed && reading.source.estimated,
+            cameraFeed:cameraFeedPresentation,speedValidUntil:expiry,speedExpired:reading.source == .stale,
+            speedMeasuredAt:measured,motionValidUntil:ended ? nil : motionEnd)
     }
 
     func setActivityEnabled(_ enabled: Bool) {
@@ -2042,7 +2191,10 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
         guard liveActivity == nil, ActivityAuthorizationInfo().areActivitiesEnabled,
               UserDefaults.standard.object(forKey:"liveNavigationEnabled") as? Bool ?? true else { return }
         cadence = ActivityCadence()
-        let payload = ActivityContent(state:activitySnapshot(),staleDate:NavigationReadout.staleDate(wall:Date(),uptime:ProcessInfo.processInfo.systemUptime,lastSample:nav.last))
+        let state = activitySnapshot()
+        let wall = Date()
+        _ = cadence.accept(state,at:ProcessInfo.processInfo.systemUptime,wall:wall,force:true)
+        let payload = ActivityContent(state:state,staleDate:state.snapshotDeadline(at:wall))
         do {
             liveActivity = try Activity.request(attributes:INSActivityAttributes(sessionName:"Raysec"),content:payload,pushType:nil)
         } catch { AppLogger.shared.log(error.localizedDescription,level:.warning) }
@@ -2051,21 +2203,35 @@ class SensorFusionEngine: NSObject, ObservableObject, ARSessionDelegate, CLLocat
     private func updateLiveActivity(force: Bool = true) {
         guard let activity = liveActivity else { return }
         let state = activitySnapshot()
-        guard cadence.accept(state,at:ProcessInfo.processInfo.systemUptime,force:force) else { return }
-        let payload = ActivityContent(state:state,staleDate:NavigationReadout.staleDate(wall:Date(),uptime:ProcessInfo.processInfo.systemUptime,lastSample:nav.last))
-        activityUpdate?.cancel()
-        activityUpdate = Task {
-            guard !Task.isCancelled else { return }
-            await activity.update(payload)
+        let wall = Date()
+        guard cadence.accept(state,at:ProcessInfo.processInfo.systemUptime,wall:wall,force:force) else { return }
+        let payload = ActivityContent(state:state,staleDate:state.snapshotDeadline(at:wall))
+        // One in flight and at most one pending, on the engine's main actor.
+        // A slow old numeric update must not finish *after* its withdrawal.
+        pendingActivityContent = payload
+        guard activityUpdate == nil else { return }
+        activityUpdate = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, self.liveActivity?.id == activity.id,
+                  let latest = self.pendingActivityContent {
+                self.pendingActivityContent = nil
+                await activity.update(latest)
+            }
+            if self?.liveActivity?.id == activity.id { self?.activityUpdate = nil }
         }
     }
 
     private func stopLiveActivity() {
-        activityUpdate?.cancel()
         guard let activity = liveActivity else { return }
+        let inFlight = activityUpdate
+        inFlight?.cancel()
+        activityUpdate = nil
+        pendingActivityContent = nil
         liveActivity = nil
         let payload = ActivityContent(state:activitySnapshot(ended:true),staleDate:nil)
-        Task { await activity.end(payload,dismissalPolicy:.immediate) }
+        Task {
+            await inFlight?.value
+            await activity.end(payload,dismissalPolicy:.immediate)
+        }
     }
 }
 
@@ -2127,9 +2293,12 @@ private extension SensorFusionEngine {
     func startLifecycleProbe() {
         started = ProcessInfo.processInfo.systemUptime-1
         sessionClock = SessionClock(uptime:started,wall:Date()-1)
-        let meta = SessionMetadata(startTime:Date()-1,recordingMode:"probe",timeInterval:0,spaceInterval:0,
+        let probePrefix="--interrupt-trip="
+        let probeID=ProcessInfo.processInfo.arguments.first { $0.hasPrefix(probePrefix) }
+            .flatMap { UUID(uuidString:String($0.dropFirst(probePrefix.count))) }
+        let meta = SessionMetadata(startTime:Date()-1,recordingMode:probeID==nil ? "probe" : "interruption-probe",timeInterval:0,spaceInterval:0,
                                    initialLatitude:nil,initialLongitude:nil,initialBarometerAlt:nil)
-        writer = SessionWriter(meta,format:.json)
+        writer = SessionWriter(meta,format:.json,id:probeID ?? UUID())
         Diagnostics.shared.begin(epoch)
         isRecording = true
         replayMotion(at:started)
@@ -2164,7 +2333,20 @@ private extension SensorFusionEngine {
         settings.recordBarometer = original.1
         settings.enableZUPT = original.2
         changeSensors()
-        try! Data("ready".utf8).write(to:URL.documentsDirectory.appendingPathComponent("probe.ready"))
+        if let probeID,let archive=writer {
+            archive.onError={fatalError($0)}
+            archive.flush(nav.distance) { [weak self] in
+                // Expose the independently committed source count only to the simulator test.
+                let folder=TripArchiveJournal(archive.url).journal
+                let chunks=try! FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
+                let count=chunks.filter { $0.pathExtension=="chunk" }.reduce(0) { count,url in
+                    count+(try! JSONDecoder().decode(TrackingSession.self,from:Data(contentsOf:url))).points.count
+                }
+                self?.interruptedTripProbe="\(probeID):\(count)"
+            }
+        } else {
+            try! Data("ready".utf8).write(to:URL.documentsDirectory.appendingPathComponent("probe.ready"))
+        }
     }
 
     func finishLifecycleProbe() {

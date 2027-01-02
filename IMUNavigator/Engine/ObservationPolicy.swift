@@ -1,4 +1,5 @@
 import Foundation
+#if canImport(simd)
 import simd
 
 nonisolated enum MotionAxes {
@@ -16,19 +17,42 @@ nonisolated enum MotionAxes {
     }
 }
 
+#endif
+
+struct GroundClock {
+    private var offset: Double?
+    /// If the wall epoch changes, wall-stamp deduplication and any prior
+    /// GNSS calibration must be reset. Independent AR/IMU time is unaffected.
+    mutating func refresh(wall: Double, uptime: Double) -> Bool {
+        let next = wall-uptime
+        guard let offset else { self.offset=next; return false }
+        guard abs(next-offset)>0.25 else { return false }
+        self.offset=next
+        return true
+    }
+    static func measured(stamp: Double, wall: Double, uptime: Double, notBefore: Double) -> Double? {
+        let age=wall-stamp, t=uptime-age
+        return (0.0..<2.0).contains(age) && t.isFinite && t>=notBefore ? t : nil
+    }
+}
+
 struct GroundObservation {
     let time: Double
     let speed: Double
     let velocity: Vector?
-    let sigma: Double
+    let sigma: Double // horizontal vector uncertainty, including course error
+    var scalarSigma: Double? = nil
+    var measuredUptime: Double? = nil
+    var speedSigma: Double { scalarSigma ?? sigma }
 
     static func accept(time: Double, speed: Double, sigma: Double, course: Double, accuracy: Double,
-                       previous: GroundObservation?) -> GroundObservation? {
-        guard time.isFinite, speed>=0, speed<130, sigma>=0, sigma<1.5 else { return nil }
+                       previous: GroundObservation?, measuredUptime: Double? = nil) -> GroundObservation? {
+        guard time.isFinite, speed>=0, speed<130, sigma>=0, sigma<1.5,
+              (speed<=0.25 && sigma<=0.65) || speed>max(0.25,sigma) else { return nil }
         if let previous {
             let dt = time-previous.time
             guard dt>0 else { return nil }
-            if dt < 3, abs(speed-previous.speed)>10*dt+3*max(0.3,sigma+previous.sigma) { return nil }
+            if dt < 3, abs(speed-previous.speed)>10*dt+3*max(0.3,sigma+previous.speedSigma) { return nil }
         }
         var vector: Vector?
         if speed<=0.25 && sigma<=0.65 {
@@ -38,7 +62,8 @@ struct GroundObservation {
             vector = Vector(sin(angle),cos(angle),0)*speed
         }
         let angular = (vector != nil && speed>0.25) ? speed*sin(max(0,accuracy) * .pi/180) : 0
-        return GroundObservation(time:time,speed:speed,velocity:vector,sigma:hypot(sigma,angular))
+        return GroundObservation(time:time,speed:speed,velocity:vector,sigma:hypot(sigma,angular),
+                                 scalarSigma:sigma,measuredUptime:measuredUptime)
     }
 
     func current(at stamp: Double) -> Bool { stamp>=time && stamp-time<2 }

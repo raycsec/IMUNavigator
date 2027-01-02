@@ -1,12 +1,25 @@
 <img src="IMUNavigator/Assets.xcassets/RaysecBrand.imageset/Brand.png" alt="Raysec" width="80">
 
-# IMUNavigator · Raysec 4.2.6 候选
+# IMUNavigator · Raysec 4.2.7 候选
 
 iOS 26 导航实验项目。SwiftUI Liquid Glass、ARKit、Core Motion、Core Location、Metal、Core ML、ActivityKit。主应用标识为 `com.raysec.IMUNavigator`，扩展为 `com.raysec.IMUNavigator.INSLiveActivity`。
 
 [4.2.4 手机系统能力与验收](docs/ConsumerPhone-424.zh-CN.md) · [4.2.3 手机端验收矩阵](docs/ConsumerPhone-Acceptance.zh-CN.md) · [架构、坐标约定与测试计划](docs/Architecture.md) · [MIT 许可](LICENSE)
 
 桌面图标与关于页沿用 Raysec 自制标志。功能、状态、地图标记和实时活动使用原生 SF Symbols。模型、性能和诊断分别使用柱状图、闪电和文档符号。
+
+## 4.2.7（427）· 速度校准、双轨地图与记录恢复
+
+**停车后不是单纯把数字改成 0。** 系统地速仅用原始观测时戳和速度精度，过期读数不再充当新观测。步行状态下可使用可靠的相机位移，并用同步高置信深度量程辅助校准；在没有地面参照的车厢里，相机和手机相对静止并不能证明车已停。无可信地速时显示不可用，归档区分缺测与 0；累计位置不确定度（米）在新行程重置，不因为停车抹掉整段历史。
+
+- [车辆与步行速度验证](docs/Phone-speed-427.zh-CN.md)：同一组合成试验中，无绝对速度锚的 58 秒停车微偏输入让 426 记录了 7.071 m/s。427 不把这种漂移当作车速；有可信停车观测后校正实际滤波状态。20 分钟回放的 55,000 个有效 7 m/s 匀速车厢样本没有误判停车。以上不是实车性能保证。
+- [地图双轨](docs/Map-layers-b427.md)：系统定位实线与融合估算虚线可同时看，各有端点、时效与质量；跟随其中一条不会用另一条冒充。两个来源按相同的坐标约定交给 MapKit，不硬加第二次中国底图偏移。未声称已经过大陆实地核验。
+- [记录与恢复](docs/Archive-Recovery-427.md)：JSON 原子分块检查点；重新打开时恢复已持久提交的数据、不编造结束时刻；SQLite 恢复既有热日志。区分静默漏写、明确失败和从未落盘；无法保证系统未送达的传感器样本或断电前仅在内存里的样本。
+- [车载相机取景](docs/camera-framing-validation.md)：预览、深度选区和局部点云统一方向，iPhone 支持左右横装。授权且设备允许时，停车用户可点选已有相机画面的自动对焦兴趣区；请求成功不代表镜头已合焦。地图跟随是另一项功能。
+
+[总验收边界](docs/Phone-427-acceptance.zh-CN.md)。未签名预发布必须等待本候选的 Apple 编译与自动验收，不沿用 426 的结果。实体设备上的道路停车精度、设备镜头响应和强退行为须另外核验。
+
+**English:** The map overlays original location fixes and fused estimates, with independent freshness and follow controls. Ground speed uses timestamped evidence; camera-relative stillness inside a moving vehicle is not a ground stop. Durable checkpoints recover committed trip samples without pretending unsaved data survived. Camera view alignment and optional focus requests do not guarantee optical sharpness.
 
 ## 4.2.6（426）· 三维视图与回溯候选
 

@@ -48,3 +48,5 @@
 "相机采集中断，未采集新帧" = "Camera interrupted; no new frames";
 "等待新的相机帧" = "Waiting for a new camera frame";
 "前台已收到相机帧" = "Camera frames received in foreground";
+"上次测速" = "Last speed reading";
+"等待更新" = "Awaiting update";

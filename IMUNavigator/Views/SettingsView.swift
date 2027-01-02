@@ -765,6 +765,19 @@ private struct NavigationInspector: View {
     @AppStorage("recordGNSS") private var gnss = true
 
     var body: some View {
+        if engine.isRecording {
+            let reading = engine.displayedSpeed(at:ProcessInfo.processInfo.systemUptime)
+            InstrumentCard(title:"地速观测",icon:"speedometer") {
+                LabeledContent("速度",value:NavigationReadout.decimal(reading.speed).map {
+                    (reading.source.estimated ? "≈" : "")+$0+" m/s"
+                } ?? L(reading.source.rawValue))
+                LabeledContent("测速依据",value:L(reading.source.rawValue))
+                if reading.speed == nil {
+                    Text("手机在车内不动，不能单独证明车辆已停。缺少可靠地速时不显示零速。")
+                        .foregroundStyle(.secondary).font(.footnote)
+                }
+            }.font(.subheadline.monospacedDigit())
+        }
         if let p = point {
             let angle = NavigationReadout.normalized(p.heading+(engine.geoReference?.sessionYaw ?? 0)*180 / .pi)
             VStack(spacing:16) {
@@ -773,7 +786,7 @@ private struct NavigationInspector: View {
                     LabeledContent("当前位置 · m",value:String(format:"%.2f, %.2f, %.2f",p.x,p.y,p.z))
                     LabeledContent("距起点",value:NavigationReadout.range(p.distanceFromStart))
                     LabeledContent("航向",value:String(format:"%.1f°",angle))
-                    LabeledContent("零速修正",value:L(p.isZUPTActive ? "静止" : "未触发"))
+                    LabeledContent("零速修正",value:L(p.isZUPTActive ? "已触发" : "未触发"))
                     if gnss {
                         let quality = p.gnssAccuracy.map { String(format:"±%.1f m",$0) } ?? L("暂无定位")
                         LabeledContent("GNSS 水平精度",value:quality)
@@ -960,7 +973,7 @@ private enum Signal: String,CaseIterable,Identifiable {
         switch self {
         case .x: return p.acceleration?.x
         case .y: return p.acceleration?.y
-        case .speed: return p.speed
+        case .speed: return p.recordedSpeed
         case .resX: return p.resX
         case .resY: return p.resY
         }
@@ -972,9 +985,13 @@ private struct SignalSeries: Identifiable {
         let id: Int
         let time: Double
         let value: Double
+        let segment: Int
     }
     let signal: Signal
     let samples: [Sample]
+    // A gap at the right edge must not turn the last plotted value into the
+    // latest sample. The mean is still computed from the available observations.
+    let latest: Double?
     let mean: Double
     var id: String { signal.id }
 
@@ -984,16 +1001,22 @@ private struct SignalSeries: Identifiable {
         var count = 0
         var reduced = [Sample]()
         let step = max(1,(points.count+179)/180)
+        var segment = 0
+        var gap = true
         for (i,p) in points.enumerated() {
-            guard let value = signal.value(p),value.isFinite else { continue }
+            guard let value = signal.value(p),value.isFinite else { gap = true; continue }
+            let first = gap || p.startsNewSegment
+            if first { segment += 1 }
+            gap = false
             total += value
             count += 1
-            if i%step == 0 || i == points.count-1 {
-                reduced.append(Sample(id:p.id,time:p.timestamp-now,value:value))
+            if first || i%step == 0 || i == points.count-1 {
+                reduced.append(Sample(id:p.id,time:p.timestamp-now,value:value,segment:segment))
             }
         }
         guard !reduced.isEmpty else { return nil }
         samples = reduced
+        latest = points.last.flatMap(signal.value).flatMap { $0.isFinite ? $0 : nil }
         mean = total/Double(count)
     }
 }
@@ -1023,7 +1046,7 @@ private struct SignalPlot: View {
                     ForEach(series) { line in
                         let label = L(line.id)
                         ForEach(line.samples) { sample in
-                            LineMark(x:.value(timeLabel,sample.time),y:.value(valueLabel,sample.value),series:.value(seriesLabel,label))
+                            LineMark(x:.value(timeLabel,sample.time),y:.value(valueLabel,sample.value),series:.value(seriesLabel,label+String(sample.segment)))
                                 .foregroundStyle(line.signal.color).lineStyle(line.signal.stroke)
                         }
                         RuleMark(y:.value(L("均值"),line.mean))
@@ -1035,7 +1058,7 @@ private struct SignalPlot: View {
                     HStack {
                         Text(L(line.id)).foregroundStyle(line.signal.color)
                         Spacer()
-                        Text(String(format:"%.3f",line.samples.last?.value ?? 0))
+                        Text(L("末次样本")+" "+(line.latest.map { String(format:"%.3f",$0) } ?? "—"))
                         Text(LF("均值 %.3f %@",line.mean,line.signal.unit)).foregroundStyle(.secondary)
                     }.font(.caption.monospacedDigit())
                 }

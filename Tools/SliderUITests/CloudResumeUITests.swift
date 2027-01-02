@@ -58,3 +58,39 @@ extension SliderUITests {
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:empty,object:stats)],timeout:6),.completed)
     }
 }
+
+extension SliderUITests {
+    @MainActor
+    func testHistoryReadsCommittedTripAfterProcessTermination() {
+        continueAfterFailure=false
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        let id=UUID().uuidString
+        let options=["--preview-history","-recordingMode","Time","-recordIntervalTime","0",
+                     "-enableBackgroundRecording","YES","-AppleLanguages","(en)","-AppleLocale","en_US"]
+        // Actual production pipeline and writer, deterministic motion, no normal stop or footer.
+        app.launchArguments=options+["--verify-handoff","--interrupt-trip="+id]
+        app.launch()
+        defer { app.terminate() }
+        let receipt=app.staticTexts["history.checkpoint.committed"]
+        XCTAssertTrue(receipt.waitForExistence(timeout:20),app.debugDescription)
+        let parts=receipt.label.components(separatedBy:":")
+        guard parts.count==2,parts[0]==id,let count=Int(parts[1]),count>=90 else {
+            XCTFail("Invalid source checkpoint: "+receipt.label);return
+        }
+        app.terminate()
+        XCTAssertEqual(app.state,.notRunning)
+        // Different process with no motion fixture and no test-only recovery call.
+        app.launchArguments=options
+        app.launch()
+        let row=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND identifier ENDSWITH %@",
+            "history.archive.INS_","_"+id+".json")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:20),app.debugDescription)
+        row.tap()
+        let summary=app.staticTexts["history.noEnd"]
+        XCTAssertTrue(summary.waitForExistence(timeout:15),app.debugDescription)
+        XCTAssertEqual(summary.label,"No end time · "+String(count)+" original samples")
+        XCTAssertTrue(app.staticTexts["1.0 m"].exists,app.debugDescription)
+        let evidence=XCTAttachment(screenshot:app.screenshot())
+        evidence.name="Recovered interrupted trip · second process"; evidence.lifetime = .keepAlways; add(evidence)
+    }
+}

@@ -9,6 +9,13 @@ struct HistoryView: View {
     var body: some View {
         ArchiveList(engine:engine,recording:engine.isRecording,current:engine.currentArchive,
                     finishing:engine.finishingArchives,onNavigate:onNavigate).equatable()
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay(alignment:.bottomLeading) {
+            if let receipt=engine.interruptedTripProbe {
+                Text(verbatim:receipt).accessibilityIdentifier("history.checkpoint.committed")
+            }
+        }
+        #endif
     }
 }
 
@@ -18,6 +25,12 @@ private nonisolated struct ArchiveFile: Identifiable, Sendable {
     let size: Int
     let name: String?
     var format: String { id.pathExtension == "sqlite" ? "SQLite" : "JSON" }
+
+    static func legacyPartial(_ url:URL)->Bool {
+        guard url.pathExtension=="partial" else { return false }
+        let base=url.deletingPathExtension()
+        return base.pathExtension=="json" && title(base)==nil
+    }
 
     static func title(_ url:URL) -> String? {
         let stem = url.deletingPathExtension().lastPathComponent
@@ -47,7 +60,7 @@ private nonisolated struct ArchiveFile: Identifiable, Sendable {
                                                               includingPropertiesForKeys:Array(keys),
                                                               options:.skipsHiddenFiles)
         return urls.compactMap { url -> Self? in
-            guard ["sqlite","json"].contains(url.pathExtension),
+            guard ["sqlite","json"].contains(url.pathExtension) || legacyPartial(url),
                   let info = try? url.resourceValues(forKeys:keys),info.isRegularFile == true else { return nil }
             return Self(id:url,date:info.creationDate ?? info.contentModificationDate ?? .distantPast,
                         size:info.fileSize ?? 0,name:title(url))
@@ -163,6 +176,9 @@ private struct ArchiveList: View, Equatable {
                         } label: {
                             archiveRow(file)
                         }
+                        #if DEBUG && targetEnvironment(simulator)
+                        .accessibilityIdentifier("history.archive."+file.id.lastPathComponent)
+                        #endif
                         .swipeActions(allowsFullSwipe:false) {
                             Button(role:.destructive) { pendingDelete = file } label: {
                                 Label("删除",systemImage:"trash")
@@ -195,9 +211,13 @@ private struct ArchiveList: View, Equatable {
 
     private func load() async {
         do {
-            let updated = try await Task.detached(priority:.utility) { try ArchiveFile.read() }.value
+            let (updated,unreadable) = try await Task.detached(priority:.utility) {
+                let failed = try SessionWriter.recoverArchives(in:.documentsDirectory)
+                return (try ArchiveFile.read(),failed)
+            }.value
             guard !Task.isCancelled else { return }
             files = updated
+            if unreadable>0 { failure=L("部分未完成的记录无法恢复，原文件已保留。") }
         } catch {
             guard !Task.isCancelled else { return }
             failure = error.localizedDescription
@@ -265,7 +285,7 @@ struct SessionDetailView: View {
     @State private var chartPoints: [TrackingPoint] = []
     @State private var renderBounds = RenderBounds()
     @State private var route = [Vector]()
-    @State private var observedRoute = [[SIMD2<Double>]]()
+    @State private var mapSnapshot = TripMapSnapshot()
     @State private var selectedPoint: TrackingPoint?
     @State private var isLoading = true
     @State private var requested = false
@@ -288,7 +308,15 @@ struct SessionDetailView: View {
     private var content: some View {
         Group {
             if isLoading { ProgressView("正在加载…") }
-            else if exportOnly {
+            else if ArchiveFile.legacyPartial(currentURL) && session==nil {
+                ContentUnavailableView {
+                    Label("旧版未完成记录",systemImage:"doc.text")
+                } description: {
+                    Text("没有可验证的检查点。可导出原文件，但不能补造里程或结束时间。")
+                } actions: {
+                    ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
+                }
+            } else if exportOnly {
                 ContentUnavailableView {
                     Label("记录超过 32 MiB",systemImage:"doc.text")
                 } actions: {
@@ -438,7 +466,7 @@ struct SessionDetailView: View {
             Button {
                 newName = ArchiveFile.title(currentURL) ?? ""
                 showRenameAlert = true
-            } label: { Label("重命名",systemImage:"pencil") }
+            } label: { Label("重命名",systemImage:"pencil") }.disabled(ArchiveFile.legacyPartial(currentURL))
             ShareLink(item:currentURL) { Label("导出原文件",systemImage:"square.and.arrow.up") }
             Button(role:.destructive) { showDeleteAlert = true } label: { Label("删除",systemImage:"trash") }
         } label: {
@@ -506,6 +534,10 @@ struct SessionDetailView: View {
     private func preview(_ data:TrackingSession) -> some View {
         let compact = sizeClass == .compact
         return VStack(spacing:compact ? 5 : 12) {
+            if data.endTime==nil {
+                Text(LF("无结束时间 · %lld 个原始记录点",Int64(goalSamples.count)))
+                    .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("history.noEnd")
+            }
             if !compact {
                 HStack {
                     VStack(alignment:.leading,spacing:4) {
@@ -525,7 +557,7 @@ struct SessionDetailView: View {
                 Picker("轨迹视图",selection:$display) {
                     Text("三维").tag(0)
                     Text("平面").tag(1)
-                    if recordGNSS && (data.geoReference != nil || !observedRoute.isEmpty) { Text("地图").tag(2) }
+                    if recordGNSS { Text("地图").tag(2) }
                 }.pickerStyle(.segmented)
                 if compact && (altitude || errorChart || residual) {
                     Button { showCharts = true } label: {
@@ -535,7 +567,7 @@ struct SessionDetailView: View {
             }
             Group {
                 if display == 2,recordGNSS {
-                    WorldMapView(reference:data.geoReference,points:route,measurements:observedRoute,target:nil).equatable()
+                    WorldMapView(data:mapSnapshot)
                 } else if display == 0 {
                     VStack(spacing:0) {
                         OrbitPanel(path:route,hud:hud,destination:nil,memory:savedScene)
@@ -589,8 +621,14 @@ struct SessionDetailView: View {
             let limit = 32 * 1024 * 1024
             var tooLarge = false
             var pages=[SessionWriter.SamplePage]()
+            var mapData = TripMapArchive()
+            var speedTransitions = TripSpeedTransitions<TrackingPoint>()
+            func observeOriginal(_ point:TrackingPoint) {
+                mapData.observeSaved(point)
+                speedTransitions.observe(point,id:point.id,available:point.groundSpeedAvailable,speed:point.speed)
+            }
             var loadedSession: TrackingSession? = nil
-            if url.pathExtension == "json" {
+            if url.pathExtension == "json" || ArchiveFile.legacyPartial(url) {
                 if let file = try? FileHandle(forReadingFrom:url) {
                     defer { try? file.close() }
                     if let bytes = try? file.seekToEnd() {
@@ -599,6 +637,14 @@ struct SessionDetailView: View {
                             try? file.seek(toOffset:0)
                             if let raw = try? file.read(upToCount:limit) {
                                 loadedSession = try? JSONDecoder().decode(TrackingSession.self,from:raw)
+                                if ArchiveFile.legacyPartial(url) {
+                                    // 426 might have completed the footer but not yet renamed the file.
+                                    // Read it in place only if identity and a real end time are provable.
+                                    let stem=url.deletingPathExtension().deletingPathExtension().lastPathComponent
+                                    if loadedSession?.endTime==nil || loadedSession?.id.uuidString != stem.split(separator:"_").last.map(String.init) {
+                                        loadedSession=nil
+                                    }
+                                }
                             }
                         }
                     }
@@ -608,8 +654,9 @@ struct SessionDetailView: View {
                 defer { sqlite3_close(db) }
                 if sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
                     _ = sqlite3_limit(db,SQLITE_LIMIT_LENGTH,Int32(limit))
-                    loadedSession = SessionWriter.read(db) { pages.append($0) }
+                    loadedSession = SessionWriter.read(db,onPoint:observeOriginal,onPage:{ pages.append($0) })
                     tooLarge = loadedSession == nil && sqlite3_errcode(db) == SQLITE_TOOBIG
+                    if loadedSession == nil { pages = []; mapData=TripMapArchive(); speedTransitions=TripSpeedTransitions() }
                     var stmt: OpaquePointer?
                     defer { sqlite3_finalize(stmt) }
                     if loadedSession == nil && !tooLarge && sqlite3_prepare_v2(db, "SELECT metadata, points, distance FROM session LIMIT 1;", -1, &stmt, nil) == SQLITE_OK {
@@ -646,6 +693,7 @@ struct SessionDetailView: View {
                 return
             }
 
+            if pages.isEmpty { for point in session.points { observeOriginal(point) } }
             var rPts: [TrackingPoint] = []; var last: TrackingPoint? = nil
             let skip = max(1,(session.points.count+4095)/4096)
             for index in stride(from:0,to:session.points.count,by:skip) {
@@ -657,6 +705,10 @@ struct SessionDetailView: View {
             }
 
             if let p = session.points.last, p.id != last?.id { rPts.append(session.preview(p)) }
+            let geometricIDs=Set(rPts.map(\.id))
+            rPts = speedTransitions.including(rPts,id: { $0.id }).map { point in
+                geometricIDs.contains(point.id) ? point : session.preview(point)
+            }
             let xs = rPts.map { $0.x }; let ys = rPts.map { $0.y }; let zs = rPts.map { $0.z }
             let minX = xs.min() ?? 0; let maxX = xs.max() ?? 0
             let minY = ys.min() ?? 0; let maxY = ys.max() ?? 0
@@ -675,7 +727,7 @@ struct SessionDetailView: View {
                 let p=session.preview(raw)
                 return .init(id:p.id,point:Vector(p.x,p.y,p.z),gapBefore:p.startsNewSegment,visual:p.source == .arkitVIO && p.slamConfidence == "Normal")
             })
-            let observations = WorldMapView.systemTrace(session.points)
+            let observations = mapData.snapshot(reference:session.geoReference,rebase:session.rebase)
             session.points = rPts
             let preview = session
             let saved = Relocalization.hasEndpoint(session.id)
@@ -683,7 +735,7 @@ struct SessionDetailView: View {
             DispatchQueue.main.async {
                 guard self.currentURL == url else { return }
                 self.goalSamples=selectable
-                self.observedRoute = observations
+                self.mapSnapshot = observations
                 self.archiveID = preview.id
                 self.mapStored = saved
                 self.slots = availableSlots
@@ -719,8 +771,15 @@ private struct HistoryPointInspector: View {
                     LabeledContent("定位来源",value:point.source.rawValue)
                     LabeledContent("零速修正",value:L(point.isZUPTActive ? "已触发" : "未触发"))
                     LabeledContent("位置 · m",value:String(format:"%.2f, %.2f, %.2f",point.x,point.y,point.z))
-                    LabeledContent("航向",value:String(format:"%.1f°",point.heading))
-                    LabeledContent("速度",value:String(format:"%.2f m/s",point.speed))
+                    LabeledContent("航向",value:point.displayedHeading.map { String(format:"%.1f°",$0) } ?? L("方向不可用"))
+                    LabeledContent {
+                        Text(point.recordedSpeed.map { String(format:"%.2f m/s",$0) } ?? "—")
+                    } label: {
+                        Text(L(point.groundSpeedAvailable == nil ? "旧版记录速度" : "记录地速"))
+                    }
+                    if let source = point.groundSpeedSource {
+                        LabeledContent("测速依据",value:L(source))
+                    }
                     LabeledContent("速度残差",value:String(format:"%.3f m/s",point.residual))
                 }
                 InstrumentCard(title:"传感器观测",icon:"waveform.path") {
@@ -772,12 +831,17 @@ struct NavigationCharts: View {
                     let seconds = L("秒")
                     let estimate = L("误差估计")
                     Chart(points) { point in
-                        let value = mode == .cumulative ? point.cumulativeError : (point.instantaneousError ?? 0)
-                        AreaMark(x:.value(seconds,point.timestamp-first),y:.value(estimate,value))
-                            .foregroundStyle(Color.rayAccent.opacity(0.18))
-                        LineMark(x:.value(seconds,point.timestamp-first),y:.value(estimate,value))
-                            .foregroundStyle(Color.rayAccent)
+                        if let value = mode == .cumulative ? Optional(point.cumulativeError) : point.instantaneousError {
+                            AreaMark(x:.value(seconds,point.timestamp-first),y:.value(estimate,value))
+                                .foregroundStyle(Color.rayAccent.opacity(0.18))
+                            LineMark(x:.value(seconds,point.timestamp-first),y:.value(estimate,value))
+                                .foregroundStyle(Color.rayAccent)
+                        }
                     }.chartXAxisLabel(L("秒")).frame(height:140)
+                    if mode == .cumulative {
+                        Text("这是本次行程的位置不确定度估算（米），不是车速或实测偏差。停车不会消除此前累积的不确定度。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
             if residual {

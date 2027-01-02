@@ -1,16 +1,15 @@
 import CoreImage
 import CoreVideo
-import ImageIO
 import Metal
 import QuartzCore
 import Foundation
 
 nonisolated struct CameraPacket: @unchecked Sendable {
     let pixels: CVPixelBuffer
-    let orientation: CGImagePropertyOrientation
+    let framing: CameraFraming
     let projection: TrailProjection?
     let timestamp: Double
-    let completion: @MainActor @Sendable (ProjectedTrail?) -> Void
+    let completion: @MainActor @Sendable (Bool,ProjectedTrail?) -> Void
 }
 
 // At most one GPU submission and one replaceable input per window.
@@ -70,15 +69,9 @@ nonisolated final class CameraFrameQueue: @unchecked Sendable {
         if context == nil { context = CIContext(mtlDevice:device,options:[.cacheIntermediates:false]) }
         guard let context, let command = commands?.makeCommandBuffer() else { return }
         let overlay = packet.projection?.render()
-        let image = CIImage(cvPixelBuffer:packet.pixels).oriented(packet.orientation)
-        guard valid(id),let drawable = layer.nextDrawable(),valid(id) else { return }
-        let size = CGSize(width:CGFloat(drawable.texture.width),height:CGFloat(drawable.texture.height))
-        let scale = max(size.width/image.extent.width,size.height/image.extent.height)
-        let scaled = image.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
-        let crop = CGRect(x:scaled.extent.midX-size.width*0.5,y:scaled.extent.midY-size.height*0.5,
-                          width:size.width,height:size.height)
-        context.render(scaled,to:drawable.texture,commandBuffer:command,bounds:crop,colorSpace:rgb)
-        guard valid(id) else { return }
+        guard valid(id),let drawable = layer.nextDrawable(),valid(id),
+              CameraPreviewPixels.render(packet.pixels,framing:packet.framing,context:context,
+                                        texture:drawable.texture,command:command,rgb:rgb),valid(id) else { return }
         let completion = packet.completion
         let timestamp = packet.timestamp
         command.present(drawable)
@@ -88,7 +81,7 @@ nonisolated final class CameraFrameQueue: @unchecked Sendable {
                 DispatchQueue.main.async { [weak self] in
                     guard self?.valid(id)==true else { return }
                     let current = abs(ProcessInfo.processInfo.systemUptime-timestamp)<0.3
-                    completion(rendered && current ? overlay : nil)
+                    completion(rendered && current,rendered && current ? overlay : nil)
                 }
             }
             schedule()

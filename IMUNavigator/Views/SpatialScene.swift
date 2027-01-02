@@ -23,9 +23,79 @@ struct CameraFeed: UIViewRepresentable {
     let engine: SensorFusionEngine
     var revision: UInt64 = 0
 
-    final class Surface: UIView {
+    final class Surface: UIView, UIGestureRecognizerDelegate {
         override class var layerClass: AnyClass { CAMetalLayer.self }
         weak var renderer: Renderer?
+        private let button=UIButton(type:.system)
+        private let marker=UIImageView(image:UIImage(systemName:"viewfinder"))
+        private let notice=UILabel()
+        private var armed=false
+
+        override init(frame:CGRect) {
+            super.init(frame:frame)
+            var config=UIButton.Configuration.tinted()
+            config.image=UIImage(systemName:"camera.metering.center.weighted") ?? UIImage(systemName:"viewfinder")
+            config.cornerStyle = .capsule
+            config.baseForegroundColor = .white
+            config.baseBackgroundColor = .black
+            button.configuration=config
+            button.accessibilityIdentifier="camera.focusControl"
+            button.addTarget(self,action:#selector(toggle),for:.touchUpInside)
+            let stack=UIStackView(arrangedSubviews:[button,notice])
+            stack.axis = .horizontal; stack.alignment = .center; stack.spacing=5
+            stack.translatesAutoresizingMaskIntoConstraints=false
+            addSubview(stack)
+            NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:leadingAnchor,constant:6),
+                stack.topAnchor.constraint(equalTo:topAnchor,constant:6),stack.trailingAnchor.constraint(lessThanOrEqualTo:trailingAnchor,constant:-6),
+                button.widthAnchor.constraint(equalToConstant:44),button.heightAnchor.constraint(equalToConstant:44)])
+            notice.font = .preferredFont(forTextStyle:.caption1); notice.adjustsFontForContentSizeCategory=true
+            notice.textColor = .white; notice.backgroundColor = UIColor.black.withAlphaComponent(0.7); notice.numberOfLines=2
+            marker.tintColor = .systemYellow; marker.contentMode = .scaleAspectFit
+            marker.bounds.size=CGSize(width:34,height:34); marker.isUserInteractionEnabled=false
+            marker.isAccessibilityElement=false; addSubview(marker)
+            let tap=UITapGestureRecognizer(target:self,action:#selector(pick(_:))); tap.delegate=self; addGestureRecognizer(tap)
+            clearFocus()
+        }
+        required init?(coder:NSCoder) { nil }
+        fileprivate func clearFocus() {
+            armed=false; marker.isHidden=true; notice.isHidden=true
+            button.accessibilityLabel=L("选择相机对焦点"); button.accessibilityHint=L("停车后，可轻点实时画面请求此处自动对焦。")
+            button.accessibilityTraits.remove(.selected); button.accessibilityCustomActions=nil
+        }
+        @objc private func toggle() {
+            if armed {
+                clearFocus()
+                renderer?.endFocus { [weak self] ok in
+                    guard !ok,let self,!self.armed else { return }
+                    self.setNotice("无法恢复原对焦区域")
+                }
+                return
+            }
+            armed=true; button.accessibilityTraits.insert(.selected)
+            button.accessibilityLabel=L("恢复原对焦区域")
+            button.accessibilityCustomActions=[UIAccessibilityCustomAction(name:L("请求画面中央对焦"),target:self,selector:#selector(centerFocus))]
+            setNotice("停车后轻点画面，选择对焦区域")
+        }
+        private func setNotice(_ key:String) { notice.text=L(key); notice.isHidden=false }
+        @objc private func pick(_ gesture:UITapGestureRecognizer) {
+            select(gesture.location(in:self))
+        }
+        @objc private func centerFocus()->Bool { select(CGPoint(x:bounds.midX,y:bounds.midY)); return armed }
+        private func select(_ p:CGPoint) {
+            guard armed else { return }
+            marker.isHidden=true
+            setNotice("正在请求对焦区域")
+            guard let renderer else { setNotice("当前无法设置对焦区域"); return }
+            renderer.requestFocus(at:p) { [weak self] ok in
+                guard let self,self.armed else { return }
+                self.marker.center=p; self.marker.isHidden = !ok
+                self.setNotice(ok ? "已请求此处自动对焦" : "当前无法设置对焦区域")
+                UIAccessibility.post(notification:.announcement,argument:self.notice.text)
+            }
+        }
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
+            armed && touch.view === self
+        }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             renderer?.refresh()
@@ -40,7 +110,6 @@ struct CameraFeed: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface(frame:.zero)
-        view.isUserInteractionEnabled = false
         view.backgroundColor = .black
         view.renderer = context.coordinator
         context.coordinator.start(view)
@@ -53,7 +122,8 @@ struct CameraFeed: UIViewRepresentable {
         renderer.active = phase == .active
         renderer.refresh()
         let trail = renderer.trail
-        trail.origin = engine.worldOrigin
+        trail.origin = engine.transit || engine.presentation.riding ? nil : engine.worldOrigin
+        if trail.origin == nil { trail.display(nil) }
         trail.worldYaw = engine.worldYaw
         trail.lastTime = engine.visualTimestamp
         trail.destination = engine.guidanceTarget
@@ -84,6 +154,29 @@ struct CameraFeed: UIViewRepresentable {
         private var maxPixels: CGFloat = 1600
         private var lastStamp = -Double.infinity
         private var orientation: UIInterfaceOrientation?
+        #if DEBUG
+        #if targetEnvironment(simulator)
+        // Type-check the identical device validation code against the Apple SDK
+        // but never report a synthetic simulator image as hardware evidence.
+        private var verifyDeviceGeometry = false
+        #else
+        private var verifyDeviceGeometry = ProcessInfo.processInfo.arguments.contains("--verify-camera-frame-geometry")
+        #endif
+        #endif
+        private var viewport=CGSize.zero
+        private let pointFocus=CameraPointFocus()
+        private var displayed:(framing:CameraFraming,stamp:Double)?
+        func endFocus(completion:@escaping @MainActor @Sendable (Bool)->Void) { pointFocus.reset(completion:completion) }
+        func requestFocus(at p:CGPoint,completion:@escaping @MainActor @Sendable (Bool)->Void) {
+            guard active,let view,view.window != nil,view.bounds.size==viewport,
+                  orientation==view.window?.windowScene?.effectiveGeometry.interfaceOrientation,
+                  let config=session.configuration as? ARWorldTrackingConfiguration,config.isAutoFocusEnabled,
+                  let displayed,let target=CameraFocusTarget(tap:.init(p.x,p.y),viewport:.init(viewport.width,viewport.height),
+                     framing:displayed.framing,stamp:displayed.stamp,now:ProcessInfo.processInfo.systemUptime) else {
+                pointFocus.reset(); completion(false); return
+            }
+            pointFocus.request(target,completion:completion)
+        }
         var revision: UInt64?
         var active = false
 
@@ -114,6 +207,7 @@ struct CameraFeed: UIViewRepresentable {
 
         private func invalidate() {
             worker?.cancel()
+            displayed=nil; pointFocus.reset(); view?.clearFocus()
             trail.display(nil)
             lastStamp = -.infinity
         }
@@ -140,8 +234,9 @@ struct CameraFeed: UIViewRepresentable {
             guard min(bounds.width,bounds.height)>0 else { return }
             let scale = min(view.traitCollection.displayScale,maxPixels/max(bounds.width,bounds.height))
             let size = CGSize(width:(bounds.width*scale).rounded(),height:(bounds.height*scale).rounded())
-            let screen = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
-            if layer.drawableSize != size || orientation != screen {
+            let screen = view.window?.windowScene?.effectiveGeometry.interfaceOrientation
+            if layer.drawableSize != size || orientation != screen || viewport != bounds {
+                viewport=bounds
                 invalidate()
                 layer.drawableSize = size
                 orientation = screen
@@ -156,17 +251,20 @@ struct CameraFeed: UIViewRepresentable {
             }
             guard frame.timestamp>lastStamp else { return }
             lastStamp = frame.timestamp
-            let imageOrientation: CGImagePropertyOrientation
-            switch screen {
-            case .landscapeLeft: imageOrientation = .down
-            case .landscapeRight: imageOrientation = .up
-            case .portraitUpsideDown: imageOrientation = .left
-            default: imageOrientation = .right
+            guard screen != .unknown,let framing = CameraFraming(frame.displayTransform(for:screen,viewportSize:view.bounds.size)) else { return }
+            #if DEBUG
+            if verifyDeviceGeometry, case .normal = frame.camera.trackingState {
+                verifyDeviceGeometry=false
+                precondition(CameraFrameDeviceCheck.agreesWithCamera(frame),"Camera frame geometry disagrees with ARKit projection")
+                print("PASS live AR frame/projectPoint: four orientations, off-center selections and local depth axes")
             }
-            let projection = trail.snapshot(frame,size:view.bounds.size,orientation:screen)
-            let packet = CameraPacket(pixels:frame.capturedImage,orientation:imageOrientation,
-                                      projection:projection,timestamp:frame.timestamp) { [weak self] result in
+            #endif
+            let projection = trail.snapshot(frame,size:view.bounds.size,framing:framing)
+            let stamp=frame.timestamp // Never retain ARFrame in a completion.
+            let packet = CameraPacket(pixels:frame.capturedImage,framing:framing,
+                                      projection:projection,timestamp:stamp) { [weak self] shown,result in
                 guard let self,self.active,self.view?.window != nil else { return }
+                self.displayed=shown ? (framing,stamp) : nil
                 self.trail.display(self.trail.origin == nil ? nil : result)
             }
             worker.submit(packet)

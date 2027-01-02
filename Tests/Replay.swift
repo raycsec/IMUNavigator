@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(simd)
 import simd
+#endif
 
 @main struct Replay {
     static func verifyMovingPhoneStart() {
@@ -32,7 +34,7 @@ import simd
             precondition(n.stopped)
             for i in (hz+1)...(2*hz) { advance(i,2,true) }
             for i in (2*hz+1)...(12*hz) { advance(i,0,true) }
-            precondition(!n.stopped && abs(n.distance-21)<0.1)
+            precondition(!n.stopped && n.distance==0, "unanchored vehicle IMU cannot establish an absolute speed or distance")
             let p = n.position
             advance(1,2)
             advance(50*hz,1)

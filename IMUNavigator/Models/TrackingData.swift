@@ -49,6 +49,18 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
     
     var x: Double; var y: Double; var z: Double
     let speed: Double; var heading: Double
+    // Keep the numeric field for older readers. New readers distinguish unavailable,
+    // confirmed zero, and legacy archives whose ground-speed provenance is unknown.
+    // Nil preserves the historic handset-bearing convention. A fresh scalar
+    // ground speed alone does not supply a vehicle travel direction.
+    var vehicleCourseAvailable: Bool? = nil
+    var displayedHeading:Double? { vehicleCourseAvailable != false && heading.isFinite ? heading : nil }
+    var groundSpeedAvailable: Bool? = nil
+    var groundSpeedSource: String? = nil
+    var recordedSpeed: Double? {
+        guard groundSpeedAvailable != false, speed.isFinite, speed >= 0 else { return nil }
+        return speed
+    }
     let stepDisplacement: Double; let headingChange: Double
     var distanceFromStart: Double; var bearingFromStart: Double
     
@@ -70,6 +82,9 @@ nonisolated struct TrackingPoint: Codable, Identifiable {
     let latitude: Double?
     let longitude: Double?
     let gnssAccuracy: Double?
+    // nil stamp = pre-427 archive. A present stamp without a projection explicitly
+    // means no geographic estimate was available/allowed at acquisition time.
+    var mapStamp: TrackingMapStamp? = nil
     let gnssAltitude: Double?
     let barometerAltitude: Double?
     let acceleration: SIMD3<Double>?
@@ -89,4 +104,14 @@ nonisolated struct RouteRebase: Codable {
         let c = cos(angle), s = sin(angle)
         return shift + SIMD3(c*point.x-s*point.y, s*point.x+c*point.y, point.z)
     }
+}
+
+nonisolated struct TrackingMapStamp: Codable, Sendable {
+    var fixTime: Double?
+    var systemUsable: Bool?
+    var fused: SIMD2<Double>?
+    var fitAccuracy: Double?
+    var aligned = false
+    var weak = false
+    var clockEpoch: UInt64?
 }

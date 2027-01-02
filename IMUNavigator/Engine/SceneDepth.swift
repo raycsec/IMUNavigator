@@ -12,6 +12,20 @@ enum SceneDepth {
         return config
     }
 
+    // Synchronous, bounded 5×5 read only on selected low-rate speed frames.
+    // No stale async coverage value or preview cloud enters the speed filter.
+    static func centralRange(_ frame: ARFrame) -> Double? {
+        guard let buffers = DepthBuffers(frame) else { return nil }
+        var ranges = [Double]()
+        ranges.reserveCapacity(25)
+        buffers.inspect { read in
+            for y in -2...2 { for x in -2...2 {
+                if let value = read(0.5+Double(x)*0.02, 0.5+Double(y)*0.02) { ranges.append(Double(value)) }
+            } }
+        }
+        return PhoneSceneSpeed.centralRange(ranges)
+    }
+
     private static let meter = DepthCoverage()
     static func coverage(_ frame: ARFrame) -> Double? { meter.sample(frame) }
 }
@@ -124,7 +138,7 @@ nonisolated struct TrailProjection: @unchecked Sendable {
         let cx = Double(lens[2].x)/resolution.width, cy = Double(lens[2].y)/resolution.height
         let path = CGMutablePath()
         var target: CGPoint?
-        let inverseDisplay = transform.inverted()
+        let framing = CameraFraming(transform)
         func homogeneous(_ point: Vector) -> PhoneViewport.H {
             let p = point-origin
             let x = Float(p.x), y = Float(p.y)
@@ -137,8 +151,8 @@ nonisolated struct TrailProjection: @unchecked Sendable {
         func build(_ sample: (Double,Double) -> Float?) {
             func visible(_ uv: SIMD2<Double>, _ z:Double) -> Bool {
                 guard depth != nil else { return true }
-                let sensor = CGPoint(x:uv.x,y:uv.y).applying(inverseDisplay)
-                guard let hit = sample(sensor.x,sensor.y) else { return true }
+                guard let sensor = framing?.sensor(at:uv),
+                      let hit = sample(sensor.x,sensor.y) else { return true }
                 return z <= Double(hit)+0.18
             }
             func screen(_ p:SIMD2<Double>) -> CGPoint {
@@ -212,14 +226,14 @@ final class WorldTrail {
         view.addSubview(target)
     }
 
-    func snapshot(_ frame: ARFrame, size: CGSize, orientation: UIInterfaceOrientation) -> TrailProjection? {
+    func snapshot(_ frame: ARFrame, size: CGSize, framing: CameraFraming) -> TrailProjection? {
         guard let origin, !points.isEmpty || destination != nil,
               case .normal = frame.camera.trackingState,
               frame.timestamp-lastTime<0.26, frame.timestamp>=lastTime-0.04 else { return nil }
         return TrailProjection(points:points,breaks:breaks,destination:destination,origin:origin,yaw:worldYaw,
                                pose:frame.camera.transform,lens:frame.camera.intrinsics,
                                resolution:frame.camera.imageResolution,
-                               transform:frame.displayTransform(for:orientation,viewportSize:size),
+                               transform:framing.affine,
                                size:size,depth:DepthBuffers(frame))
     }
 

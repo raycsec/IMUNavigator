@@ -1,5 +1,12 @@
 import Foundation
+#if canImport(simd)
 import simd
+#else
+// Same standard-library SIMD arithmetic for standalone Linux replay (no Apple simd module).
+func dot<V: SIMD>(_ lhs: V, _ rhs: V) -> Double where V.Scalar == Double { (lhs * rhs).sum() }
+func length_squared<V: SIMD>(_ v: V) -> Double where V.Scalar == Double { dot(v, v) }
+func length<V: SIMD>(_ v: V) -> Double where V.Scalar == Double { sqrt(length_squared(v)) }
+#endif
 
 typealias Vector = SIMD3<Double>
 
@@ -36,18 +43,21 @@ private struct VehicleTrack {
     }
 
     private var pending: Sample?
-    private var anchor = -Double.infinity
+    private var anchor = -Double.infinity  // last accepted ground-speed sample
+    private(set) var lastDirection = -Double.infinity
     private var disturbedUntil = -Double.infinity
     private var direction: Vector?
     private(set) var age = 0.0
     private(set) var uncertainty = 0.0
     private(set) var hasGroundSpeedAnchor = false
+    private var everAnchored = false
     private(set) var exhausted = false
     private(set) var scalar: Double?
+    private(set) var stationaryAnchor = false
     var reacquiring: Bool { pending != nil }
 
     func needsValidation(at time: Double) -> Bool {
-        anchor.isFinite && time-anchor>3.5
+        everAnchored && anchor.isFinite && time-anchor>3.5
     }
 
     func consistent(stamp: Double, speed: Double, course: Vector?) -> Int {
@@ -66,14 +76,23 @@ private struct VehicleTrack {
         return count>=3
     }
 
-    mutating func accepted(time: Double, scalar: Double?) {
+    mutating func accepted(time: Double, scalar: Double?, stationary: Bool = false) {
         anchor = time
         hasGroundSpeedAnchor = true
+        everAnchored = true
         self.scalar = scalar
+        stationaryAnchor = stationary
+        if stationary || scalar != nil {
+            // A new magnitude without course gives no evidence for keeping
+            // the old heading (a U-turn has the same scalar measurements).
+            direction = nil
+            lastDirection = -.infinity
+        } else { lastDirection = time }
         pending = nil
         exhausted = false
         age = 0
-        uncertainty = 0
+        // Speed/course isn't a position observation. In particular an unsigned
+        // measurement cannot erase the spatial uncertainty of earlier motion.
     }
 
     mutating func gap() {
@@ -82,24 +101,29 @@ private struct VehicleTrack {
         scalar = nil
         pending = nil
         direction = nil
+        lastDirection = -.infinity
     }
 
     mutating func update(time: Double, dt: Double, mounted: Bool, speed: Double, sigma: Double) {
         if !anchor.isFinite { anchor = time }
         age = max(0,time-anchor)
         if let p = pending, time-p.time>3.5 { pending = nil }
-        if age>1 {
+        if scalar != nil && age<2 {
+            // Unobserved direction: the possible displacement grows by the
+            // measured travel even while the scalar itself is very precise.
+            uncertainty += dt*hypot(speed,sigma)
+        } else if age>1 {
             let drift = (mounted ? 0.035 : 0.09)*age
             let heading = min(1,(mounted ? 0.004 : 0.025)*age)
             uncertainty += dt*min(130,hypot(sigma,hypot(drift,speed*heading)))
         }
         // A stationary IMU cannot distinguish cruise from a stop.
-        if age>(mounted ? 120 : 60) { exhausted = true; scalar = nil; direction = nil }
+        if (scalar != nil && age>=2) || age>(mounted ? 120 : 60) { exhausted = true; scalar = nil; direction = nil }
     }
 
     mutating func propagate(_ old: Vector, acceleration: Vector, gyro: Vector?, gravity: Vector,
                             time: Double, dt: Double, mounted: Bool) -> Vector {
-        if exhausted || scalar != nil { return .zero }
+        if !hasGroundSpeedAnchor || exhausted || scalar != nil || stationaryAnchor { return .zero }
         let speed = hypot(old.x,old.y)
         let rate = gyro ?? .zero
         let g = length(gravity)
@@ -148,7 +172,19 @@ struct Navigation {
     private var track = VehicleTrack()
     var outageSeconds: Double { track.age>=2 ? track.age : 0 }
     var coastExhausted: Bool { track.exhausted }
-    var hasGroundSpeedAnchor: Bool { track.hasGroundSpeedAnchor && track.scalar == nil }
+    var hasGroundSpeedAnchor: Bool { track.hasGroundSpeedAnchor && track.lastDirection.isFinite && track.scalar == nil && !track.stationaryAnchor && !track.exhausted }
+    // Route coasting has its own error budget. It cannot keep the *current*
+    // speed readout alive for 60–120 s just because IMU callbacks continue.
+    var coastReadoutDeadline: Double? {
+        guard isRiding, hasGroundSpeedAnchor, !track.reacquiring, !track.exhausted else { return nil }
+        return track.lastDirection.isFinite ? track.lastDirection + 4 : nil
+    }
+    mutating func discardGroundAnchor() {
+        appliedFix = -.infinity
+        track = VehicleTrack()
+        speedOnly = nil
+        if isRiding { velocity = .zero }
+    }
     var vehicleUncertainty: Double { track.uncertainty }
     var reacquiring: Bool { track.reacquiring }
     private(set) var isRiding = false
@@ -291,7 +327,9 @@ struct Navigation {
                        groundSpeed: Double? = nil, footActivity: Bool = false, manualVehicle: Bool = false,
                        forceGap: Bool = false, sessionYaw: Double = 0,
                        vehicleGyro: Vector? = nil, vehicleMounted: Bool = false,
-                       pressureMotion: Bool = false, resolvedVehicle: Bool? = nil) -> Double {
+                       pressureMotion: Bool = false, resolvedVehicle: Bool? = nil,
+                       groundUptime: Double? = nil, independentStop: Bool = false, footSceneStill: Bool = false,
+                       groundedSceneVelocity: Vector? = nil) -> Double {
         guard time.isFinite, time > last || (forceGap && time == last), length(acceleration).isFinite else { return 0 }
         let dt = time-last
         last = time
@@ -312,7 +350,9 @@ struct Navigation {
             return 0
         }
         let measured = groundSpeed ?? gnss.map { hypot($0.x,$0.y) }
-        var speed = measured.flatMap { $0>=0 && $0<130 && fixTime.isFinite && fixTime>=appliedFix ? $0 : nil }
+        let sampled = groundUptime ?? time
+        let freshGround = sampled.isFinite && (0.0..<2.0).contains(time-sampled)
+        var speed = measured.flatMap { freshGround && $0>=0 && $0<130 && fixTime.isFinite && fixTime>=appliedFix ? $0 : nil }
         let course = gnss.flatMap { $0.x.isFinite && $0.y.isFinite && hypot($0.x,$0.y)<130 ? Vector($0.x,$0.y,0) : nil }
         let returning = isRiding && track.needsValidation(at:time) && (resolvedVehicle ?? (!footActivity || manualVehicle))
         if returning, let value = speed {
@@ -323,7 +363,6 @@ struct Navigation {
         let newFix = speed != nil && fixTime>appliedFix
         let firstGroundFix = newFix && !appliedFix.isFinite
         let lowSpeed = (speed ?? .infinity)<=0.25 && fixSigma<=0.7
-        if returning && newFix { track.accepted(time:time,scalar:nil) }
         let riding = resolvedVehicle ?? self.riding(at:time,vehicle:vehicle,manualVehicle:manualVehicle,
                                  footActivity:footActivity,groundSpeed:speed,fixTime:fixTime,fixSigma:fixSigma)
         if !riding || manualVehicle || lowSpeed { vehicleUntil = -.infinity }
@@ -343,8 +382,8 @@ struct Navigation {
         }
         if riding {
             if newFix {
-                let unlocated = course == nil && !lowSpeed && (hypot(velocity.x,velocity.y)<0.6 || track.exhausted)
-                track.accepted(time:time,scalar:unlocated ? speed : nil)
+                let unlocated = course == nil && !lowSpeed
+                track.accepted(time:sampled,scalar:unlocated ? speed : nil,stationary:lowSpeed)
             }
             track.update(time:time,dt:dt,mounted:vehicleMounted,speed:track.scalar ?? length(velocity),sigma:sqrt(variance))
             speedOnly = track.scalar
@@ -352,10 +391,20 @@ struct Navigation {
         }
         if visualReady && time-visualTime >= 0.12 { disconnect() }
         usedVisual = !riding && visualReady && abs(time-visualTime)<0.12
-        let moving = (riding && !lowSpeed) || walking || footActivity || steps != nil || (speed ?? 0)>0.6
-            || (usedVisual && length(visualVelocity) > 0.10)
+        let stillScene = footSceneStill && !riding && usedVisual && steps == nil &&
+            hypot(visualVelocity.x,visualVelocity.y)<0.10 && abs(visualVelocity.z)<0.15 &&
+            (speed == nil || lowSpeed)
+        let moving = !stillScene && ((riding && !lowSpeed) || walking || footActivity || steps != nil || (speed ?? 0)>0.6
+            || (usedVisual && length(visualVelocity) > 0.10))
         quietTime = quiet && !moving ? quietTime+dt : 0
-        stopped = zupt && quietTime >= 0.65
+        // A precise external stop observes horizontal velocity itself, not merely
+        // low acceleration. Apply it to the estimator even if optional IMU ZUPT
+        // is off. An expired, ambiguous or still-under-validation fix cannot
+        // hold the stop, nor can a still passenger cabin. IMU quietness guards
+        // against applying a pre-departure stop while accelerating again.
+        let observedStop = independentStop && lowSpeed && quiet && !walking && !footActivity &&
+            (!usedVisual || hypot(visualVelocity.x,visualVelocity.y)<0.18)
+        stopped = observedStop || ((zupt || stillScene) && quietTime >= 0.65)
         let target = stopped && quietTime > 1.5 ? acceleration : nil
         corrected = acceleration
         if learn { corrected -= bias.estimate(gravity: gravity,target: target,dt: dt) }
@@ -374,6 +423,7 @@ struct Navigation {
             if visualAnchor != nil { visualPosition.z += shift }
         }
         if stopped {
+            if observedStop { speedOnly = nil }
             velocity = .zero
             variance = 0.01
             covariance = 0
@@ -414,7 +464,20 @@ struct Navigation {
                 covariance = 0
             }
             appliedVisual = visualTime
-            correct(visualVelocity,noise:max(0.001,visualNoise),learn:learn && !first)
+            // A scene-window estimate and the instantaneous AR pose share a
+            // trajectory. Form ONE visual innovation; don't shrink covariance
+            // twice merely because LiDAR corroborated part of this interval.
+            var measured = visualVelocity
+            var noise = max(0.001,visualNoise)
+            if let scene = groundedSceneVelocity {
+                let difference = hypot(scene.x-measured.x,scene.y-measured.y)
+                if difference<0.65 && hypot(scene.x,scene.y)<4.5 {
+                    measured.x += 0.25*(scene.x-measured.x)
+                    measured.y += 0.25*(scene.y-measured.y)
+                }
+                noise += min(0.25,0.2*difference*difference)
+            }
+            correct(measured,noise:noise,learn:learn && !first)
         } else if !usedVisual, !hasStep, let speed {
             let horizontal = hypot(velocity.x,velocity.y)
             if course == nil && !lowSpeed { speedOnly = hypot(speed,velocity.z) }
@@ -436,10 +499,25 @@ struct Navigation {
                         velocity = observation
                         variance = noise
                         covariance = 0
-                    } else { correct(observation,noise:noise,learn:false) }
+                    } else {
+                        // Calibrate only with a distinct precise directional fix,
+                        // never by replaying scalar speed or a disturbed handheld
+                        // vehicle rotation. The innovation gate inside correct
+                        // suppresses outliers before coupling velocity to bias.
+                        let teachesBias = learn && course != nil && fixSigma<=0.65 &&
+                            (!riding || (vehicleMounted && length(vehicleGyro ?? .zero)<0.25))
+                        correct(observation,noise:noise,learn:teachesBias)
+                    }
                 }
             }
         } else if !usedVisual { residual = .zero }
+        // One independent precise, directional fix can correct a walking VIO
+        // velocity even on a camera tick; neither a held fix nor scalar speed
+        // alone establishes a bearing. Reject unresolved scene/GNSS conflicts.
+        if usedVisual, newFix, let course, fixSigma<=0.65,
+           hypot(course.x-visualVelocity.x,course.y-visualVelocity.y)<0.55+1.5*fixSigma {
+            correct(Vector(course.x,course.y,velocity.z),noise:max(0.04,fixSigma*fixSigma),learn:learn)
+        }
         if hasStep, let steps {
             pdrActive = true
             velocity.x = steps.x/dt
@@ -474,6 +552,7 @@ struct Navigation {
             }
         }
         var delta = (old+velocity)*(0.5*dt)
+        if riding && track.scalar != nil { delta.x=0; delta.y=0 }
         if usedVisual {
             // Explicit intermediate types avoid Intel Swift 6 constraint-solver
             // timeout; original evaluation order and numerical operations are unchanged.

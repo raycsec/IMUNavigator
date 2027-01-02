@@ -262,13 +262,21 @@ final class VelocityFusion {
         let groundTime: Double?
     }
 
-    private func teacher(time: Double, visual: Bool, fix: GroundObservation?, prior: Double) -> Reference? {
+    private func teacher(time: Double, visual: Bool, fix: GroundObservation?, prior: Double, measuredScene: Vector?) -> Reference? {
         guard mode == .navigation, time-lastDiagnostic>=1, time-lastTurn>=1 else { return nil }
         if visual && !background, time-inertialMotion<0.6,
            let v = history.velocity(ending:time), let current = visualReference, time-visualMotion<0.45 {
             let xy = SIMD2(v.x,v.y)
             if length(xy)>0.4, length(xy)<3.5, hypot(current.x-xy.x,current.y-xy.y)<0.8 {
-                return Reference(velocity:xy,groundTime:nil)
+                // Cross-check the short, range-tested pose displacement against
+                // the model's full 1 s input interval. Do not calibrate through a
+                // speed transition or drag the predictor toward a passenger cabin.
+                if let s=measuredScene {
+                    let recent=SIMD2(s.x,s.y)
+                    if length(recent-xy)<0.45 {
+                        return Reference(velocity:0.75*xy+0.25*recent,groundTime:nil)
+                    }
+                } else { return Reference(velocity:xy,groundTime:nil) }
             }
         }
         // Merely having the camera open must not starve calibration. Fall back
@@ -281,7 +289,7 @@ final class VelocityFusion {
     func tick(time: Double, rotation: simd_quatd, force: Vector, gyro: Vector,
               specific: Vector, globalRate: Vector, walking: Bool, riding: Bool,
               fix: GroundObservation?, visual: Bool, hot: Bool, yaw: Double,
-              diagnostics: Bool = false) -> Vector? {
+              diagnostics: Bool = false, measuredScene: Vector? = nil) -> Vector? {
         confidence = 0
         choice = "旁路"
         guard context.acceptsWork, time.isFinite, time>lastTime else { return nil }
@@ -306,7 +314,7 @@ final class VelocityFusion {
         excitation = min(0.3,max(0,excitation+min(dt,0.04)*(linear>0.28 && linear<12 ? 1 : -0.7)))
         if excitation>=0.12 { inertialMotion = time }
         if walking { lastWalking = time }
-        if let fix, fix.time>groundStamp { groundStamp = fix.time; groundArrival = time }
+        if let fix, fix.time>groundStamp { groundStamp = fix.time; groundArrival = fix.measuredUptime ?? time }
         let moving = time-inertialMotion<0.5
         let cameraMotion = visual && !background && time-visualMotion<0.45
         let active = riding ? (fix?.speed ?? 1)>0.25 : time-lastWalking<0.5 || cameraMotion || moving
@@ -355,7 +363,7 @@ final class VelocityFusion {
             if mode != .idle, fresh, !short.busy, !background || supervised || calibrated, time-lastShortRequest>=cadence,
                let first = shortWindow.first, time-first.timestamp>=0.995 {
                 lastShortRequest = time
-                let ref = teacher(time:time,visual:useVisual,fix:fix,prior:short.lastFix)
+                let ref = teacher(time:time,visual:useVisual,fix:fix,prior:short.lastFix,measuredScene:measuredScene)
                 if let time = ref?.groundTime { short.lastFix = time }
                 short.busy = true
                 if short.raw == nil { short.reason = .pending }
@@ -383,7 +391,7 @@ final class VelocityFusion {
                 windowRotation = rotation
                 let supervised = groundTeacher && groundStamp>sequence.lastFix && time-groundArrival<=1 && time-lastTurn>=1
                 if mode != .idle && fresh && !sequence.busy && (!background || supervised || sequenceGate.valid(at:time,vehicle:riding)) {
-                    let ref = teacher(time:time,visual:useVisual,fix:fix,prior:sequence.lastFix)
+                    let ref = teacher(time:time,visual:useVisual,fix:fix,prior:sequence.lastFix,measuredScene:measuredScene)
                     if let time = ref?.groundTime { sequence.lastFix = time }
                     sequence.busy = true
                     if sequence.raw == nil { sequence.reason = .pending }

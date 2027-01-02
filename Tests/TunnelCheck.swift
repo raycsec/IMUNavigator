@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(simd)
 import simd
+#endif
 
 @main struct TunnelCheck {
     static func sample(_ nav: inout Navigation, _ t: Double, course: Vector? = nil,
@@ -82,10 +84,10 @@ import simd
         sample(&nav,0)
         sample(&nav,0.01,speed:15,stamp:1)
         for i in 2...6000 { sample(&nav,Double(i)/100) }
-        precondition(nav.position == .zero && abs(nav.distance-900)<0.01 && nav.vehicleCourse==nil)
+        precondition(nav.position == .zero && abs(nav.distance-30)<0.2 && nav.vehicleCourse==nil)
         for i in 6001...9000 { sample(&nav,Double(i)/100) }
         precondition(nav.coastExhausted && !nav.stopped && nav.isRiding)
-        precondition(nav.position == .zero && abs(nav.distance-900)<0.2)
+        precondition(nav.position == .zero && abs(nav.distance-30)<0.2)
     }
 
     static func verifyStop() {

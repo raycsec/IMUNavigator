@@ -4,6 +4,27 @@ import CoreGraphics
 
 final class SliderUITests: XCTestCase {
     @MainActor
+    func testCameraFocusControlWithoutHardware() {
+        continueAfterFailure=false
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        // Show the real camera Surface alongside the simulator point-cloud fixture.
+        // No camera/session/hardware focus success is simulated.
+        app.launchArguments=["--preview-route","--preview-depth","--preview-camera-controls",
+                             "-AppleLanguages","(en)","-AppleLocale","en_US"]
+        app.launch(); defer { app.terminate() }
+        let control=app.buttons["camera.focusControl"]
+        XCTAssertTrue(control.waitForExistence(timeout:15))
+        let status=app.staticTexts["Cannot set a focus area right now"]
+        let point=control.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).withOffset(CGVector(dx:8,dy:59))
+        point.tap(); XCTAssertFalse(status.exists,"Ordinary preview touches must not request focus.")
+        control.tap()
+        XCTAssertEqual(control.label,"Restore Original Focus Area")
+        point.tap(); XCTAssertTrue(status.waitForExistence(timeout:6))
+        XCTAssertFalse(app.staticTexts["Autofocus requested here"].exists)
+        control.tap(); XCTAssertEqual(control.label,"Choose Camera Focus Point"); XCTAssertFalse(status.exists)
+    }
+
+    @MainActor
     private func openInspector(_ app: XCUIApplication) -> XCUIElement {
         let open = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@", "settings.alignment", "空间对齐")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout:20), "Settings did not open")
@@ -357,6 +378,51 @@ final class SliderUITests: XCTestCase {
         print("PASS orbit statistics visible and expandable while retracing")
     }
 
+    /// No tile download, external location or private journey is required for these
+    /// assertions. The app decodes an actual test archive and builds the same Map.
+    @MainActor
+    func testGeographicOverlayAndFocus() {
+        continueAfterFailure=false
+        let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
+        defer { app.terminate() }
+        func element(_ id:String)->XCUIElement {
+            app.descendants(matching:.any).matching(identifier:id).firstMatch
+        }
+        func open(_ fixture:String, archive:Bool) {
+            app.launchArguments=["--preview-route","--map-fixture-"+fixture,"-recordGNSS","YES",
+                                 "-AppleLanguages","(en)","-AppleLocale","en_US"]
+            if archive { app.launchArguments.append("--preview-archive") }
+            app.launch()
+            let tab=app.buttons[archive ? "Map" : "Map View"].firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout:18),app.debugDescription)
+            tab.tap()
+            XCTAssertTrue(element("map.legend.system").waitForExistence(timeout:8),app.debugDescription)
+        }
+        open("dual",archive:true)
+        XCTAssertTrue((element("map.legend.system").value as? String)?.contains("±2.0 m")==true,app.debugDescription)
+        XCTAssertTrue((element("map.legend.fused").value as? String)?.contains("Fit 4.0 m")==true,app.debugDescription)
+        let focus=element("map.focus")
+        focus.tap(); app.buttons["Center last fused estimate"].firstMatch.tap()
+        XCTAssertEqual(focus.value as? String,"Center last fused estimate")
+        focus.tap(); app.buttons["Center last location fix"].firstMatch.tap()
+        XCTAssertEqual(focus.value as? String,"Center last location fix")
+        focus.tap(); app.buttons["Fit Track"].firstMatch.tap()
+        XCTAssertEqual(focus.value as? String,"Fit Track")
+        let shot=XCTAttachment(screenshot:app.screenshot());shot.name="Trip map · both recorded layers";shot.lifetime = .keepAlways;add(shot)
+        app.terminate()
+        open("system",archive:false) // completed trip dashboard; not a fake live sensor session
+        XCTAssertTrue((element("map.legend.fused").value as? String)?.contains("No georeferenced estimate")==true)
+        XCTAssertTrue((element("map.legend.system").value as? String)?.contains("±2.0 m")==true)
+        app.terminate()
+        open("fused",archive:true)
+        XCTAssertTrue((element("map.legend.system").value as? String)?.contains("No usable fix")==true)
+        XCTAssertTrue((element("map.legend.fused").value as? String)?.contains("Fit 4.0 m")==true)
+        app.terminate()
+        open("empty",archive:true)
+        XCTAssertTrue(app.staticTexts["Waiting for a valid track"].exists,app.debugDescription)
+        XCTAssertFalse(focus.exists)
+    }
+
     @MainActor
     func testPersonalReturnReadouts() {
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
@@ -437,7 +503,7 @@ final class SliderUITests: XCTestCase {
         // Scope assertions to the actual dashboard control. Values in the diagnostics
         // view, Apple log output, or an artificial test label cannot satisfy this gate.
         let cases = [("moving",["14.2","Location"]),("stop",["0.0","Stationary"]),
-                     ("wait",["Awaiting speed"]),("stale",["Awaiting update"])]
+                     ("wait",["Awaiting speed","No reliable ground speed"]),("stale",["Awaiting update","Reading expired"])]
         for (fixture, tokens) in cases {
             app.launchArguments = ["--preview-phone-speed-"+fixture] + locale
             app.launch()
@@ -455,6 +521,22 @@ final class SliderUITests: XCTestCase {
             screen.name = "Passenger speed • "+fixture; screen.lifetime = .keepAlways; add(screen)
             app.terminate()
         }
+        // Stop the actual navigation session. A synthetic path provides a known
+        // final stored sample (1.4 m/s), independent of the live 14.2 m/s fixture.
+        app.launchArguments = ["--preview-route","--preview-return","--preview-phone-speed-moving"] + locale
+        app.launch()
+        let stop = app.buttons["Stop"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout:12))
+        stop.tap()
+        let card = app.buttons["navigation.readings"]
+        let archived = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+            let child = app.descendants(matching:.any).matching(identifier:"navigation.finalSpeed").firstMatch
+            let label = card.label+" "+(child.exists ? child.label : "")
+            return label.contains("Final recorded speed") && label.contains("1.4")
+        },object:card)
+        XCTAssertEqual(XCTWaiter.wait(for:[archived],timeout:8),.completed,
+                       "Ending recording must not present a fabricated stationary observation")
+        app.terminate()
     }
 
     @MainActor

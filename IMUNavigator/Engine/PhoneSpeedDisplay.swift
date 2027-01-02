@@ -4,11 +4,11 @@ import Foundation
 /// speed does not imply a usable position, heading, or ability to resume a route.
 struct PhoneSpeedDisplay: Sendable {
     enum Source: String, Sendable {
-        case location = "定位测速", stationary = "静止", visual = "视觉测速"
+        case location = "定位测速", stationary = "静止", visual = "视觉测速", depthVisual = "深度辅助视觉测速"
         case steps = "步行估算", model = "模型估算", coast = "惯性推算"
         case waiting = "待测速", stale = "等待更新"
 
-        var estimated: Bool { self == .coast || self == .steps || self == .model || self == .visual }
+        var estimated: Bool { self == .coast || self == .steps || self == .model || self == .visual || self == .depthVisual }
     }
     struct Reading: Equatable, Sendable {
         let speed: Double?
@@ -43,23 +43,53 @@ struct PhoneSpeedDisplay: Sendable {
     }
 
     mutating func observeLocal(speed: Double, time: Double, riding: Bool, anchoredCoast: Bool,
-                               stopped: Bool, visual: Bool, steps: Bool, model: Bool) {
+                               stopped: Bool, visual: Bool, steps: Bool, model: Bool,
+                               pedestrian: Bool = true, depthAssisted: Bool = false,
+                               coastDeadline: Double? = nil, verifiedSceneStop: Bool = false) {
         guard speed.isFinite, speed>=0, speed<130, time.isFinite else { local = nil; return }
         let source: Source?
         if riding {
-            // Stillness relative to the passenger's seat cannot prove a ground stop.
             source = anchoredCoast && speed>0.25 ? .coast : nil
-        } else if stopped { source = .stationary }
-        else if visual { source = .visual }
+        } else if !pedestrian { source = nil }
+        else if stopped && verifiedSceneStop && visual { source = .visual }
+        else if speed<=0.08 { source = nil } // no local source asserts absolute zero
+        else if visual { source = depthAssisted ? .depthVisual : .visual }
         else if model { source = .model }
         else if steps { source = .steps }
         else { source = nil }
-        local = source.map { Sample(reading:.init(speed:$0 == .stationary ? 0 : speed,source:$0),time:time,validity:1.0) }
+        let ttl = source == .coast ? min(1,(coastDeadline ?? (time+1))-time) :
+            (visual ? 0.6 : 1.0)
+        guard ttl>0 else { local = nil; return }
+        local = source.map { Sample(reading:.init(speed:verifiedSceneStop && stopped && visual ? 0 : speed,source:$0),time:time,validity:ttl) }
     }
 
+    private func selected(at now: Double) -> Sample? {
+        if let location, location.current(now) { return location }
+        if let local, local.current(now) { return local }
+        return nil
+    }
+
+    func measuredAt(at now: Double) -> Double? { selected(at:now)?.time }
+    func validUntil(at now: Double) -> Double? { selected(at:now).map { $0.time+$0.validity } }
+
     func reading(at now: Double) -> Reading {
-        if let location, location.current(now) { return location.reading }
-        if let local, local.current(now) { return local.reading }
-        return location == nil && local == nil ? .waiting : .stale
+        selected(at:now)?.reading ?? (location == nil && local == nil ? .waiting : .stale)
+    }
+}
+
+/// Called only for actual acquisition ticks. Distance/time cadence controls
+/// ordinary rows, not evidence-edge rows: one write on a transition, none for
+/// a repeated expiry or held stop. A legacy unmarked point is not evidence.
+enum PhoneSpeedArchiveGate {
+    private enum State { case unknown, moving, measuredStop, estimatedStop }
+    private static func state(_ available:Bool, _ speed:Double?, _ source:String?) -> State {
+        guard available, let speed, speed.isFinite else { return .unknown }
+        guard speed==0 else { return .moving }
+        return source==PhoneSpeedDisplay.Source.stationary.rawValue ? .measuredStop : .estimatedStop
+    }
+    static func shouldSave(regular:Bool, reading:PhoneSpeedDisplay.Reading,
+                           lastAvailable:Bool?, lastSpeed:Double?, lastSource:String?) -> Bool {
+        guard !regular, let lastAvailable else { return true }
+        return state(lastAvailable,lastSpeed,lastSource) != state(reading.speed != nil,reading.speed,reading.source.rawValue)
     }
 }
