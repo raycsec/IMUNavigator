@@ -28,7 +28,9 @@ import simd
         let permit=TripRGBDStartPermit(), mailbox=TripRGBDMailbox()
         lease=permit;stopped=onState;lastDiagnostic=""
         backgroundObserver=NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,
-            object:nil,queue:nil) { _ in permit.enteredBackground() }
+            object:nil,queue:nil) { [worker] _ in
+                if permit.enteredBackground() { worker.abandonPending(permit) }
+            }
         onState(.starting)
         // Perform a second actual application-state check *after* the blocking
         // session configuration, not merely when the user first leaves.
@@ -253,9 +255,21 @@ private nonisolated final class TripRGBDWorker: @unchecked Sendable {
             let error=note.userInfo?[AVCaptureSessionErrorKey] as? NSError
             lost(.failed,error?.localizedDescription ?? "capture runtime error")
         })
+        observers.append(n.addObserver(forName:AVCaptureSession.didStopRunningNotification,object:s,queue:nil){ _ in
+            lost(.interrupted,"system stopped capture session")
+        })
+        observations.append(s.observe(\.isMultitaskingCameraAccessEnabled,options:[.new]){session,_ in
+            if !session.isMultitaskingCameraAccessEnabled {lost(.unsupported,"system disabled multitasking camera access")}
+        })
         observations.append(s.observe(\.isMultitaskingCameraAccessSupported,options:[.new]){session,_ in
             if !session.isMultitaskingCameraAccessSupported {lost(.unsupported,"system revoked multitasking camera support")}
         })
+    }
+    func abandonPending(_ permit:TripRGBDStartPermit) {
+        q.async { [weak self] in
+            guard let self,self.owner === permit else {return}
+            self.finish(.unprepared,"entered background before native start; released pending configuration")
+        }
     }
     func stop(_ done:@escaping @Sendable ()->Void) {q.async { [self] in release();done() }}
     private func finish(_ state:TripRGBDCaptureState,_ reason:String) {

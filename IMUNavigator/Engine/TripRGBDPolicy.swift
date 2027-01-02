@@ -21,7 +21,10 @@ nonisolated final class TripRGBDStartPermit: @unchecked Sendable {
     private var cancelled = false, startOpen = true
     var canConfigure: Bool { lock.withLock { !cancelled && startOpen } }
     var valid: Bool { lock.withLock { !cancelled } }
-    func enteredBackground() { lock.withLock { startOpen = false } }
+    /// Returns true if an unstarted native configuration now needs immediate disposal.
+    @discardableResult func enteredBackground()->Bool {
+        lock.withLock {let pending = !cancelled && startOpen;startOpen=false;return pending}
+    }
     func cancel() { lock.withLock { cancelled = true; startOpen = false } }
     func takeStart() -> Bool {
         lock.withLock {

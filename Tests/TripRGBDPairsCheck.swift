@@ -31,9 +31,9 @@ import Foundation
             let r=TripRGBDMetrics.read(raw,width:2,height:2,rowBytes:8)!
             precondition(r.0==0 && r.1==nil)
         }
-        let early=TripRGBDStartPermit();early.enteredBackground();precondition(!early.takeStart())
+        let early=TripRGBDStartPermit();precondition(early.enteredBackground() && !early.takeStart())
         let active=TripRGBDStartPermit();precondition(active.takeStart() && !active.takeStart())
-        active.enteredBackground();precondition(active.valid);active.cancel();precondition(!active.valid)
+        precondition(!active.enteredBackground() && active.valid);active.cancel();precondition(!active.valid)
         let stopFirst=TripRGBDStartPermit();stopFirst.cancel();precondition(!stopFirst.canConfigure && !stopFirst.takeStart())
         let mailbox=TripRGBDMailbox()
         for i in 0..<10000 {
