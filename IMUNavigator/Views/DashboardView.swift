@@ -99,7 +99,7 @@ private struct NavigationWorkspace: View, Equatable {
                 if !recording && !hasPath {
                     DepartureView(engine:engine,map:engine.localization,display:$display,
                                   controls:{ sheet = .controls },details:{ sheet = .details },
-                                  start:begin,calibrate:{ sheet = .calibration }))
+                                  start:begin,calibrate:{ sheet = .calibration })
                 } else if vertical == .compact {
                     HStack(spacing:16) {
                         if stagePresented { stage } else { Spacer() }
