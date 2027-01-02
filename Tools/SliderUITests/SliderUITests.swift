@@ -4,6 +4,39 @@ import Foundation
 import CoreGraphics
 
 final class SliderUITests: XCTestCase {
+    /// A control in the app's AX tree need not own the foreground. Only the
+    /// known system Motion & Fitness sheet is resolved on this English test
+    /// simulator. Don't dismiss app alerts (including motion unavailable).
+    @MainActor
+    func requireInteractiveForeground(_ app: XCUIApplication) {
+        let spring = XCUIApplication(bundleIdentifier:"com.apple.springboard")
+        let alert = spring.alerts.firstMatch
+        if alert.waitForExistence(timeout:2) {
+            let known = spring.alerts.matching(NSPredicate(format:
+                "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "IMUNavigator","Motion & Fitness")).firstMatch
+            guard known.exists, known.buttons["Allow"].isHittable else {
+                XCTFail("Unexpected system interruption: "+spring.debugDescription); return
+            }
+            known.buttons["Allow"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout:8),spring.debugDescription)
+        }
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:8),
+                      "Not foreground: app state=\(app.state.rawValue); "+spring.debugDescription)
+        XCTAssertFalse(alert.exists,spring.debugDescription)
+    }
+
+    @MainActor
+    private func departureScreen(_ app: XCUIApplication) -> XCUIElement {
+        let start = app.buttons["navigation.depart"]
+        XCTAssertTrue(start.waitForExistence(timeout:15),app.debugDescription)
+        requireInteractiveForeground(app)
+        // coreNavMode establishes a read-only scenario; the moving-calibration
+        // setting itself has no launch override and remains writable in the UI.
+        XCTAssertEqual(start.label,"Start camera-free recording now",app.debugDescription)
+        XCTAssertTrue(start.isHittable,app.debugDescription)
+        return start
+    }
+
     /// Real departure, settings switch and skip button. A simulator without
     /// factory motion sensors must refuse to fabricate a recording. The
     /// portable replay exercises the numerical acquisition path separately.
@@ -13,21 +46,34 @@ final class SliderUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         app.launchArguments=["-coreNavMode","Blind Mode","-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch(); defer { app.terminate() }
-        let start = app.buttons["navigation.depart"]
-        XCTAssertTrue(start.waitForExistence(timeout:15))
+        _ = departureScreen(app)
         let staticOption = app.buttons["departure.static"]
-        XCTAssertTrue(staticOption.exists); staticOption.tap()
+        XCTAssertTrue(staticOption.exists && staticOption.isHittable,app.debugDescription); staticOption.tap()
         let skip = app.buttons["calibration.skipStatic"]
         let toggle = app.switches["calibration.online"]
-        XCTAssertTrue(skip.waitForExistence(timeout:10))
+        XCTAssertTrue(skip.waitForExistence(timeout:10),app.debugDescription)
         XCTAssertTrue(toggle.exists)
         XCTAssertTrue(app.buttons["calibration.static"].exists)
         let initial = toggle.value as? String
         XCTAssertTrue(initial=="0" || initial=="1")
+        // Skip must be exercised with calibration off. Restore an initially
+        // enabled preference through the real departure switch after this run.
+        defer {
+            if initial=="1" {
+                app.terminate(); app.launch()
+                _ = departureScreen(app)
+                let on = app.switches["departure.online"]
+                XCTAssertTrue(on.exists && on.isHittable,app.debugDescription)
+                if on.value as? String == "0" { on.tap() }
+                XCTAssertEqual(on.value as? String,"1",app.debugDescription)
+            }
+        }
         toggle.tap()
         XCTAssertEqual(toggle.value as? String,initial=="0" ? "1" : "0")
         if toggle.value as? String == "1" { toggle.tap() }
         XCTAssertEqual(toggle.value as? String,"0")
+        requireInteractiveForeground(app)
+        XCTAssertTrue(skip.isHittable,app.debugDescription)
         skip.tap()
         let unavailable=app.staticTexts["Motion data is unavailable on this device. Recording has not started."]
         let status=app.descendants(matching:.any)["calibration.movingStatus"].firstMatch
@@ -42,15 +88,22 @@ final class SliderUITests: XCTestCase {
 
     @MainActor
     func testCameraFreeImmediateDeparture() {
+        continueAfterFailure = false
         let app=XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         app.launchArguments=["-coreNavMode","Blind Mode","-AppleLanguages","(en)","-AppleLocale","en_US"]
         app.launch(); defer { app.terminate() }
-        let start=app.buttons["navigation.depart"]
-        XCTAssertTrue(start.waitForExistence(timeout:15)); start.tap()
+        let start=departureScreen(app)
+        start.tap()
         XCTAssertFalse(app.buttons["calibration.skipStatic"].exists)
         let unsupported=app.staticTexts["Motion data is unavailable on this device. Recording has not started."]
-        if unsupported.waitForExistence(timeout:4) { XCTAssertTrue(app.alerts.firstMatch.exists);return }
-        XCTAssertTrue(app.descendants(matching:.any)["calibration.movingStatus"].firstMatch.waitForExistence(timeout:8))
+        let status=app.descendants(matching:.any)["calibration.movingStatus"].firstMatch
+        if unsupported.waitForExistence(timeout:4) {
+            XCTAssertTrue(app.alerts.firstMatch.exists)
+            XCTAssertFalse(status.exists)
+            return
+        }
+        XCTAssertTrue(status.waitForExistence(timeout:8),
+                      "Neither unavailable-motion alert nor moving status after Start: "+app.debugDescription)
     }
     @MainActor
     func testCameraFocusControlWithoutHardware() {
@@ -509,24 +562,71 @@ final class SliderUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier:"com.raysec.IMUNavigator")
         let lang = ["-AppleLanguages","(en)","-AppleLocale","en_US"]
-        app.launchArguments = ["--preview-memory"]+lang
+        app.launchArguments = lang
         app.launch()
         defer { app.terminate() }
         let scan = app.sliders["settings.slamMemory"]
         let cloud = app.sliders["settings.cloudMemory"]
-        XCTAssertTrue(scan.waitForExistence(timeout:18),app.debugDescription)
-        XCTAssertTrue(cloud.waitForExistence(timeout:5),app.debugDescription)
+        func reveal(_ control: XCUIElement) {
+            for _ in 0..<4 {
+                if control.exists && control.isHittable && app.frame.contains(control.frame) { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(control.exists && control.isHittable && app.frame.contains(control.frame),app.debugDescription)
+        }
+        func openMemory() {
+            requireInteractiveForeground(app)
+            let settings = app.tabBars.buttons.element(boundBy:2)
+            XCTAssertTrue(settings.waitForExistence(timeout:15),app.debugDescription); settings.tap()
+            XCTAssertTrue(app.buttons["settings.privacy"].waitForExistence(timeout:12),app.debugDescription)
+            let link = app.buttons["Display & Live Activities"]
+            reveal(link); link.tap()
+            XCTAssertTrue(app.navigationBars["Display & Live Activities"].waitForExistence(timeout:10),app.debugDescription)
+            reveal(scan)
+            XCTAssertTrue(scan.waitForExistence(timeout:18),app.debugDescription)
+            XCTAssertTrue(cloud.waitForExistence(timeout:5),app.debugDescription)
+        }
+        // Keep real writable defaults across launch. A previous run can leave
+        // *either* setting anywhere on the 10...120 s track. Pick a target far
+        // from both starting values so an unchanged value cannot pass.
+        func seconds(_ value: String) throws -> Double {
+            XCTAssertTrue(value.hasSuffix(" s"),value)
+            let n = try XCTUnwrap(Double(value.dropLast(2)),value)
+            XCTAssertTrue((10...120).contains(n),value)
+            return n
+        }
+        func adjust(_ control: XCUIElement, avoiding a: String, _ b: String) throws -> String {
+            reveal(control)
+            let old = try XCTUnwrap(control.value as? String)
+            let x = try seconds(a), y = try seconds(b)
+            let targets: [Double] = [0.12,0.50,0.88]
+            func separation(_ t: Double) -> Double { min(abs(10+110*t-x),abs(10+110*t-y)) }
+            let target = try XCTUnwrap(targets.max { separation($0) < separation($1) })
+            control.adjust(toNormalizedSliderPosition:CGFloat(target))
+            let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value != %@",old),object:control)
+            XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:5),.completed,
+                           "No change after user adjustment from "+old+": "+app.debugDescription)
+            let result = try XCTUnwrap(control.value as? String)
+            XCTAssertEqual(try seconds(result),10+110*target,accuracy:15,"Slider did not reach the selected region")
+            let readout = app.staticTexts[control.identifier+".readout"]
+            XCTAssertEqual(readout.label,result,"Visible duration disagrees with the slider")
+            return result
+        }
+        openMemory()
+        let initialScan = try XCTUnwrap(scan.value as? String)
         let before = try XCTUnwrap(cloud.value as? String)
-        scan.adjust(toNormalizedSliderPosition:0.55)
-        let a = try XCTUnwrap(scan.value as? String)
+        let a = try adjust(scan,avoiding:initialScan,before)
+        XCTAssertNotEqual(a,initialScan)
         XCTAssertNotEqual(a,before)
         XCTAssertEqual(cloud.value as? String,before)
-        cloud.adjust(toNormalizedSliderPosition:0.85)
-        let b = try XCTUnwrap(cloud.value as? String)
+        let b = try adjust(cloud,avoiding:a,before)
         XCTAssertNotEqual(a,b)
         XCTAssertNotEqual(b,before)
+        XCTAssertEqual(scan.value as? String,a)
         app.terminate()
+        XCTAssertEqual(app.state,.notRunning)
         app.launch()
+        openMemory()
         XCTAssertTrue(scan.waitForExistence(timeout:15))
         XCTAssertEqual(scan.value as? String,a)
         XCTAssertEqual(cloud.value as? String,b)
